@@ -11,7 +11,7 @@ Pure modules (no I/O; tested directly in `test/unit`):
 | `Cli` | Go-`flag`-compatible argument grammar (one or two dashes, `-flag=value`, explicit booleans, base-0 integers with underscores, `--`), help/version precedence, positional checks, the timeout bound. |
 | `Name`, `Payload` | New names versus names decoded from existing records; the `name LF value` record format. |
 | `Identity` | The first non-comment line of `identity.txt`, X25519 only. |
-| `Location` | The store directory from an environment snapshot (Go `os.UserConfigDir` rules, `filepath.Clean`). |
+| `Location` | The store directory from an environment snapshot (Go `os.UserConfigDir` rules, `filepath.Clean` and `filepath.Join`; on Windows a bare drive such as `C:` stays relative to that drive's current directory, as Go 1.26 defines it), and how a managed directory path names its entry. |
 | `GoText` | Go's `%q` quoting, `TrimSpace` and `Clean`, so messages and paths match the Go release. |
 | `Backend` | Clipboard tool selection by availability and session (Wayland only through a socket a new client can connect to by name: `WAYLAND_DISPLAY` or the default `wayland-0`; a session reachable only through an inherited `WAYLAND_SOCKET` descriptor is excluded, an Operator decision in the migration run); the reader that matches the writer. |
 | `Selection` | fzf rows (`index TAB label`) and resolution of the picked row to an offered record. |
@@ -62,6 +62,8 @@ tests/cli/run-isolated.sh --haskell "$(cabal list-bin himitsu-bako)" --go "$go_b
 ```
 
 Each applicable scenario run ends in exactly one `PASS`, `FAIL` or `SKIP` line: a run passes only if it executed at least one assertion, a required fixture that is missing is a failure, and `SKIP` (with its reason) is reserved for an applicable run that could not take place, such as an interop scenario when only one implementation was given. `N/A` lines name runs that do not apply in the mode at hand, with the reason (Haskell-only mechanisms under Go, `--slow`-only cases, the packaged scenario outside `--packaged` and the others inside it, Go runs that only record a difference). `DIFF` lines record intended differences from the Go release (or Go behaviour that this version corrects); they are annotations reviewed separately, not outcomes. The Go comparator is the unwrapped binary of the reviewed baseline; it is not part of the package.
+
+`--measure` prints a row only from runs that exited 0 and left exactly the expected value on the clipboard (warm-up, every sample and the instrumented run); its process counts are the `age` and `age-keygen` starts recorded by wrappers during one such validated run, and a built-in control first checks that a failure injected into the instrumented run is rejected.
 
 The packaged wrapper can be exercised over substitute tools with the same construction as the real package:
 

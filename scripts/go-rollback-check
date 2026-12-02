@@ -66,6 +66,24 @@ for path in "$store" ${copy_to:+"$copy_to"}; do
   fi
 done
 
+# The Go picker sends fzf one "name TAB path" line per record, with the
+# full path, and acts on the path that comes back. A line break anywhere
+# in that path splits the line, so the picker could hand back part of a
+# path to delete or rename. (A carriage return inside a line comes back
+# intact.) A store whose path has one is refused; copying it to a path
+# without one is the way back to the Go release.
+has_line_break() {
+  case $1 in
+    *'
+'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if [ -n "$copy_to" ] && has_line_break "$copy_to"; then
+  echo "$0: $copy_to contains a line break; the Go release's picker cannot represent paths below it" >&2
+  exit 2
+fi
+
 # Single-quote a value for the shell.
 shell_quote() {
   q=""
@@ -168,7 +186,8 @@ matched=0
 check_match() {
   matched=$((matched + 1))
   check_file "$1" "secret file"
-  case $1 in
+  # The file name itself (the store path is checked separately).
+  case ${1##*/} in
     *'
 '*) fail "secret file name $1 contains a line break (the Go picker cannot select it)" ;;
   esac
@@ -177,6 +196,9 @@ check_match() {
 check_store() {
   s=$1
   glob_safe "$s" || fail "store path $s contains a glob character (* ? [ or \\); Go would treat it as a pattern"
+  if has_line_break "$s"; then
+    fail "store path $s contains a line break (the Go picker would split every record's path; copy the store with --copy-to)"
+  fi
   check_directory "$s" "store directory"
   check_directory "$s/secrets" "secrets directory"
   check_file "$s/identity.txt" "identity"
@@ -219,7 +241,7 @@ if ! expected=$(count_matches "$store/secrets"); then
   exit 1
 fi
 refuse_line_break() {
-  case $1 in
+  case ${1##*/} in
     *'
 '*) echo "FAIL: $1 has a line break in its name; the Go release cannot use it (keep using the Haskell version)" >&2
       exit 1 ;;

@@ -5,6 +5,8 @@ module HimitsuBako.GoText
   , goTrimSpace
   , goCleanPosix
   , goCleanWindows
+  , goJoinWindows
+  , goVolumeNameLenWindows
   , decodeRune
   ) where
 
@@ -12,7 +14,9 @@ import Data.Bits (shiftL, (.&.), (.|.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Char (GeneralCategory (..), chr, generalCategory, ord)
-import Data.List (intercalate)
+import Data.Foldable (toList)
+import Data.List (intercalate, isPrefixOf)
+import qualified Data.Sequence as Seq
 import Data.Word (Word8)
 import Numeric (showHex)
 
@@ -130,33 +134,126 @@ goCleanPosix path =
       result = (if rooted then "/" else "") ++ body
    in if null result then "." else result
 
--- | Go's @path/filepath.Clean@ for Windows: slashes become backslashes and
--- a drive or UNC volume prefix is preserved.
-goCleanWindows :: FilePath -> FilePath
-goCleanWindows path0 =
-  let path = map (\c -> if c == '/' then '\\' else c) path0
-      (volume, rest) = splitVolume path
-      rooted = take 1 rest == "\\"
-      parts = foldl step [] (splitOn '\\' rest)
-      step acc part = case part of
-        "" -> acc
-        "." -> acc
-        ".." -> case acc of
-          (x : xs) | x /= ".." -> xs
-          _ | rooted -> acc
-            | otherwise -> ".." : acc
-        _ -> part : acc
-      body = intercalate "\\" (reverse parts)
-      cleaned = (if rooted then "\\" else "") ++ body
-   in volume ++ (if null cleaned && null volume then "." else cleaned)
+-- Windows paths follow Go 1.26 (the toolchain that built the pinned
+-- 1.1.0 baseline): internal/filepathlite volumeNameLen, Clean with
+-- postClean, and path/filepath.Join.
+
+isWinSep :: Char -> Bool
+isWinSep c = c == '\\' || c == '/'
+
+-- | Length of the leading volume name: a drive (any ASCII character
+-- followed by a colon), a UNC host and share, or a local-device or NT
+-- object path prefix.
+goVolumeNameLenWindows :: FilePath -> Int
+goVolumeNameLenWindows p = case p of
+  (d : ':' : _) | d < '\x80' -> 2
+  (c : _) | isWinSep c -> device
+  _ -> 0
   where
-    splitVolume p = case p of
-      (d : ':' : r) | d `elem` (['a' .. 'z'] ++ ['A' .. 'Z']) -> ([d, ':'], r)
-      ('\\' : '\\' : r) ->
-        let (host, r1) = break (== '\\') r
-            (share, r2) = break (== '\\') (drop 1 r1)
-         in if null host || null share then ("", p) else ("\\\\" ++ host ++ "\\" ++ share, r2)
-      _ -> ("", p)
+    n = length p
+    device
+      | prefixFold "\\\\.\\UNC" = uncLen 8
+      | prefixFold "\\\\." || prefixFold "\\\\?" || prefixFold "\\??" =
+          if n == 3
+            then 3
+            else case break isWinSep (drop 4 p) of
+              (_, _ : rest) -> n - length rest - 1
+              (_, []) -> n
+      | n >= 2 && isWinSep (p !! 1) = uncLen 2
+      | otherwise = 0
+    prefixFold pre =
+      n >= length pre
+        && and (zipWith (\x y -> if isWinSep x then isWinSep y else asciiUpper x == asciiUpper y) pre p)
+        && (n == length pre || isWinSep (p !! length pre))
+    asciiUpper c = if c >= 'a' && c <= 'z' then toEnum (fromEnum c - 32) else c
+    -- The index of the second separator at or after the prefix.
+    uncLen prefixLen = go (0 :: Int) prefixLen (drop prefixLen p)
+      where
+        go _ _ [] = n
+        go count i (c : cs)
+          | isWinSep c = if count + 1 == 2 then i else go (count + 1) (i + 1) cs
+          | otherwise = go count (i + 1) cs
+
+-- | Go's @path/filepath.Clean@ for Windows, a literal port of Go 1.26's
+-- loop and its lazy buffer. A bare drive becomes @C:.@; when the output
+-- departed from the input (the buffer was allocated) and has no volume,
+-- a first element containing a colon gets a @.\\@ prefix and a leading
+-- @\\??@ gets @\\.@ (postClean, which scans the whole buffer as Go does).
+goCleanWindows :: FilePath -> FilePath
+goCleanWindows original
+  | null path =
+      if volLen > 1 && all isWinSep (take 2 original)
+        then fromSlash original
+        else original ++ "."
+  | otherwise = fromSlash (render (postClean (finish (loop start0 r0 d0))))
+  where
+    volLen = goVolumeNameLenWindows original
+    (volume, path) = splitAt volLen original
+    pathS = Seq.fromList path
+    n = Seq.length pathS
+    at i = Seq.index pathS i
+    rooted = isWinSep (at 0)
+    -- The lazy buffer: Nothing while every byte written equals the input.
+    append c (Nothing, w)
+      | w < n && at w == c = (Nothing, w + 1)
+      | otherwise = append c (Just (Seq.take w pathS <> Seq.replicate (n - w) '\0'), w)
+    append c (Just b, w) = (Just (if w < Seq.length b then Seq.update w c b else b Seq.|> c), w + 1)
+    index (Nothing, _) i = at i
+    index (Just b, _) i = Seq.index b i
+    (start0, r0, d0) = if rooted then (append '\\' (Nothing, 0), 1, 1) else ((Nothing, 0), 0, 0)
+    loop out r dotdot
+      | r >= n = out
+      | isWinSep (at r) = loop out (r + 1) dotdot
+      | at r == '.' && (r + 1 == n || isWinSep (at (r + 1))) = loop out (r + 1) dotdot
+      | at r == '.' && r + 1 < n && at (r + 1) == '.' && (r + 2 == n || isWinSep (at (r + 2))) =
+          let (b, w) = out
+           in if w > dotdot
+                then loop (backtrack (b, w - 1) dotdot) (r + 2) dotdot
+                else
+                  if not rooted
+                    then
+                      let out' = append '.' (append '.' (if w > 0 then append '\\' out else out))
+                       in loop out' (r + 2) (snd out')
+                    else loop out (r + 2) dotdot
+      | otherwise =
+          let (_, w) = out
+              out1 = if (rooted && w /= 1) || (not rooted && w /= 0) then append '\\' out else out
+              (element, r') = span' r
+           in loop (foldl (flip append) out1 element) r' dotdot
+    span' r = let e = takeWhile (not . isWinSep) (drop r path) in (e, r + length e)
+    backtrack out@(b, w) dotdot
+      | w > dotdot && not (isWinSep (index out w)) = backtrack (b, w - 1) dotdot
+      | otherwise = out
+    finish out@(_, w) = if w == 0 then append '.' out else out
+    postClean out@(buf, w) = case buf of
+      Just b | volLen == 0 ->
+        if ':' `elem` takeWhile (not . isWinSep) (toList b)
+          then (Just (Seq.fromList ".\\" <> b), w + 2)
+          else
+            if Seq.length b >= 3 && isWinSep (Seq.index b 0) && Seq.index b 1 == '?' && Seq.index b 2 == '?'
+              then (Just (Seq.fromList "\\." <> b), w + 2)
+              else out
+      _ -> out
+    render (buf, w) = case buf of
+      Nothing -> take (volLen + w) original
+      Just b -> volume ++ toList (Seq.take w b)
+    fromSlash = map (\c -> if c == '/' then '\\' else c)
+
+-- | Go's @path/filepath.Join@ for Windows: after an element ending in a
+-- colon no separator is added (@Join("C:", "f") == "C:f"@, relative to
+-- that drive's current directory); after a separator, leading separators
+-- of the next element are dropped.
+goJoinWindows :: [FilePath] -> FilePath
+goJoinWindows elems = let s = foldl add "" elems in if null s then "" else goCleanWindows s
+  where
+    add acc e
+      | null acc = e
+      | isWinSep (last acc) =
+          let e' = dropWhile isWinSep e
+              device = length acc == 1 && "??" `isPrefixOf` e' && (length e' == 2 || isWinSep (e' !! 2))
+           in acc ++ (if device then ".\\" else "") ++ e'
+      | last acc == ':' = acc ++ e
+      | otherwise = acc ++ "\\" ++ e
 
 splitOn :: Char -> String -> [String]
 splitOn sep s = case break (== sep) s of

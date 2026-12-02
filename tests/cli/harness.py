@@ -1093,6 +1093,8 @@ if '--decrypt' in sys.argv[1:]:
     if tally:
         with open(tally, 'a') as f:  # one O_APPEND line per run: safe under concurrency
             f.write('d\\n')
+        if os.environ.get('FAKE_AGE_EXIT_AFTER_TALLY'):
+            sys.exit(int(os.environ['FAKE_AGE_EXIT_AFTER_TALLY']))
     hold('FAKE_AGE_HOLD_DECRYPT')
     if events:
         # Run the real age as a child (same standard streams) so its result
@@ -2442,6 +2444,33 @@ def _(envs):
     check(len(lines) == 1 and got == quoted.encode(), ("printed command", lines, got))
     r = rollback_check(good)
     check(b"SECRET_STORE_DIR='" + good.encode() + b"'" in r.out, ("direct mode names the checked store", r))
+    # 3h. Picker framing: Go's picker sends "name TAB path" lines with the
+    # full path, so a line break in the store path splits every row. Such a
+    # store is refused even while it holds no record; copying it to a path
+    # without one is the way back; a destination with one is refused.
+    lf_root = os.path.join(base, "line\nbreak")
+    plain_empty = os.path.join(base, "plain-empty")
+    for d in (lf_root, plain_empty):
+        os.makedirs(os.path.join(d, "secrets"), mode=0o700)
+        os.chmod(d, 0o700)
+        shutil.copy2(os.path.join(good, "identity.txt"), os.path.join(d, "identity.txt"))
+    r = rollback_check(plain_empty)
+    check(r.code == 0 and b"OK:" in r.out, ("control: an empty store at an ordinary path passes", r))
+    r = rollback_check(lf_root)
+    check(r.code == 1 and b"contains a line break" in r.out and b"OK:" not in r.out, ("empty store at a line-break path", r))
+    use(lf_root)
+    check(hs.save(b"framed", b"F").code == 0, "the Haskell version uses the literal path")
+    r = rollback_check(lf_root)
+    check(r.code == 1 and b"contains a line break" in r.out, ("populated store at a line-break path", r))
+    recovered = os.path.join(base, "recovered-from-line-break")
+    r = rollback_check(lf_root, "--copy-to", recovered)
+    check(r.code == 0 and b"1 record(s)" in r.out, ("copy from a line-break path", r))
+    use(recovered)
+    r, clip = go.reveal(b"framed")
+    check(r.code == 0 and clip == b"F", ("Go reads the copy", r, clip))
+    lf_dest = os.path.join(base, "dest\nwith-break")
+    r = rollback_check(good, "--copy-to", lf_dest)
+    check(r.code == 2 and b"line break" in r.err and not os.path.exists(lf_dest), ("line-break destination", r))
     # 4. Recipient and identity aliases, and permissive directories.
     for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
         d = os.path.join(base, case)
@@ -2470,13 +2499,55 @@ def _(envs):
 
 # --------------------------------------------------------------------------
 
+FAKE_KEYGEN_TALLY = """
+tally = os.environ.get('FAKE_AGE_DECRYPT_LOG')
+if tally:
+    with open(tally, 'a') as f:
+        f.write('k\\n')
+os.execv(os.environ['REAL_KEYGEN'], [os.environ['REAL_KEYGEN']] + sys.argv[1:])
+"""
+
+
 def measure():
-    """Responsiveness: exact reveal (match last in discovery order) and
-    picker (full scan, substitute fzf choosing the first row) on synthetic
-    stores of several sizes, sequential, warm, median of N samples."""
+    """Responsiveness: exact reveal (match last and first in discovery
+    order) and picker (full scan, substitute fzf choosing the first row) on
+    synthetic stores of several sizes, sequential, warm, median of N
+    samples. Every run that contributes a time or a count (warm-up, samples,
+    the instrumented run) must exit 0 and leave exactly the expected value
+    on the clipboard; otherwise the measurement fails and prints no row."""
     import statistics
     sizes = [int(x) for x in ARGS.measure.split(",")]
     samples = 7
+
+    def validated(env, args, extra, want, what):
+        env.set_clip(b"")
+        t0 = time.perf_counter()
+        r = env.run(args, extra=extra)
+        elapsed = (time.perf_counter() - t0) * 1000
+        got = env.get_clip()
+        check(r.code == 0 and got == want, (env.impl, what, r.code, r.err[-300:], len(got)))
+        return elapsed
+
+    def instrumented(env, args, extra, want, what):
+        """Count the age and age-keygen processes started by one validated
+        run, through wrappers that record each start (both observed)."""
+        tally = os.path.join(env.dir, "tally")
+        env.use_fake_age()
+        env.remove_tool("age-keygen")
+        env.add_tool("age-keygen", FAKE_KEYGEN_TALLY)
+        env.env["REAL_KEYGEN"] = ARGS.age_keygen
+        if os.path.exists(tally):
+            os.unlink(tally)
+        try:
+            validated(env, args, dict(extra, FAKE_AGE_DECRYPT_LOG=tally), want, what)
+            lines = open(tally).read().splitlines()
+            return lines.count("d"), lines.count("k")
+        finally:
+            for tool, real in (("age", ARGS.age), ("age-keygen", ARGS.age_keygen)):
+                env.remove_tool(tool)
+                os.symlink(real, os.path.join(env.tools, tool))
+
+    controlled = False
     for size in sizes:
         envs = {k: Env(k, v) for k, v in ARGS.impls.items() if k in ("go", "haskell")}
         for env in envs.values():
@@ -2484,27 +2555,29 @@ def measure():
             for i in range(size):
                 env.put_record(f"secret.{i:05d}.age", f"name-{i:05d}\nvalue-{i}".encode())
         last = f"name-{size - 1:05d}"
+        ops = (("exact-last", ["--timeout=0", last], {}, f"value-{size - 1}".encode()),
+               ("exact-first", ["--timeout=0", "name-00000"], {}, b"value-0"),
+               ("picker", ["--timeout=0"], {"FAKE_FZF_PICK": b"name-00000".hex()}, b"value-0"))
+        if "haskell" in envs and not controlled:
+            # Control: a failure injected only into the instrumented run,
+            # after its first count is recorded, must be rejected.
+            env = envs["haskell"]
+            for label, args, extra, want in ops:
+                try:
+                    instrumented(env, args, dict(extra, FAKE_AGE_EXIT_AFTER_TALLY="41"), want, "control")
+                except CheckFailed:
+                    print(f"MEASURE-CONTROL size={size} op={label} instrumented failure rejected", flush=True)
+                else:
+                    raise CheckFailed(("instrumented failure control was accepted", label))
+            controlled = True
         for impl, env in envs.items():
-            for label, args, extra in (("exact-last", ["--timeout=0", last], {}),
-                                       ("exact-first", ["--timeout=0", "name-00000"], {}),
-                                       ("picker", ["--timeout=0"], {"FAKE_FZF_PICK": b"name-00000".hex()})):
-                times = []
-                env.run(args, extra=extra)  # warm-up
-                for _ in range(samples):
-                    t0 = time.perf_counter()
-                    r = env.run(args, extra=extra)
-                    times.append((time.perf_counter() - t0) * 1000)
-                    check(r.code == 0, (impl, label, r))
+            for label, args, extra, want in ops:
+                validated(env, args, extra, want, (label, "warm-up"))
+                times = [validated(env, args, extra, want, (label, "sample")) for _ in range(samples)]
                 agep = "n/a (library)"
                 if impl == "haskell":
-                    tally = os.path.join(env.dir, "tally")
-                    env.use_fake_age()
-                    if os.path.exists(tally):
-                        os.unlink(tally)
-                    env.run(args, extra=dict(extra, FAKE_AGE_DECRYPT_LOG=tally))
-                    agep = f"{len(open(tally).read().splitlines())} age decrypt + 1 age-keygen"
-                    env.remove_tool("age")
-                    os.symlink(ARGS.age, os.path.join(env.tools, "age"))
+                    decrypts, keygens = instrumented(env, args, extra, want, (label, "instrumented"))
+                    agep = f"observed {decrypts} age started + {keygens} age-keygen started (one validated instrumented run)"
                 print(f"MEASURE size={size} impl={impl} op={label} samples={samples} median_ms={statistics.median(times):.1f} "
                       f"min_ms={min(times):.1f} max_ms={max(times):.1f} processes={agep}", flush=True)
 

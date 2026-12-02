@@ -35,7 +35,7 @@ import Data.List (isSuffixOf, sortOn)
 import GHC.IO.Exception (IOException (..))
 import HimitsuBako.Age
 import HimitsuBako.Identity
-import HimitsuBako.Location (StorePaths (..))
+import HimitsuBako.Location (EntrySpelling (..), StorePaths (..), entrySpelling, nativeOps)
 import HimitsuBako.Messages
 import HimitsuBako.Name
 import HimitsuBako.Ordered (Step (..), forOrdered)
@@ -44,7 +44,7 @@ import HimitsuBako.Payload
 import HimitsuBako.Plan
 import HimitsuBako.Platform
 import System.Directory (canonicalizePath, getSymbolicLinkTarget, listDirectory)
-import System.FilePath (dropTrailingPathSeparator, hasTrailingPathSeparator, isAbsolute, pathSeparator, takeDirectory, takeFileName, (</>))
+import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
 import System.IO (hClose, hPutStr, stderr)
 
 data Store = Store
@@ -262,16 +262,9 @@ ensureManagedDir allowCreate spelled = do
 -- removed; a path ending in ".." (or "." alone) is resolved completely,
 -- since it does not name an entry of its own.
 managedEntryPath :: FilePath -> IO FilePath
-managedEntryPath p0 = case strip p0 of
-  stripped
-    | null stripped || takeFileName stripped `elem` [".", ".."] || stripped == [pathSeparator] ->
-        canonicalizePath (if null stripped then "." else stripped)
-    | otherwise -> pure stripped
-  where
-    strip p
-      | length p > 1 && hasTrailingPathSeparator p = strip (dropTrailingPathSeparator p)
-      | takeFileName p == "." && takeDirectory p /= p && p /= "." = strip (takeDirectory p)
-      | otherwise = p
+managedEntryPath p0 = case entrySpelling nativeOps p0 of
+  ResolveFully p -> canonicalizePath p
+  EntryItself p -> pure p
 
 -- | Create a directory and any missing ancestors with private permissions,
 -- as the baseline's MkdirAll(..., 0700) did.

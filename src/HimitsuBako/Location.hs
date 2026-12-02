@@ -6,9 +6,18 @@ module HimitsuBako.Location
   , LocationError (..)
   , resolveStorePaths
   , storeDirName
+  , EntrySpelling (..)
+  , PathOps
+  , posixOps
+  , windowsOps
+  , nativeOps
+  , entrySpelling
   ) where
 
-import HimitsuBako.GoText (goCleanPosix, goCleanWindows)
+import HimitsuBako.GoText (goCleanPosix, goCleanWindows, goJoinWindows)
+import qualified System.FilePath as Native
+import qualified System.FilePath.Posix as Posix
+import qualified System.FilePath.Windows as Win
 
 data OsFamily = Linux | Darwin | Windows
   deriving stock (Eq, Show)
@@ -71,6 +80,46 @@ resolveStorePaths family env = do
           Nothing -> Left NeitherXdgNorHome
       Darwin -> maybe (Left HomeUndefined) (Right . (++ "/Library/Application Support")) (nonEmpty (envHome env))
       Windows -> maybe (Left AppDataUndefined) Right (nonEmpty (envAppData env))
-    join a b = clean (a ++ [separator] ++ b)
-    separator = if family == Windows then '\\' else '/'
+    -- Go's filepath.Join: on Windows a root ending in a colon (a bare
+    -- drive) keeps its children relative to that drive's current
+    -- directory, as Go 1.1.0 did.
+    join a b = if family == Windows then goJoinWindows [a, b] else goCleanPosix (a ++ "/" ++ b)
     clean = if family == Windows then goCleanWindows else goCleanPosix
+
+-- | How a managed directory path names its directory entry (pure, for
+-- either path syntax). A trailing separator or "/." would make the system
+-- follow a symbolic link at the entry, so they are removed; a path with
+-- no entry name of its own ("." or ".." last, a root such as "/" or
+-- "C:\\", or a bare drive "C:", the current directory of that drive) is
+-- resolved completely.
+data EntrySpelling
+  = ResolveFully FilePath
+  | EntryItself FilePath
+  deriving stock (Eq, Show)
+
+data PathOps = PathOps
+  { opsHasTrailing :: FilePath -> Bool
+  , opsDropTrailing :: FilePath -> FilePath
+  , opsFileName :: FilePath -> FilePath
+  , opsDirectory :: FilePath -> FilePath
+  }
+
+posixOps, windowsOps, nativeOps :: PathOps
+posixOps = PathOps Posix.hasTrailingPathSeparator Posix.dropTrailingPathSeparator Posix.takeFileName Posix.takeDirectory
+windowsOps = PathOps Win.hasTrailingPathSeparator Win.dropTrailingPathSeparator Win.takeFileName Win.takeDirectory
+nativeOps = PathOps Native.hasTrailingPathSeparator Native.dropTrailingPathSeparator Native.takeFileName Native.takeDirectory
+
+entrySpelling :: PathOps -> FilePath -> EntrySpelling
+entrySpelling ops p0 = case strip p0 of
+  s
+    | null s -> ResolveFully "."
+    | opsFileName ops s `elem` [".", "..", ""] -> ResolveFully s
+    | otherwise -> EntryItself s
+  where
+    strip p
+      | length p > 1 && opsHasTrailing ops p
+      , let p' = opsDropTrailing ops p
+      , p' /= p =
+          strip p'
+      | opsFileName ops p == "." && opsDirectory ops p /= p && p /= "." = strip (opsDirectory ops p)
+      | otherwise = p

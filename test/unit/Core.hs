@@ -66,6 +66,38 @@ goTextTests =
     , testCase "clean rooted dot-dot" $ goCleanPosix "/../a" @?= "/a"
     , testCase "clean root" $ goCleanPosix "/" @?= "/"
     , testCase "clean windows drive" $ goCleanWindows "C:/Users/x/../y\\AppData" @?= "C:\\Users\\y\\AppData"
+    , -- Expected values from Go 1.26 path/filepath on Windows (the
+      -- baseline's toolchain): Clean("C:") is "C:.", and Clean prefixes
+      -- ".\\" or "\\." when cleaning exposes a colon element or "\\??".
+      testCase "clean windows volumes (Go 1.26)" $
+        mapM_
+          (\(i, o') -> (i, goCleanWindows i) @?= (i, o'))
+          [ ("C:", "C:.")
+          , ("C:x\\..", "C:.")
+          , ("C:.", "C:.")
+          , ("C:\\", "C:\\")
+          , ("c:/x/..", "c:\\")
+          , ("1:", "1:.")
+          , ("", ".")
+          , ("\\\\host\\share", "\\\\host\\share")
+          , ("\\\\host\\share\\x\\..", "\\\\host\\share\\")
+          , ("\\\\.\\UNC\\host\\share\\x\\..", "\\\\.\\UNC\\host\\share\\")
+          , ("x\\..\\c:foo", ".\\c:foo")
+          , ("ab:c", "ab:c")
+          , ("ab:c\\", "ab:c")
+          , ("\\a\\..\\??\\c:\\x", "\\.\\??\\c:\\x")
+          ]
+    , testCase "join windows (Go 1.26)" $
+        mapM_
+          (\(es, o') -> (es, goJoinWindows es) @?= (es, o'))
+          [ (["C:", "f"], "C:f")
+          , (["C:", "\\f"], "C:\\f")
+          , (["C:\\", "f"], "C:\\f")
+          , (["C:.", "f"], "C:f")
+          , (["a", "b"], "a\\b")
+          , (["", "b"], "b")
+          , (["\\", "??"], "\\.\\??")
+          ]
     ]
 
 nameTests :: TestTree
@@ -151,6 +183,53 @@ locationTests =
     , testCase "Linux XDG" $ fmap storeRoot (resolveStorePaths Linux env {envXdgConfigHome = Just "/x"}) @?= Right "/x/himitsu-bako"
     , testCase "Linux relative XDG rejected" $
         resolveStorePaths Linux env {envXdgConfigHome = Just "x", envHome = Just "/h"} @?= Left XdgConfigHomeRelative
+    , -- One location for privacy, publication, discovery and the lock:
+      -- every file of a bare-drive root lies in that drive's current
+      -- directory, as Go 1.1.0's filepath.Join put it.
+      testCase "Windows drive-relative and drive-rooted overrides" $
+        mapM_
+          ( \(dir, root, secrets, ident) ->
+              fmap (\p -> (storeRoot p, storeSecretsDir p, storeIdentityFile p, storeRecipientFile p)) (resolveStorePaths Windows env {envSecretStoreDir = Just dir})
+                @?= Right (root, secrets, ident, take (length ident - length ("identity.txt" :: String)) ident ++ "recipient.txt")
+          )
+          [ ("C:", "C:.", "C:secrets", "C:identity.txt")
+          , ("C:folder", "C:folder", "C:folder\\secrets", "C:folder\\identity.txt")
+          , ("C:\\folder", "C:\\folder", "C:\\folder\\secrets", "C:\\folder\\identity.txt")
+          , ("C:folder\\..", "C:.", "C:secrets", "C:identity.txt")
+          , ("C:.", "C:.", "C:secrets", "C:identity.txt")
+          , ("C:\\", "C:\\", "C:\\secrets", "C:\\identity.txt")
+          , ("x\\..\\c:foo", ".\\c:foo", ".\\c:foo\\secrets", ".\\c:foo\\identity.txt")
+          ]
+    , -- The managed directory entry checked for privacy: the same rule on
+      -- both path syntaxes. A bare drive and a drive root have no entry
+      -- name of their own (resolved completely); a trailing separator is
+      -- removed only where that changes the path (so "C:\\" terminates).
+      testCase "entry spelling (Windows syntax)" $
+        mapM_
+          (\(i, o') -> (i, entrySpelling windowsOps i) @?= (i, o'))
+          [ ("C:.", ResolveFully "C:")
+          , ("C:", ResolveFully "C:")
+          , ("C:\\", ResolveFully "C:\\")
+          , ("C:folder", EntryItself "C:folder")
+          , ("C:\\folder\\", EntryItself "C:\\folder")
+          , ("C:\\folder\\.", EntryItself "C:\\folder")
+          , ("C:folder\\..", ResolveFully "C:folder\\..")
+          , (".\\c:foo", EntryItself ".\\c:foo")
+          ]
+    , testCase "entry spelling (POSIX syntax)" $
+        mapM_
+          (\(i, o') -> (i, entrySpelling posixOps i) @?= (i, o'))
+          [ ("/", ResolveFully "/")
+          , ("", ResolveFully ".")
+          , (".", ResolveFully ".")
+          , ("a/", EntryItself "a")
+          , ("a/.", EntryItself "a")
+          , ("a//", EntryItself "a")
+          , ("a/..", ResolveFully "a/..")
+          , ("/s/link", EntryItself "/s/link")
+          ]
+    , testCase "Windows APPDATA as a bare drive" $
+        fmap storeSecretsDir (resolveStorePaths Windows env {envAppData = Just "D:"}) @?= Right "D:himitsu-bako\\secrets"
     , testCase "Linux HOME fallback" $ fmap storeRoot (resolveStorePaths Linux env {envHome = Just "/h/"}) @?= Right "/h/.config/himitsu-bako"
     , testCase "empty values are unset" $
         resolveStorePaths Linux env {envSecretStoreDir = Just "", envXdgConfigHome = Just "", envHome = Just ""} @?= Left NeitherXdgNorHome
