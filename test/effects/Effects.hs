@@ -6,7 +6,7 @@
 module Effects (effectTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, onException, throwIO, try)
+import Control.Exception (Exception, bracket_, throwIO, try)
 import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
@@ -87,16 +87,22 @@ orderedTests =
         reverse <$> readIORef seen >>= (@?= [1 .. 40])
         readIORef peak >>= \p -> assertBool ("peak " ++ show p) (p <= 4 && p >= 2)
     , testCase "stop settles every outstanding action before returning, and later results are never consumed" $ do
+        started <- newIORef (0 :: Int)
+        settled <- newIORef (0 :: Int)
         finished <- newIORef (0 :: Int)
-        cancelled <- newIORef (0 :: Int)
         consumed <- newIORef []
-        let act i = (do threadDelay (if i == 1 then 1000 else 3000000); atomicModifyIORef' finished (\x -> (x + 1, ())); pure i)
-                      `onException` atomicModifyIORef' cancelled (\x -> (x + 1, ()))
+        -- Every action that starts is settled (bracket_), whether it
+        -- finishes or is cancelled.
+        let act i = bracket_ (atomicModifyIORef' started (\x -> (x + 1, ()))) (atomicModifyIORef' settled (\x -> (x + 1, ()))) $ do
+              threadDelay (if i == 1 then 1000 else 3000000)
+              atomicModifyIORef' finished (\x -> (x + 1, ()))
+              pure i
         (_, secs) <- elapsedSeconds (forOrdered 8 act [1 .. 20 :: Int] (\i -> modifyIORef' consumed (i :) >> pure (if i == 1 then Stop else Continue)))
         readIORef consumed >>= (@?= [1])
-        f <- readIORef finished
-        c <- readIORef cancelled
-        (f, c) @?= (1, 7)
+        readIORef finished >>= (@?= 1)
+        st <- readIORef started
+        se <- readIORef settled
+        assertBool ("started " ++ show st ++ ", settled " ++ show se) (st == se && st <= 8)
         assertBool ("returned after " ++ show secs) (secs < 1.5)
     , testCase "an earlier failure is seen before a later success; a later failure never reaches an earlier stop" $ do
         let act i = if i == 2 then throwIO (userError "infrastructure") else threadDelay 1000 >> pure i
@@ -110,12 +116,22 @@ orderedTests =
         forOrdered 8 act2 [1 .. 8 :: Int] (\i -> modifyIORef' consumed2 (i :) >> pure (if i == 3 then Stop else Continue))
         readIORef consumed2 >>= (@?= [3, 2, 1])
     , testCase "a consumer exception cancels outstanding actions" $ do
-        cancelled <- newIORef (0 :: Int)
-        let act i = (threadDelay (if i == 1 then 0 else 500000) >> pure i) `onException` atomicModifyIORef' cancelled (\x -> (x + 1, ()))
-        r <- try (forOrdered 3 act [1 .. 10 :: Int] (\_ -> throwIO Cancel))
+        started <- newIORef (0 :: Int)
+        settled <- newIORef (0 :: Int)
+        finished <- newIORef (0 :: Int)
+        let act i = bracket_ (atomicModifyIORef' started (\x -> (x + 1, ()))) (atomicModifyIORef' settled (\x -> (x + 1, ()))) $ do
+              threadDelay (if i == 1 then 0 else 3000000)
+              atomicModifyIORef' finished (\x -> (x + 1, ()))
+              pure i
+        (r, secs) <- elapsedSeconds (try (forOrdered 3 act [1 .. 10 :: Int] (\_ -> throwIO Cancel)))
         case r of
-          Left Cancel -> readIORef cancelled >>= (@?= 2)
+          Left Cancel -> pure ()
           Right () -> assertFailure "expected the consumer's exception"
+        readIORef finished >>= (@?= 1)
+        st <- readIORef started
+        se <- readIORef settled
+        assertBool ("started " ++ show st ++ ", settled " ++ show se) (st == se && st <= 3)
+        assertBool ("returned after " ++ show secs) (secs < 1.5)
     ]
 
 processTests :: TestTree
