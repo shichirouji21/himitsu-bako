@@ -10,6 +10,18 @@
 -- intentionally independent and the parent never touches it again. The
 -- parent reports a scheduled clear only after the worker confirms it is
 -- armed.
+--
+-- Ownership: from spawn until the commit transition has completed, the
+-- parent owns the worker. Any failure or cancellation in that interval,
+-- including one that interrupts delivery of the commit, closes both pipe
+-- ends and terminates and reaps the worker; independently, the worker never
+-- acts unless it has read the commit byte followed by end of input. The
+-- commit transition (write the commit byte, close the pipe, record the
+-- commitment) runs with asynchronous exceptions blocked, so a cancellation
+-- lands strictly before it (worker stopped) or strictly after it (worker
+-- independent). Afterwards the parent only reads the confirmation, closes
+-- its read end and reaps the worker in the background if and when it
+-- exits; it never signals it.
 module HimitsuBako.Cleaner
   ( workerArgument
   , HandoffHooks (..)
@@ -19,8 +31,8 @@ module HimitsuBako.Cleaner
   , runWorker
   ) where
 
-import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, SomeException, mask, mask_, onException, try)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Exception (IOException, SomeException, mask, onException, try, uninterruptibleMask_)
 import Control.Monad (unless, void, when)
 import qualified Data.ByteString as B
 import Data.IORef (newIORef, readIORef, writeIORef)
@@ -47,10 +59,11 @@ data HandoffHooks = HandoffHooks
   { afterReady :: IO ()
   , afterCommit :: IO ()
   , workerEnvironment :: Maybe [(String, String)]
+  , handoffTimeoutMicros :: Int
   }
 
 noHooks :: HandoffHooks
-noHooks = HandoffHooks (pure ()) (pure ()) Nothing
+noHooks = HandoffHooks (pure ()) (pure ()) Nothing (10 * 1000000)
 
 data ScheduleOutcome
   = Armed
@@ -59,10 +72,6 @@ data ScheduleOutcome
   | -- | Committed, but the worker did not confirm in time.
     Unconfirmed
   deriving stock (Eq, Show)
-
-startupMicros, ackMicros :: Int
-startupMicros = 10 * 1000000
-ackMicros = 10 * 1000000
 
 scheduleClear :: HandoffHooks -> FilePath -> Backend -> Natural -> B.ByteString -> IO ScheduleOutcome
 scheduleClear hooks exe backend seconds value =
@@ -92,25 +101,31 @@ scheduleClear hooks exe backend seconds value =
                   closeQuietly fromWorker
                   unless isCommitted (stopWorker ph)
             outcome <- restore (handshake toWorker fromWorker committed) `onException` abandon
+            let release = do
+                  closeQuietly fromWorker
+                  _ <- forkIO (void (tryIO (waitForProcess ph)))
+                  pure ()
             case outcome of
-              Armed -> closeQuietly fromWorker >> pure Armed
-              Unconfirmed -> closeQuietly fromWorker >> pure Unconfirmed
+              Armed -> release >> pure Armed
+              Unconfirmed -> release >> pure Unconfirmed
               NotArmed why -> abandon >> pure (NotArmed why)
           Right (_, _, _, ph) -> stopWorker ph >> pure (NotArmed "the cleaner has no pipes")
   where
     handshake toWorker fromWorker committed = do
       hSetBinaryMode toWorker True
       hSetBinaryMode fromWorker True
-      sent <- try $ timeout startupMicros $ do
+      sent <- try $ timeout (handoffTimeoutMicros hooks) $ do
         B.hPut toWorker (encodeFrame (Frame backend seconds value))
         hFlush toWorker
         B.hGet fromWorker 1
       case sent of
         Right (Just reply) | reply == B.singleton readyByte -> do
           afterReady hooks
-          -- The commit point: the commit byte is delivered and recorded
-          -- without interruption.
-          commit <- try . mask_ $ do
+          -- The commit transition: delivered and recorded with asynchronous
+          -- exceptions blocked. One byte into a pipe whose reader has
+          -- consumed the frame, then a close with nothing buffered, cannot
+          -- block.
+          commit <- try . uninterruptibleMask_ $ do
             B.hPut toWorker (B.singleton commitByte)
             hClose toWorker
             writeIORef committed True
@@ -118,7 +133,7 @@ scheduleClear hooks exe backend seconds value =
             Left (e :: IOException) -> pure (NotArmed ("the cleaner stopped before it was committed: " ++ show e))
             Right () -> do
               afterCommit hooks
-              ack <- tryIO (timeout ackMicros (B.hGet fromWorker 1))
+              ack <- tryIO (timeout (handoffTimeoutMicros hooks) (B.hGet fromWorker 1))
               pure $ case ack of
                 Right (Just reply') | reply' == B.singleton armedByte -> Armed
                 _ -> Unconfirmed

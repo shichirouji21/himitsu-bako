@@ -19,8 +19,8 @@ module HimitsuBako.Process
   , findProgram
   ) where
 
-import Control.Concurrent.Async (concurrently)
-import Control.Exception (IOException, bracket, catch, handle, mask, onException, throwIO, try)
+import Control.Concurrent.Async (concurrently, wait, withAsync)
+import Control.Exception (IOException, bracket, handle, mask, onException, throwIO, try)
 import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
@@ -30,13 +30,14 @@ import HimitsuBako.Platform (forceKill, nullDevicePath)
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
 import GHC.IO.Handle (hDuplicate)
-import System.IO (Handle, IOMode (..), hClose, openBinaryFile)
+import System.IO (Handle, IOMode (..), hClose, hSetBinaryMode, openBinaryFile)
 import System.Process
   ( CreateProcess (..)
   , ProcessHandle
   , StdStream (..)
   , createProcess
   , getProcessExitCode
+  , createPipe
   , proc
   , terminateProcess
   , waitForProcess
@@ -60,6 +61,8 @@ data Spec = Spec
   , -- | Start the child without a controlling terminal (Unix: new session),
     -- so that it cannot prompt on the terminal.
     specDetachTerminal :: Bool
+  , -- | A successful exit counts only if the child consumed all input.
+    specRequireInput :: Bool
   }
 
 spec :: FilePath -> [String] -> Spec
@@ -72,6 +75,7 @@ spec program args =
     , specErrors = DiscardErrors
     , specTimeoutMicros = Nothing
     , specDetachTerminal = False
+    , specRequireInput = True
     }
 
 data Result = Result
@@ -84,12 +88,15 @@ data RunFailure
   = LaunchFailed IOException
   | TimedOut
   | StreamFailed IOException
+  | -- | Exited successfully without consuming all of its input.
+    InputNotConsumed
 
 instance Show RunFailure where
   show = \case
     LaunchFailed e -> "could not start: " ++ ioe_description e
     TimedOut -> "timed out"
     StreamFailed e -> "stream failure: " ++ ioe_description e
+    InputNotConsumed -> "exited without reading all of its input"
 
 findProgram :: String -> IO (Maybe FilePath)
 findProgram = findExecutable
@@ -97,15 +104,21 @@ findProgram = findExecutable
 -- | Run a tool to completion. Handles given through 'OutputTo' stay open
 -- for the caller (the child receives a duplicate, because process closes
 -- handles it is given).
+--
+-- Input accounting: for 'FeedBytes' the parent keeps its own duplicate of
+-- the pipe's read end. Once the child has exited, anything still in the
+-- pipe was not consumed by it; the parent drains and counts that remainder
+-- (which also releases a writer blocked on a full pipe). A child that exits
+-- successfully without consuming all of its input is reported as
+-- 'InputNotConsumed' when 'specRequireInput' is set, so a partial transfer
+-- never counts as success.
 runTool :: Spec -> IO (Either RunFailure Result)
 runTool s0 =
-  withOutput (specOutput s0) $ \output -> withNull $ \nullIn nullOut -> do
+  withOutput (specOutput s0) $ \output -> withNull $ \nullIn nullOut -> withInput (specInput s0) $ \input -> do
     let s = s0 {specOutput = output}
     let cp =
           (proc (specProgram s) (specArgs s))
-            { std_in = case specInput s of
-                NoInput -> UseHandle nullIn
-                FeedBytes _ -> CreatePipe
+            { std_in = maybe (UseHandle nullIn) (\(childEnd, _, _) -> UseHandle childEnd) input
             , std_out = case specOutput s of
                 CaptureOutput -> CreatePipe
                 OutputTo h -> UseHandle h
@@ -121,20 +134,37 @@ runTool s0 =
       started <- try (createProcess cp)
       case started of
         Left e -> pure (Left (LaunchFailed e))
-        Right (mIn, mOut, mErr, ph) -> (`onException` reap ph) . restore $ do
-          let feed = case (mIn, specInput s) of
-                (Just h, FeedBytes bytes) -> ignoreVanished (B.hPut h bytes) >> ignoreVanished (hClose h)
-                _ -> pure ()
+        Right (_, mOut, mErr, ph) -> (`onException` reap ph) . restore $ do
+          let bytesToFeed = case specInput s of
+                FeedBytes bytes -> bytes
+                NoInput -> B.empty
+              feed = case input of
+                Just (_, writeEnd, _) -> do
+                  r <- tryIO (B.hPut writeEnd bytesToFeed >> hClose writeEnd)
+                  case r of
+                    Right () -> pure True
+                    Left e
+                      | ioe_type e == ResourceVanished -> void (tryIO (hClose writeEnd)) >> pure False
+                      | otherwise -> throwIO e
+                Nothing -> pure True
+              remainder = case input of
+                Just (_, _, keep) -> B.length <$> B.hGetContents keep
+                Nothing -> pure 0
               drain = maybe (pure B.empty) B.hGetContents
-              body = do
-                ((out, err), ()) <- concurrently (concurrently (drain mOut) (drain mErr)) feed
+              body = withAsync feed $ \feeder -> do
+                (out, err) <- concurrently (drain mOut) (drain mErr)
                 code <- waitForProcess ph
-                pure (Result code out err)
+                left <- remainder
+                written <- wait feeder
+                pure (Result code out err, written && left == 0)
           outcome <- try (maybe (Just <$> body) (`timeout` body) (specTimeoutMicros s))
+          let closeInput = maybe (pure ()) (\(_, w, k) -> closeAll [Just w, Just k]) input
           case outcome of
-            Right (Just result) -> pure (Right result)
-            Right Nothing -> closeAll [mIn, mOut, mErr] >> reap ph >> pure (Left TimedOut)
-            Left e -> closeAll [mIn, mOut, mErr] >> reap ph >> pure (Left (StreamFailed e))
+            Right (Just (result, consumed))
+              | resultExit result == ExitSuccess && specRequireInput s && not consumed -> pure (Left InputNotConsumed)
+              | otherwise -> pure (Right result)
+            Right Nothing -> closeInput >> closeAll [mOut, mErr] >> reap ph >> pure (Left TimedOut)
+            Left e -> closeInput >> closeAll [mOut, mErr] >> reap ph >> pure (Left (StreamFailed e))
   where
     withOutput (OutputTo h) act = bracket (hDuplicate h) (void . tryIO . hClose) (act . OutputTo)
     withOutput other act = act other
@@ -142,6 +172,19 @@ runTool s0 =
       bracket (openBinaryFile nullDevicePath ReadMode) hClose $ \nullIn ->
         bracket (openBinaryFile nullDevicePath WriteMode) hClose $ \nullOut ->
           act nullIn nullOut
+    -- The child's end is closed by createProcess; the parent keeps the write
+    -- end and a duplicate of the read end for accounting.
+    withInput NoInput act = act Nothing
+    withInput (FeedBytes _) act =
+      bracket
+        ( do
+            (readEnd, writeEnd) <- createPipe
+            keep <- hDuplicate readEnd
+            mapM_ (`hSetBinaryMode` True) [readEnd, writeEnd, keep]
+            pure (readEnd, writeEnd, keep)
+        )
+        (\(r, w, k) -> closeAll [Just r, Just w, Just k])
+        (act . Just)
     closeAll = mapM_ (maybe (pure ()) (void . tryIO . hClose))
 
 -- | Terminate, then kill after a short grace period, and reap.
@@ -157,12 +200,6 @@ reap ph = handle ignoreAll $ do
   where
     ignoreAll :: IOException -> IO ()
     ignoreAll _ = pure ()
-
-ignoreVanished :: IO () -> IO ()
-ignoreVanished act =
-  act `catch` \e -> case ioe_type e of
-    ResourceVanished -> pure ()
-    _ -> throwIO e
 
 tryIO :: IO a -> IO (Either IOException a)
 tryIO = try

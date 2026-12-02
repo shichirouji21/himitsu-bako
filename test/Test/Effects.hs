@@ -11,7 +11,11 @@ import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import Data.Maybe (fromMaybe, isJust)
 import GHC.Clock (getMonotonicTimeNSec)
-import HimitsuBako.Backend (Backend (..))
+import Control.Concurrent.Async (wait, withAsync)
+import HimitsuBako.Age
+import HimitsuBako.Backend (Backend (..), Session (..))
+import HimitsuBako.Clipboard (ClipboardEnv (..), writeWith)
+import qualified Data.Map.Strict as Map
 import HimitsuBako.Cleaner
 import HimitsuBako.CleanerProtocol (Frame (..), encodeFrame)
 import HimitsuBako.Platform
@@ -33,6 +37,7 @@ effectTests =
   testGroup
     "I/O shell (POSIX)"
     [ processTests
+    , ageTests
     , fileTests
     , lockTests
     , cleanerTests
@@ -67,10 +72,39 @@ processTests =
         Right r <- runTool (spec sh ["-c", "printf partial; exit 3"])
         resultExit r @?= ExitFailure 3
         resultOutput r @?= "partial"
-    , testCase "a child that stops reading does not deadlock the feeder" $ do
+    , testCase "a child that never reads neither deadlocks the feeder nor counts as success" $ do
         sh <- program "sh"
-        Right r <- runTool (spec sh ["-c", "exit 0"]) {specInput = FeedBytes (B.replicate (4 * 1024 * 1024) 65), specTimeoutMicros = Just 10000000}
+        (r, secs) <- elapsedSeconds (runTool (spec sh ["-c", "exit 0"]) {specInput = FeedBytes (B.replicate (4 * 1024 * 1024) 65), specTimeoutMicros = Just 10000000})
+        case r of
+          Left InputNotConsumed -> pure ()
+          _ -> assertFailure "expected InputNotConsumed"
+        assertBool ("took " ++ show secs) (secs < 5)
+    , testCase "early success after a partial read is not success (small and large input)" $ do
+        sh <- program "sh"
+        head' <- program "head"
+        forM_ [10, 2080000] $ \n -> do
+          r <- runTool (spec sh ["-c", head' ++ " -c 1 >/dev/null; exit 0"]) {specInput = FeedBytes (B.replicate n 65), specTimeoutMicros = Just 10000000}
+          case r of
+            Left InputNotConsumed -> pure ()
+            Left other -> assertFailure (show n ++ ": " ++ show other)
+            Right res -> assertFailure (show n ++ ": accepted with " ++ show (resultExit res))
+    , testCase "positive control: a complete consumer succeeds (small and large input)" $ do
+        sh <- program "sh"
+        cat <- program "cat"
+        forM_ [10, 2080000] $ \n -> do
+          Right r <- runTool (spec sh ["-c", cat ++ " >/dev/null"]) {specInput = FeedBytes (B.replicate n 65), specTimeoutMicros = Just 10000000}
+          resultExit r @?= ExitSuccess
+    , testCase "a failing child keeps its own status when it did not read" $ do
+        sh <- program "sh"
+        Right r <- runTool (spec sh ["-c", "printf err >&2; exit 1"]) {specInput = FeedBytes (B.replicate 2080000 65), specErrors = CaptureErrors}
+        resultExit r @?= ExitFailure 1
+        resultErrors r @?= "err"
+    , testCase "a picker-style child may stop reading early when allowed" $ do
+        sh <- program "sh"
+        head' <- program "head"
+        Right r <- runTool (spec sh ["-c", head' ++ " -n 1"]) {specInput = FeedBytes ("first\n" <> B.replicate 2080000 65), specRequireInput = False}
         resultExit r @?= ExitSuccess
+        resultOutput r @?= "first\n"
     , testCase "timeout terminates and reaps the child promptly" $ do
         sh <- program "sh"
         (r, secs) <- elapsedSeconds (runTool (spec sh ["-c", "trap '' TERM; sleep 30"]) {specTimeoutMicros = Just 200000})
@@ -117,13 +151,14 @@ fileTests =
         r <- readRegularFile (d </> "l")
         either (const (assertFailure "read failed")) (@?= "bytes") r
     , testCase "no-clobber publication refuses an existing name" $ withTemp $ \d -> do
-        B.writeFile (d </> "stage") "new"
         B.writeFile (d </> "final") "old"
-        publishNoClobber (d </> "stage") (d </> "final") >>= (@?= Left ())
+        st <- stageWith (d </> "stage") "new"
+        publishNoClobber st (d </> "final") >>= (@?= Left ())
         B.readFile (d </> "final") >>= (@?= "old")
         doesFileExist (d </> "stage") >>= (@?= True)
-        B.writeFile (d </> "stage2") "two"
-        publishNoClobber (d </> "stage2") (d </> "fresh") >>= (@?= Right ())
+        st2 <- stageWith (d </> "stage2") "two"
+        publishNoClobber st2 (d </> "fresh") >>= (@?= Right ())
+        removeOwnStage st2
         B.readFile (d </> "fresh") >>= (@?= "two")
         doesFileExist (d </> "stage2") >>= (@?= False)
     , testCase "replacement keeps an independent hard link and never writes through an alias" $ withTemp $ \d -> do
@@ -131,10 +166,26 @@ fileTests =
         PF.createLink (d </> "identity") (d </> "hard")
         createSymbolicLink (d </> "identity") (d </> "soft")
         forM_ ["hard", "soft"] $ \alias -> do
-          B.writeFile (d </> "stage") "RECIPIENT"
-          publishReplace (d </> "stage") (d </> alias)
+          st <- stageWith (d </> ("stage-" ++ alias)) "RECIPIENT"
+          publishReplace st (d </> alias)
           B.readFile (d </> alias) >>= (@?= "RECIPIENT")
           B.readFile (d </> "identity") >>= (@?= "KEY")
+    , testCase "stage cleanup removes only the file this process created" $ withTemp $ \d -> do
+        -- A replaced stage name is not ours any more and survives cleanup.
+        st <- stageWith (d </> "s") "ours"
+        B.writeFile (d </> "other") "precious"
+        PF.rename (d </> "other") (d </> "s")
+        removeOwnStage st
+        B.readFile (d </> "s") >>= (@?= "precious")
+        -- Our own untouched stage is removed.
+        st2 <- stageWith (d </> "t") "ours"
+        removeOwnStage st2
+        doesFileExist (d </> "t") >>= (@?= False)
+        -- A published stage (renamed away) leaves its new name alone.
+        st3 <- stageWith (d </> "u") "published"
+        publishReplace st3 (d </> "final2")
+        removeOwnStage st3
+        B.readFile (d </> "final2") >>= (@?= "published")
     , testCase "an owned permissive directory is tightened" $ withTemp $ \d -> do
         createDirectory (d </> "store")
         setFileMode (d </> "store") 0o755
@@ -203,6 +254,74 @@ lockTests =
         releaseDirectoryLock lb
     ]
 
+stageWith :: FilePath -> B.ByteString -> IO StageFile
+stageWith path bytes = do
+  st <- createStageFile path
+  B.hPut (stageHandle st) bytes
+  syncStage st
+  hClose (stageHandle st)
+  pure st
+
+ageTests :: TestTree
+ageTests =
+  testGroup
+    "age adapter"
+    [ testCase "bytes and plaintext come from one observation (held interleaving)" $ withTemp $ \d -> do
+        age <- program "age"
+        keygen <- program "age-keygen"
+        sh <- program "sh"
+        sleep <- program "sleep"
+        let real = ageToolsAt age keygen
+            ready = d </> "held"
+            release = d </> "release"
+            wrapper = d </> "age-held"
+        writeFile wrapper $
+          unlines
+            [ "#!" ++ sh
+            , "if [ \"$1\" = --decrypt ]; then : > " ++ ready ++ "; while [ ! -e " ++ release ++ " ]; do " ++ sleep ++ " 0.02; done; fi"
+            , "exec " ++ age ++ " \"$@\""
+            ]
+        setFileMode wrapper 0o700
+        identity <- newIdentity real
+        let path = d </> "a.age"
+        writeRecord real identity path "n\nold"
+        oldBytes <- B.readFile path
+        -- Control: nothing changes while age is held.
+        writeFile release ""
+        control <- decryptRecord (ageToolsAt wrapper keygen) identity path
+        control @?= Right (RecordPlaintext "n\nold" oldBytes)
+        removeFile release
+        -- Replace the record by rename while age is held before its open.
+        result <- withAsync (decryptRecord (ageToolsAt wrapper keygen) identity path) $ \pending -> do
+          waitFor ready
+          writeRecord real identity (d </> "next") "n\nnew"
+          renameFile (d </> "next") path
+          writeFile release ""
+          wait pending
+        result @?= Right RecordChanged
+    , testCase "a record replaced after the read is not reported with stale bytes" $ withTemp $ \d -> do
+        age <- program "age"
+        keygen <- program "age-keygen"
+        let real = ageToolsAt age keygen
+        identity <- newIdentity real
+        writeRecord real identity (d </> "a.age") "n\nvalue"
+        r <- decryptRecord real identity (d </> "a.age")
+        bytes <- B.readFile (d </> "a.age")
+        r @?= Right (RecordPlaintext "n\nvalue" bytes)
+    ]
+  where
+    waitFor p = do
+      ok <- doesFileExist p
+      if ok then pure () else threadDelay 10000 >> waitFor p
+    newIdentity tools = do
+      Right line <- generateIdentityLine tools
+      Right identity <- validateIdentity tools line
+      pure identity
+    writeRecord tools identity path payload = do
+      h <- openBinaryFile path WriteMode
+      Right () <- encryptToHandle tools (identityRecipient identity) payload h
+      hClose h
+
 -- * Cleaner
 
 data FakeClipboard = FakeClipboard
@@ -247,6 +366,22 @@ logLines :: FakeClipboard -> IO [String]
 logLines fake = do
   s <- readFile (fakeLog fake)
   length s `seq` pure (lines s)
+
+openDescriptors :: IO [FilePath]
+openDescriptors = listDirectory "/proc/self/fd"
+
+-- | The single-letter state from /proc/PID/stat, or Nothing when gone.
+processState :: String -> IO (Maybe Char)
+processState pid = do
+  r <- try (readFile ("/proc" </> pid </> "stat"))
+  case r of
+    Left (_ :: IOError) -> pure Nothing
+    Right text -> length text `seq` pure (case words (drop 1 (dropWhile (/= ')') text)) of
+      (st : _) -> Just (head' st)
+      [] -> Nothing)
+  where
+    head' (c : _) = c
+    head' [] = '?'
 
 data Cancel = Cancel
   deriving stock (Show)
@@ -329,6 +464,65 @@ cleanerTests =
         threadDelay 1500000
         B.readFile (fakeContents fake) >>= (@?= "secret")
         logLines fake >>= (@?= [])
+    , testCase "an unresponsive worker is stopped and reaped, and our pipe ends are closed" $ withFakeClipboard $ \fake -> do
+        sh <- program "sh"
+        sleep <- program "sleep"
+        let pidFile = fakeContents fake ++ ".pid"
+            fakeWorker = fakeContents fake ++ ".worker"
+        writeFile fakeWorker ("#!" ++ sh ++ "\necho $$ > " ++ pidFile ++ "\nexec " ++ sleep ++ " 30\n")
+        setFileMode fakeWorker 0o700
+        fdsBefore <- openDescriptors
+        outcome <- scheduleClear (hooksFor fake) {handoffTimeoutMicros = 300000} fakeWorker WaylandClipboard 1 "secret"
+        case outcome of
+          NotArmed _ -> pure ()
+          other -> assertFailure (show other)
+        fdsAfter <- openDescriptors
+        fdsAfter @?= fdsBefore
+        pid <- filter (/= '\n') <$> readFile pidFile
+        gone <- not <$> doesDirectoryExist ("/proc" </> pid)
+        assertBool ("worker " ++ pid ++ " must be reaped") gone
+    , testCase "a committed worker is left running and our pipe ends are closed" $ withFakeClipboard $ \fake -> do
+        sh <- program "sh"
+        exe <- worker
+        let pidFile = fakeContents fake ++ ".pid"
+            wrapper = fakeContents fake ++ ".wrapper"
+        writeFile wrapper ("#!" ++ sh ++ "\necho $$ > " ++ pidFile ++ "\nexec " ++ exe ++ " \"$@\"\n")
+        setFileMode wrapper 0o700
+        B.writeFile (fakeContents fake) "secret"
+        fdsBefore <- openDescriptors
+        scheduleClear (hooksFor fake) wrapper WaylandClipboard 1 "secret" >>= (@?= Armed)
+        fdsAfter <- openDescriptors
+        fdsAfter @?= fdsBefore
+        pid <- filter (/= '\n') <$> readFile pidFile
+        state <- processState pid
+        assertBool ("worker must still run, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
+        threadDelay 2000000
+        B.readFile (fakeContents fake) >>= (@?= "")
+        threadDelay 300000
+        processState pid >>= (@?= Nothing)
+    , testCase "a forked clipboard owner outlives the write and is not waited for" $ withTemp $ \d -> do
+        sh <- program "sh"
+        cat <- program "cat"
+        sleep <- program "sleep"
+        let owner = d </> "owner.pid"
+            fake = d </> "wl-copy"
+        writeFile fake $
+          unlines
+            [ "#!" ++ sh
+            , cat ++ " > " ++ (d </> "selection")
+            , "( echo $$ > /dev/null; " ++ sleep ++ " 3 ) > /dev/null 2>&1 &"
+            , "echo $! > " ++ owner
+            , "exit 0"
+            ]
+        setFileMode fake 0o700
+        let env = ClipboardEnv (Session True False) (Map.fromList [("wl-copy", fake)])
+        (r, secs) <- elapsedSeconds (writeWith env WaylandClipboard "value")
+        either (assertFailure . show) pure r
+        assertBool ("write waited for the owner: " ++ show secs) (secs < 1.5)
+        B.readFile (d </> "selection") >>= (@?= "value")
+        pid <- filter (/= '\n') <$> readFile owner
+        state <- processState pid
+        assertBool ("owner must still serve the selection, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
     , testCase "the comparison bytes appear in no argument or environment of the worker" $ withFakeClipboard $ \fake -> do
         exe <- worker
         let marker = "hb-distinctive-marker-7f3a"

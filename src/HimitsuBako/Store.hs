@@ -31,7 +31,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Char (toLower)
 import Data.Either (isRight)
-import Data.List (isPrefixOf, isSuffixOf, sortOn)
+import Data.List (isSuffixOf, sortOn)
 import GHC.IO.Exception (IOException (..))
 import HimitsuBako.Age
 import HimitsuBako.Identity
@@ -145,6 +145,7 @@ scanRecords store identity onUnreadable = go []
       r <- decryptRecord (storeAge store) identity path
       case r of
         Left e -> pure (Left (ageFailure e))
+        Right RecordChanged -> pure (Left StoreChanged)
         Right RecordSkipped -> onUnreadable path >> go (Scanned path Nothing B.empty : acc) rest
         Right (RecordPlaintext plaintext ciphertext) -> case decodePayload plaintext of
           Nothing -> onUnreadable path >> go (Scanned path Nothing B.empty : acc) rest
@@ -166,6 +167,7 @@ findFirstMatch store identity name = go
       r <- decryptRecord (storeAge store) identity path
       case r of
         Left e -> pure (Left (ageFailure e))
+        Right RecordChanged -> pure (Left StoreChanged)
         Right RecordSkipped -> go rest
         Right (RecordPlaintext plaintext _) -> case decodePayload plaintext of
           Just payload | sameName name (payloadName payload) -> pure (Right (Just payload))
@@ -187,6 +189,7 @@ readSelected store identity requireSameCiphertext sel = do
   pure $ case r of
     Left e -> Left (ageFailure e)
     Right RecordSkipped -> Left (SecretChanged nameBytes)
+    Right RecordChanged -> Left (SecretChanged nameBytes)
     Right (RecordPlaintext plaintext ciphertext)
       | requireSameCiphertext && ciphertext /= selectedCiphertext sel -> Left (SecretChanged nameBytes)
       | otherwise -> case decodePayload plaintext of
@@ -270,27 +273,11 @@ withMutationLock store allowCreate act = do
             Left e -> pure (Left (SecretsDirUnreadable (ioe_description e)))
             Right Nothing -> pure (Left StoreBusy)
             Right (Just lock) ->
-              (do removeStaleStages (storeRoot paths); removeStaleStages (storeSecretsDir paths); act dirState)
-                `finally` releaseDirectoryLock lock
+              act dirState `finally` releaseDirectoryLock lock
 
 stagePrefix, stageSuffix :: String
 stagePrefix = ".himitsu-bako-"
 stageSuffix = ".stage"
-
--- | Under the lock no other participant has a stage open, so any stage left
--- in a managed directory is from an interrupted run and is removed.
-removeStaleStages :: FilePath -> IO ()
-removeStaleStages dir = do
-  listed <- try (listDirectory dir) :: IO (Either IOException [FilePath])
-  case listed of
-    Left _ -> pure ()
-    Right names -> do
-      let stale = [n | n <- names, stagePrefix `isPrefixOf` n, stageSuffix `isSuffixOf` n]
-      mapM_ (removeIfRegular . (dir </>)) stale
-  where
-    removeIfRegular p = do
-      kind <- entryKind p
-      when (kind == Right KindRegular) (safely (removeEntry p))
 
 newStageName :: IO FilePath
 newStageName = do
@@ -304,29 +291,37 @@ randomToken = do
   pure [alphabet !! (fromIntegral b `mod` length alphabet) | b <- B.unpack bytes]
 
 -- | Write bytes to a new private stage in a directory and hand it to the
--- publication step. The stage is removed if anything fails before the
--- publication step takes ownership of it.
-withStage :: FilePath -> (FilePath -> StageFile -> IO (Either Failure ())) -> (FilePath -> IO (Either Failure a)) -> IO (Either Failure a)
-withStage dir write publish = do
+-- publication step. Only the file this process created is ever removed:
+-- on failure, cancellation, or when publication did not consume it.
+-- Stages left by an uncatchable termination are not discovered as records
+-- and are never deleted by name.
+withStage ::
+  FilePath ->
+  (StageFile -> IO (Either Failure ())) ->
+  (StageFile -> IO (Either Failure ())) ->
+  (StageFile -> IO (Either Failure a)) ->
+  IO (Either Failure a)
+withStage dir write verify publish = do
   name <- newStageName
   let path = dir </> name
-  bracketOnError (createStageFile path) (\st -> safely (hClose (stageHandle st)) >> safely (removeEntry path)) $ \st -> do
+  bracketOnError (createStageFile path) (\st -> safely (hClose (stageHandle st)) >> removeOwnStage st) $ \st -> do
     privacy <- effectivePrivacy path
     written <- case privacy of
-      Private -> write path st
+      Private -> write st
       NotPrivate why -> pure (Left (WriteFailed ("the new file is not private: " ++ why)))
       PrivacyUnverifiable why -> pure (Left (WriteFailed ("the new file's privacy could not be verified: " ++ why)))
-    ready <- case written of
+    synced <- case written of
       Left e -> pure (Left e)
       Right () -> either (Left . WriteFailed . ioe_description) Right <$> try (syncStage st)
     hClose (stageHandle st)
+    ready <- either (pure . Left) (const (verify st)) synced
     case ready of
-      Left e -> safely (removeEntry path) >> pure (Left e)
+      Left e -> removeOwnStage st >> pure (Left e)
       Right () -> do
-        result <- publish path
-        -- A stage that publication did not consume is removed.
-        stillThere <- entryKind path
-        when (stillThere == Right KindRegular) (safely (removeEntry path))
+        result <- publish st
+        -- After a rename the name is gone; after a link, or when nothing was
+        -- published, our own stage name is retired here.
+        removeOwnStage st
         pure result
 
 safely :: IO () -> IO ()
@@ -423,7 +418,8 @@ createIdentity store path = do
           published <-
             withStage
               dir
-              (\_ st -> Right <$> B.hPut (stageHandle st) (candidateBytes candidate <> "\n"))
+              (\st -> Right <$> B.hPut (stageHandle st) (candidateBytes candidate <> "\n"))
+              noVerification
               ( \stage -> do
                   r <- publishNoClobber stage path
                   syncDirectory dir
@@ -468,7 +464,8 @@ refreshRecipient store identity = do
               let dir = takeDirectory path
               withStage
                 dir
-                (\_ st -> Right <$> B.hPut (stageHandle st) expected)
+                (\st -> Right <$> B.hPut (stageHandle st) expected)
+                noVerification
                 ( \stage -> do
                     r <- try (publishReplace stage path)
                     syncDirectory dir
@@ -528,6 +525,7 @@ commitSave store prepared name secret = withMutationLock store False $ \_ -> do
             withStage
               (storeSecretsDir paths0)
               (encryptInto identity payload)
+              (verifyStage store identity payload)
               (publishNew ds (100 :: Int))
           pure (SaveResult 0 <$ result)
     publishNew ds attempts stage
@@ -557,6 +555,7 @@ commitSave store prepared name secret = withMutationLock store False $ \_ -> do
                 withStage
                   (storeSecretsDir paths0)
                   (encryptInto identity payload)
+                  (verifyStage store identity payload)
                   ( \stage -> do
                       r <- try (publishReplace stage (entryPath target))
                       syncDirectory (storeSecretsDir paths0)
@@ -579,9 +578,25 @@ commitSave store prepared name secret = withMutationLock store False $ \_ -> do
                 pure (isRight r)
       syncDirectory (storeSecretsDir paths0)
       pure (length (filter not outcomes))
-    encryptInto identity payload _ st = do
-      r <- encryptToHandle (storeAge store) (identityRecipient identity) payload (stageHandle st)
-      pure (either (Left . ageFailure) Right r)
+    encryptInto = encryptStage store
+
+encryptStage :: Store -> Identity -> ByteString -> StageFile -> IO (Either Failure ())
+encryptStage store identity payload st = do
+  encrypted <- encryptToHandle (storeAge store) (identityRecipient identity) payload (stageHandle st)
+  pure (either (Left . ageFailure) Right encrypted)
+
+-- | Before anything is published, prove the closed stage is a complete
+-- record of exactly this payload for the authoritative identity: decrypt it
+-- again and compare.
+verifyStage :: Store -> Identity -> ByteString -> StageFile -> IO (Either Failure ())
+verifyStage store identity payload st = do
+  check <- decryptRecord (storeAge store) identity (stagePath st)
+  pure $ case check of
+    Right (RecordPlaintext plaintext _) | plaintext == payload -> Right ()
+    _ -> Left (WriteFailed "the encrypted file could not be verified; nothing was saved")
+
+noVerification :: StageFile -> IO (Either Failure ())
+noVerification _ = pure (Right ())
 
 toEntries :: [Scanned] -> IO [Entry]
 toEntries records = forM records $ \s -> do
@@ -634,10 +649,8 @@ renameRecord store sel newName
               r <-
                 withStage
                   dir
-                  ( \_ st -> do
-                      e <- encryptToHandle (storeAge store) (identityRecipient identity) bytes (stageHandle st)
-                      pure (either (Left . ageFailure) Right e)
-                  )
+                  (encryptStage store identity bytes)
+                  (verifyStage store identity bytes)
                   ( \stage -> do
                       p <- try (publishReplace stage (selectedPath sel))
                       syncDirectory dir

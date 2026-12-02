@@ -10,13 +10,18 @@ module HimitsuBako.Platform.Posix
   , targetKind
   , ReadProblem (..)
   , readRegularFile
+  , ObjectId
+  , readRegularFileObserved
+  , currentObject
   , Privacy (..)
   , effectivePrivacy
   , hardenOwnedDirectory
   , createPrivateDirectory
   , StageFile
   , stageHandle
+  , stagePath
   , createStageFile
+  , removeOwnStage
   , syncStage
   , syncDirectory
   , publishNoClobber
@@ -27,6 +32,8 @@ module HimitsuBako.Platform.Posix
   , releaseDirectoryLock
   , parentIdentity
   , installTerminationHandlers
+  , dieBySignal
+  , interruptSignal
   , rawArgument
   , nullDevicePath
   , randomBytes
@@ -68,6 +75,7 @@ import System.Posix.Files
   , removeLink
   , rename
   , setFdMode
+  , statusChangeTimeHiRes
   )
 import System.Posix.IO
   ( OpenFileFlags (..)
@@ -77,7 +85,7 @@ import System.Posix.IO
   , fdToHandle
   , openFd
   )
-import System.Posix.Signals (Handler (..), installHandler, sigHUP, sigTERM)
+import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigHUP, sigINT, sigTERM)
 import System.Posix.Types (Fd (..))
 import System.Posix.Unistd (fileSynchronise)
 import System.Process (CreateProcess (..))
@@ -131,10 +139,24 @@ data ReadProblem
     ReadFailed IOException
   deriving stock (Show)
 
+-- | The identity of a file object as observed: device, inode and status
+-- change time. Participating writers publish by renaming new files, so a
+-- path that names the same object before and after an operation was not
+-- republished in between; an in-place modification changes the ctime.
+data ObjectId = ObjectId Integer Integer Rational
+  deriving stock (Eq, Show)
+
+objectIdOf :: FileStatus -> ObjectId
+objectIdOf st = ObjectId (toInteger (deviceID st)) (toInteger (fileID st)) (toRational (statusChangeTimeHiRes st))
+
 -- | Check the resolved type before opening, open without blocking on
 -- special files, re-check the opened object and read it completely.
 readRegularFile :: FilePath -> IO (Either ReadProblem ByteString)
-readRegularFile path = do
+readRegularFile path = fmap fst <$> readRegularFileObserved path
+
+-- | Like 'readRegularFile', also returning the identity of the object read.
+readRegularFileObserved :: FilePath -> IO (Either ReadProblem (ByteString, ObjectId))
+readRegularFileObserved path = do
   pre <- try (getFileStatus path)
   case pre of
     Left e -> pure (Left (classify e))
@@ -153,11 +175,17 @@ readRegularFile path = do
                   | otherwise -> do
                       h <- fdToHandle fd
                       r <- try (B.hGetContents h)
-                      pure (either (Left . ReadFailed) Right r)
+                      pure (either (Left . ReadFailed) (\bytes -> Right (bytes, objectIdOf s)) r)
   where
     classify e
       | errnoOf e `elem` map Just [eNOENT, eNOTDIR, eLOOP, eACCES] = EntryUnavailable (ioe_description e)
       | otherwise = ReadFailed e
+
+-- | The object a path currently resolves to, if any.
+currentObject :: FilePath -> IO (Maybe ObjectId)
+currentObject path = do
+  r <- try (getFileStatus path) :: IO (Either IOException FileStatus)
+  pure (either (const Nothing) (Just . objectIdOf) r)
 
 data Privacy
   = Private
@@ -235,6 +263,9 @@ createPrivateDirectory path = createDirectory path 0o700
 data StageFile = StageFile
   { stageHandle :: Handle
   , stageFd :: Fd
+  , stagePath :: FilePath
+  , -- | Device and inode of the file this process created.
+    stageIdentity :: (Integer, Integer)
   }
 
 -- | Create a new private file that no other entry names, without following
@@ -246,7 +277,21 @@ createStageFile path = do
     st <- getFdStatus fd
     unless (fileMode st .&. 0o077 == 0) (setFdMode fd 0o600)
     h <- fdToHandle fd
-    pure (StageFile h fd)
+    pure (StageFile h fd path (toInteger (deviceID st), toInteger (fileID st)))
+
+-- | Remove the stage's name only while it still names the file this process
+-- created. A matching name alone is not custody: anything else found there
+-- is left untouched.
+removeOwnStage :: StageFile -> IO ()
+removeOwnStage stage = do
+  r <- try (getSymbolicLinkStatus (stagePath stage)) :: IO (Either IOException FileStatus)
+  case r of
+    Right st
+      | isRegularFile st
+      , (toInteger (deviceID st), toInteger (fileID st)) == stageIdentity stage -> do
+          _ <- try (removeLink (stagePath stage)) :: IO (Either IOException ())
+          pure ()
+    _ -> pure ()
 
 -- | Flush and synchronise a stage before publication. The handle stays
 -- open; the caller closes it.
@@ -265,21 +310,20 @@ syncDirectory dir = do
       closeFd fd
 
 -- | Publish a stage under a name that must not exist yet. A hard link
--- refuses an existing name atomically; the stage name is then removed.
-publishNoClobber :: FilePath -> FilePath -> IO (Either () ())
+-- refuses an existing name atomically; the caller then retires the stage
+-- name with 'removeOwnStage'.
+publishNoClobber :: StageFile -> FilePath -> IO (Either () ())
 publishNoClobber stage final = do
-  r <- try (createLink stage final)
+  r <- try (createLink (stagePath stage) final)
   case r of
     Left e | errnoOf e == Just eEXIST -> pure (Left ())
     Left e -> throwIO e
-    Right () -> do
-      removeLink stage
-      pure (Right ())
+    Right () -> pure (Right ())
 
--- | Atomically replace the directory entry @final@ with @stage@. The old
+-- | Atomically replace the directory entry @final@ with the stage. The old
 -- target is never opened, and there is no delete-first gap.
-publishReplace :: FilePath -> FilePath -> IO ()
-publishReplace = rename
+publishReplace :: StageFile -> FilePath -> IO ()
+publishReplace stage = rename (stagePath stage)
 
 removeEntry :: FilePath -> IO ()
 removeEntry = removeLink
@@ -326,11 +370,23 @@ parentIdentity dir = do
 
 -- | Turn SIGTERM and SIGHUP into an asynchronous exception in the main
 -- thread so that cleanup handlers (stage removal, child termination) run.
-installTerminationHandlers :: IO () -> IO ()
+-- The callback receives the signal number for 'dieBySignal'.
+installTerminationHandlers :: (Int -> IO ()) -> IO ()
 installTerminationHandlers interruptMain = do
-  _ <- installHandler sigTERM (Catch interruptMain) Nothing
-  _ <- installHandler sigHUP (Catch interruptMain) Nothing
+  _ <- installHandler sigTERM (Catch (interruptMain (fromIntegral sigTERM))) Nothing
+  _ <- installHandler sigHUP (Catch (interruptMain (fromIntegral sigHUP))) Nothing
   pure ()
+
+-- | After cleanup, end the process by the signal that interrupted it, with
+-- the default disposition, so the caller sees the same wait status as for
+-- the baseline (which had no handlers).
+dieBySignal :: Int -> IO ()
+dieBySignal sig = do
+  _ <- installHandler (fromIntegral sig) Default Nothing
+  raiseSignal (fromIntegral sig)
+
+interruptSignal :: Int
+interruptSignal = fromIntegral sigINT
 
 -- | The original bytes of a command-line argument (GHC decodes arguments
 -- with the file-system encoding, which round-trips arbitrary bytes).

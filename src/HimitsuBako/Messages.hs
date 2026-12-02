@@ -53,6 +53,7 @@ data Failure
   | RecipientDependency ByteString
   | RecipientWriteFailed String
   | StoreBusy
+  | StoreChanged
   | AgeMissing
   | AgeFailure String
   | RecordDependency ByteString
@@ -118,6 +119,7 @@ renderFailure = \case
     "refusing to replace recipient file " ++ q path ++ ": the identity or a secret file depends on it through a link"
   RecipientWriteFailed why -> "failed to write age recipient: " ++ why
   StoreBusy -> "the secret store is busy; try again"
+  StoreChanged -> "a secret file changed while it was being read; nothing was modified, try again"
   AgeMissing -> "age is not installed. Install age (https://age-encryption.org), for example: brew install age or apt install age"
   AgeFailure why -> why
   RecordDependency path ->

@@ -88,8 +88,10 @@ test-suite unit
     Test.Effects
     Test.Fixtures
   build-depends:
+    , async
     , base
     , bytestring
+    , containers
     , directory
     , filepath
     , himitsu-bako

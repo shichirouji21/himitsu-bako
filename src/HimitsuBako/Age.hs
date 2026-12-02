@@ -6,6 +6,7 @@
 -- memory for classification and never printed.
 module HimitsuBako.Age
   ( AgeTools
+  , ageToolsAt
   , locateAgeTools
   , AgeError (..)
   , Recipient
@@ -25,7 +26,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import HimitsuBako.AgeFailure
 import HimitsuBako.Identity
-import HimitsuBako.Platform (ReadProblem (..), readRegularFile)
+import HimitsuBako.Platform (ReadProblem (..), currentObject, readRegularFileObserved)
 import HimitsuBako.Process
 import System.Exit (ExitCode (..))
 import System.IO (Handle)
@@ -41,6 +42,10 @@ data AgeError
     AgeRunFailed String
   | IdentityRejected
   deriving stock (Eq, Show)
+
+-- | Tools at explicit paths (used by tests to interpose on age).
+ageToolsAt :: FilePath -> FilePath -> AgeTools
+ageToolsAt = AgeTools
 
 locateAgeTools :: IO (Either AgeError AgeTools)
 locateAgeTools = do
@@ -113,18 +118,33 @@ data RecordRead
     RecordPlaintext ByteString ByteString
   | -- | Positively identified as unreadable for this record only.
     RecordSkipped
+  | -- | The path named another object after age read it than the one whose
+    -- bytes were checked: the observation is discarded.
+    RecordChanged
   deriving stock (Eq)
+
+-- | Redacted: plaintext never appears in diagnostics.
+instance Show RecordRead where
+  show = \case
+    RecordPlaintext p c -> "RecordPlaintext <" ++ show (B.length p) ++ " bytes> <" ++ show (B.length c) ++ " ciphertext bytes>"
+    RecordSkipped -> "RecordSkipped"
+    RecordChanged -> "RecordChanged"
 
 -- | Read and decrypt one discovered record. The complete age stream must
 -- be consumed and the child must succeed before any plaintext is used.
+--
+-- age opens the path itself, so the bytes checked here and the plaintext
+-- it returns are tied to one observation: the path must name the same file
+-- object (device, inode, status change time) before the read and after age
+-- has finished. Otherwise the result is 'RecordChanged'.
 decryptRecord :: AgeTools -> Identity -> FilePath -> IO (Either AgeError RecordRead)
 decryptRecord tools identity path = do
-  ciphertext <- readRegularFile path
+  ciphertext <- readRegularFileObserved path
   case ciphertext of
     Left (EntryUnavailable _) -> pure (Right RecordSkipped)
     Left NotRegularFile -> pure (Right RecordSkipped)
     Left (ReadFailed _) -> pure (Left (AgeRunFailed "could not read a secret file"))
-    Right bytes
+    Right (bytes, observed)
       | not (binaryIntro `B.isPrefixOf` bytes) -> pure (Right RecordSkipped)
       | otherwise -> do
           r <-
@@ -135,8 +155,10 @@ decryptRecord tools identity path = do
                 , specTimeoutMicros = Just decryptTimeout
                 , specDetachTerminal = True
                 }
+          after <- currentObject path
           pure $ case r of
             Left failure -> Left (AgeRunFailed ("age " ++ show failure))
+            Right _ | after /= Just observed -> Right RecordChanged
             Right res -> case resultExit res of
               ExitSuccess -> Right (RecordPlaintext (resultOutput res) bytes)
               code -> case classifyDecryptFailure code (resultErrors res) of

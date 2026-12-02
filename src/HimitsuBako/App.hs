@@ -20,7 +20,7 @@ import HimitsuBako.Messages
 import HimitsuBako.Name
 import HimitsuBako.Payload
 import HimitsuBako.Picker
-import HimitsuBako.Platform (installTerminationHandlers, osFamily, rawArgument)
+import HimitsuBako.Platform (dieBySignal, installTerminationHandlers, interruptSignal, osFamily, rawArgument)
 import HimitsuBako.Store
 import Numeric.Natural (Natural)
 import System.Environment (getArgs, getExecutablePath, getProgName, lookupEnv)
@@ -28,7 +28,8 @@ import System.Exit (ExitCode (..), exitWith)
 import System.IO
 import System.IO.Error (isEOFError)
 
-data Terminated = Terminated
+-- | A termination signal delivered to the main thread.
+newtype Terminated = Terminated Int
   deriving stock (Show)
 
 instance Exception Terminated
@@ -41,15 +42,22 @@ main = do
     _ -> do
       configureStreams
       mainThread <- myThreadId
-      installTerminationHandlers (throwTo mainThread Terminated)
+      installTerminationHandlers (throwTo mainThread . Terminated)
       code <- runCli args `catch` interrupted
       exitWith code
   where
+    -- Cleanup has run while the exception unwound; now end by the same
+    -- signal, as the baseline did.
     interrupted e = case fromException e of
-      Just UserInterrupt -> pure (ExitFailure 130)
+      Just UserInterrupt -> endBy interruptSignal
       _ -> case fromException e of
-        Just Terminated -> pure (ExitFailure 143)
+        Just (Terminated sig) -> endBy sig
         Nothing -> throwIO e
+    endBy sig = do
+      hFlush stdout
+      hFlush stderr
+      dieBySignal sig
+      pure (ExitFailure (128 + sig))
 
 -- | Text output is UTF-8; names and paths that are not valid UTF-8 are
 -- written back as their original bytes.

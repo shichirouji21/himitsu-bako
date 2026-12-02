@@ -28,6 +28,9 @@ pick (Picker program) prompt names = do
       (spec program (pickerArguments prompt))
         { specInput = FeedBytes (pickerInput names)
         , specErrors = InheritErrors
+        , -- fzf may accept a choice before it has read every row; the
+          -- selection is still resolved against the offered rows.
+          specRequireInput = False
         }
   pure $ case r of
     Left _ -> Left NoSecretSelected

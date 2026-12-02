@@ -768,6 +768,123 @@ def _(env):
 
 
 # --------------------------------------------------------------------------
+# Scenarios: partial transfers, custody and interruption
+
+PARTIAL_WRITER = """
+data = os.read(0, 1)  # unbuffered: consume exactly one byte
+with open(os.environ['FAKE_CLIP'], 'wb') as f:
+    f.write(data)
+sys.exit(0)
+"""
+
+FAKE_AGE = """
+mode = os.environ.get('FAKE_AGE_MODE', '')
+real = os.environ['REAL_AGE']
+if '--encrypt' in sys.argv[1:] or '-e' in sys.argv[1:]:
+    if mode == 'encrypt-partial-success':
+        os.read(0, 1)
+        sys.stdout.buffer.write(b'age-encryption.org/v1\\n-> X25519 partial\\n')
+        sys.exit(0)
+    if mode == 'encrypt-garbage-success':
+        sys.stdin.buffer.read()
+        sys.stdout.buffer.write(b'age-encryption.org/v1\\n-> X25519 garbage\\n')
+        sys.exit(0)
+    if mode == 'encrypt-fail':
+        sys.stdin.buffer.read()
+        sys.stdout.buffer.write(b'age-encryption.org/v1\\n-> X25519 partial\\n')
+        sys.exit(1)
+os.execv(real, [real] + sys.argv[1:])
+"""
+
+
+@scenario("early-success partial clipboard writer is not a successful reveal")
+def _(env):
+    big = bytes(range(256)) * 8125  # 2,080,000 bytes
+    env.save(b"big", big)
+    env.save(b"small", b"0123456789")
+    # Complete positive control first.
+    r = env.run(["--timeout=5", "big"])
+    check(r.code == 0 and env.get_clip() == big and b"Clipboard will be cleared" in r.err, r)
+    time.sleep(0.2)
+    env.add_tool("wl-copy", PARTIAL_WRITER)
+    for name in (b"big", b"small"):
+        open(env.log, "w").close()
+        r = env.run(["--timeout=5", os.fsdecode(name)])
+        if env.impl == "go":
+            check(r.code == 0, r)
+        else:
+            check(r.code == 1 and b"Clipboard will be cleared" not in r.err, (name, r))
+            check(not any(l.startswith("wl-paste") for l in env.tool_log()), env.tool_log())
+    if env.impl == "go":
+        note_difference("partial clipboard writer", env.impl, "baseline reports success for an incomplete transfer")
+
+
+@scenario("failed or partial encryption publishes nothing and keeps prior data")
+def _(env):
+    env.save(b"keep", b"original value")
+    before = {n: open(os.path.join(env.secrets, n), "rb").read() for n in env.records()}
+    env.remove_tool("age")
+    env.add_tool("age", FAKE_AGE)
+    env.env["REAL_AGE"] = ARGS.age
+    if env.impl == "go":
+        return  # the baseline uses its own library, not the age executable
+    for mode in ("encrypt-fail", "encrypt-partial-success", "encrypt-garbage-success"):
+        for name in (b"keep", b"new"):
+            r = env.save(name, b"replacement", extra={"FAKE_AGE_MODE": mode})
+            check(r.code == 1 and b"Saved" not in r.err, (mode, name, r))
+            after = {n: open(os.path.join(env.secrets, n), "rb").read() for n in env.records()}
+            check(after == before, (mode, name, sorted(after)))
+            leftovers = [n for n in os.listdir(env.secrets) + os.listdir(env.store) if n.startswith(".himitsu-bako-")]
+            check(leftovers == [], leftovers)
+    r, clip = env.reveal(b"keep")
+    check(r.code == 0 and clip == b"original value", r)
+
+
+@scenario("stage-like names are not ours: a failed save preserves linked old data")
+def _(env):
+    env.init_store()
+    stage_like = ".himitsu-bako-ABCDEFGH.stage"
+    target = env.put_record(stage_like, b"old\nonly copy")
+    os.symlink(stage_like, os.path.join(env.secrets, "link.age"))
+    root_like = os.path.join(env.store, ".himitsu-bako-ZYXWVUTS.stage")
+    open(root_like, "wb").write(b"unrelated")
+    r, clip = env.reveal(b"old")
+    check(r.code == 0 and clip == b"only copy", r)
+    r = env.save(b"", b"value")
+    check(r.code == 1, r)
+    r = env.save(b"another", b"value")
+    check(r.code == 0, r)
+    check(os.path.exists(target) and os.path.exists(root_like), "stage-like entries removed")
+    r, clip = env.reveal(b"old")
+    check(r.code == 0 and clip == b"only copy", ("old record lost", r))
+
+
+@scenario("interruption at the save prompt ends by the same signal")
+def _(env):
+    env.save(b"first", b"v")  # identity exists
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        p = subprocess.Popen([env.binary, "-s"], env=env.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=env.dir)
+        deadline = time.time() + 10
+        err = b""
+        os.set_blocking(p.stderr.fileno(), False)
+        while time.time() < deadline and b"Secret name: " not in err:
+            try:
+                chunk = p.stderr.read()
+                if chunk:
+                    err += chunk
+            except BlockingIOError:
+                pass
+            time.sleep(0.02)
+        p.send_signal(sig)
+        p.wait(timeout=10)
+        check(p.returncode == -sig, (sig, p.returncode, err))
+    leftovers = [n for n in os.listdir(env.secrets) + os.listdir(env.store) if n.startswith(".himitsu-bako-")]
+    check(leftovers == [] and len(env.records()) == 1, (leftovers, env.records()))
+    r, clip = env.reveal(b"first")
+    check(r.code == 0 and clip == b"v", r)
+
+
+# --------------------------------------------------------------------------
 # Scenarios: interoperability (both implementations required)
 
 @scenario("Go and Haskell read and update each other's stores", only="interop")
