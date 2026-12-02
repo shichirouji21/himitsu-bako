@@ -11,6 +11,7 @@ module HimitsuBako.Backend
   , waylandAccess
   , waylandUsable
   , readerTool
+  , powerShellReadScript
   , writerTool
   , selectReader
   , selectWriter
@@ -86,12 +87,7 @@ readerTool = \case
   WaylandClipboard -> Just (Tool "wl-paste" ["--no-newline"])
   XClip -> Just (Tool "xclip" ["-selection", "clipboard", "-out"])
   XSel -> Just (Tool "xsel" ["--clipboard", "--output"])
-  PowerShell ->
-    Just
-      ( Tool
-          "powershell.exe"
-          ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw"]
-      )
+  PowerShell -> Just (Tool "powershell.exe" ["-NoProfile", "-Command", powerShellReadScript])
   ClipExe -> Nothing
 
 writerTool :: Backend -> Tool
@@ -108,6 +104,23 @@ writerTool = \case
       , "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $text = [Console]::In.ReadToEnd(); Set-Clipboard -Value $text"
       ]
   ClipExe -> Tool "clip.exe" []
+
+-- | The PowerShell reader writes exactly the clipboard text as UTF-8
+-- (no byte order mark) to standard output. Printing the string as an
+-- expression result, as Go 1.1.0 did, lets PowerShell's formatter append
+-- a line ending, which changed saved values and kept an unchanged
+-- clipboard from being cleared (approved difference, Operator #193).
+-- Genuine trailing LF or CRLF is kept; nothing is trimmed. Any error
+-- (including from Get-Clipboard) ends the script with a failure status.
+powerShellReadScript :: String
+powerShellReadScript =
+  "$ErrorActionPreference = 'Stop'; "
+    ++ "$t = Get-Clipboard -Raw; "
+    ++ "if ($null -eq $t) { $t = '' }; "
+    ++ "$b = [System.Text.UTF8Encoding]::new($false).GetBytes([string]$t); "
+    ++ "$o = [Console]::OpenStandardOutput(); "
+    ++ "$o.Write($b, 0, $b.Length); "
+    ++ "$o.Flush()"
 
 suitable :: Session -> Backend -> Bool
 suitable session = \case

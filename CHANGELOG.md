@@ -10,6 +10,7 @@ Rewritten in Haskell. The command line, store location, and file formats are unc
 * `--timeout` values above 9223372036 seconds are rejected (1.1.0 wrapped them around).
 * On Linux, Wayland tools are used only in a Wayland session (`WAYLAND_DISPLAY`, or the default `wayland-0` socket) and X11 tools only in an X11 session, so an X11 session with `wl-clipboard` installed works. A Wayland session available only through an inherited `WAYLAND_SOCKET` descriptor is no longer used (1.1.0 passed that descriptor on by accident); X11 or Windows tools are used instead, or none.
 * A clipboard tool that exits successfully without reading the whole value is treated as a failure.
+* The PowerShell clipboard reader (Windows, and `powershell.exe` from Linux) returns the clipboard text exactly. 1.1.0 printed it as a PowerShell result, which added a line ending: saved values gained a newline and an unchanged clipboard was not cleared. A failed read is now an error.
 * `SECRET_STORE_DIR` is used literally (glob characters no longer match other directories).
 * The picker can select secrets whose names contain tabs or carriage returns (shown as `\t` and `\r`; a backslash in a name is shown doubled, so `a<TAB>b` and the literal name `a\tb` look different) and files whose paths contain line breaks; delete and rename refuse a choice that changed after it was listed.
 * Saving no longer creates a new identity when `identity.txt` is missing but secrets exist, or when the `secrets` directory is a symbolic link and no identity exists yet.

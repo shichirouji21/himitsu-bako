@@ -316,40 +316,95 @@ refuse_line_break() {
   esac
 }
 for_each_match "$store/secrets" refuse_line_break
-# The copy must be independent of the source: its physical location may be
-# neither the source store, nor inside it, nor inside the directory its
-# secrets lead to (links in any parent are followed). Otherwise the copy
-# could take a name the source uses (a missing recipient.txt, say) or add
-# entries to its secrets. A location that cannot be determined is refused.
+# The copy must leave the source as it is: creating and filling it may
+# neither occupy a path the source uses nor change where a source entry
+# leads. Three outcomes are distinguished: a location proven distinct
+# (different device and inode), a path known to be absent (the missing end
+# of a dangling link, found below an existing directory), and anything
+# that cannot be determined, which is refused like an overlap. Path names
+# are kept byte for byte (a sentinel protects trailing line breaks), and
+# directories are compared by identity, since one directory can appear
+# under several names (symbolic links, bind mounts).
+phys=""
 physical_dir() {
-  (cd -P -- "$1" 2>/dev/null && pwd -P)
+  phys=$(cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || return 1
+  phys=${phys%.}
+  phys=${phys%?}
 }
-at_or_below() {
-  # $1 path, $2 directory: whether $1 is $2 or lies below it
-  case "$2" in
-    /) return 0 ;;
-  esac
-  case "$1/" in
-    "$2"/*) return 0 ;;
-  esac
-  return 1
+ident=""
+identity_of() {
+  ident=$(stat -L -c '%d:%i' -- "$1" 2>/dev/null) || return 1
+  [ -n "$ident" ]
 }
+refuse_overlap() {
+  echo "FAIL: $copy_to would change the source store ($*); choose a location outside it. Nothing was created." >&2
+  exit 1
+}
+refuse_unknown() {
+  echo "FAIL: cannot establish that $copy_to is independent of the source store ($*); nothing was created" >&2
+  exit 1
+}
+dest_name=${copy_to##*/}
 dest_parent=${copy_to%/*}
 [ -n "$dest_parent" ] || dest_parent=/
-if ! dest_parent_phys=$(physical_dir "$dest_parent") || ! store_phys=$(physical_dir "$store") ||
-  ! secrets_phys=$(physical_dir "$store/secrets"); then
-  echo "FAIL: cannot determine where $copy_to, $store or its secrets directory really are; nothing was created" >&2
-  exit 1
-fi
-if [ "$dest_parent_phys" = / ]; then
-  dest_phys=/${copy_to##*/}
-else
-  dest_phys=$dest_parent_phys/${copy_to##*/}
-fi
-if at_or_below "$dest_phys" "$store_phys" || at_or_below "$dest_phys" "$secrets_phys"; then
-  echo "FAIL: $copy_to is inside the source store ($dest_phys lies in $store_phys or $secrets_phys); choose a location outside it. Nothing was created." >&2
-  exit 1
-fi
+physical_dir "$dest_parent" || refuse_unknown "its parent directory cannot be resolved"
+dest_parent_phys=$phys
+identity_of "$dest_parent_phys" || refuse_unknown "its parent directory cannot be inspected"
+dest_parent_id=$ident
+identity_of "$store" || refuse_unknown "the store cannot be inspected"
+store_id=$ident
+identity_of "$store/secrets" || refuse_unknown "the secrets directory cannot be inspected"
+secrets_id=$ident
+# 1. The new directory may not lie in the store or in its secrets
+#    directory: no directory on its physical path is either of them.
+d=$dest_parent_phys
+while :; do
+  identity_of "$d" || refuse_unknown "$d cannot be inspected"
+  [ "$ident" != "$store_id" ] || refuse_overlap "it would be inside the store"
+  [ "$ident" != "$secrets_id" ] || refuse_overlap "it would be inside the secrets directory"
+  [ "$d" != / ] || break
+  d=${d%/*}
+  [ -n "$d" ] || d=/
+done
+# 2. No source entry may lead, through links, to a missing path that the
+#    new directory would create: the missing part must not start with the
+#    new directory's name directly below its parent.
+check_leads() {
+  m=$1
+  hops=0
+  while [ -L "$m" ]; do
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || refuse_unknown "$1 has too many links"
+    t=$(readlink -- "$m" && echo .) || refuse_unknown "the link $m cannot be read"
+    t=${t%.}
+    t=${t%?}
+    case $t in
+      /*) m=$t ;;
+      *) m=${m%/*}/$t ;;
+    esac
+  done
+  [ -e "$m" ] && return 0
+  # A missing end: find the directory that exists above it.
+  probe=$m
+  rest=""
+  while [ ! -d "$probe" ]; do
+    if [ -L "$probe" ] || [ -e "$probe" ]; then
+      refuse_unknown "where $1 leads cannot be determined"
+    fi
+    rest=${probe##*/}/$rest
+    probe=${probe%/*}
+    [ -n "$probe" ] || probe=/
+  done
+  physical_dir "$probe" || refuse_unknown "where $1 leads cannot be determined"
+  identity_of "$phys" || refuse_unknown "where $1 leads cannot be determined"
+  if [ "$ident" = "$dest_parent_id" ] && [ "${rest%%/*}" = "$dest_name" ]; then
+    refuse_overlap "$1 leads to a missing path the copy would create"
+  fi
+}
+check_leads "$store/identity.txt"
+check_leads "$store/recipient.txt"
+check_leads "$store/secrets"
+for_each_match "$store/secrets" check_leads
 umask 077
 # mkdir without -p claims the destination: it fails if anything exists there.
 if ! mkdir "$copy_to" 2>/dev/null; then

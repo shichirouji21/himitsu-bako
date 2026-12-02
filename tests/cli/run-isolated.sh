@@ -17,12 +17,16 @@ go=""
 packaged=""
 proc_mount=(--proc /proc)
 shim=""
+pwsh=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --haskell) haskell=$(readlink -f "$2"); shift 2 ;;
     --go) go=$(readlink -f "$2"); shift 2 ;;
     --packaged) packaged="$2"; shift 2 ;;
+    # Real PowerShell (pwsh) for the PowerShell reader framing check; the
+    # scenario is N/A without it.
+    --pwsh) pwsh=$(readlink -f "$2"); args+=(--pwsh "$pwsh"); shift 2 ;;
     # Run without /proc (descriptor-isolation witness).
     --no-proc) proc_mount=(); args+=(--no-proc); shift ;;
     # Build an LD_PRELOAD shim whose close_range always fails with ENOSYS.
@@ -49,7 +53,7 @@ cp "$here/harness.py" "$scratch/harness.py"
 cp "$here/../../scripts/go-rollback-check" "$scratch/go-rollback-check"
 # POSIX tools for running shell scripts inside the sandbox.
 posix_path=""
-for tool in sh find grep id basename cat chmod mkdir cmp rm rmdir uname printf; do
+for tool in sh find grep id basename cat chmod mkdir cmp rm rmdir uname printf stat readlink; do
   d=$(dirname "$(resolve "$tool")")
   case ":$posix_path:" in *":$d:"*) ;; *) posix_path="${posix_path:+$posix_path:}$d" ;; esac
 done
@@ -90,6 +94,12 @@ binds=(--ro-bind /nix /nix)
 for d in /usr /bin /lib /lib64 /etc/alternatives; do
   [ -e "$d" ] && binds+=(--ro-bind "$d" "$d")
 done
+# PowerShell looks up the current user; give it a synthetic one-line
+# /etc/passwd (only in --pwsh mode; the host's file is not exposed).
+if [ -n "$pwsh" ]; then
+  printf 'hb:x:%s:%s::%s:/nonexistent\n' "$(id -u)" "$(id -g)" "$scratch/home" > "$scratch/passwd"
+  binds+=(--ro-bind "$scratch/passwd" /etc/passwd)
+fi
 
 impl_args=()
 [ -n "$haskell" ] && impl_args+=(--impl "haskell=$scratch/bin/haskell-himitsu-bako")
@@ -103,5 +113,5 @@ impl_args=()
   --setenv PATH /nonexistent --setenv HOME "$scratch/home" --setenv LANG C.UTF-8 \
   "$python" -I "$scratch/harness.py" --scratch "$scratch" \
   --python "$python" --age "$age" --age-keygen "$keygen" --fzf "$fzf" --ro-store "$fixture" \
-  --posix-path "$posix_path" --rollback-check "$scratch/go-rollback-check" \
+  --posix-path "$posix_path" --rollback-check "$scratch/go-rollback-check" --bwrap "$bwrap" \
   "${impl_args[@]}" "${args[@]}"

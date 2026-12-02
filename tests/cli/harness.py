@@ -11,6 +11,7 @@ Exit status: 0 when every check passed, 1 otherwise.
 """
 
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -297,6 +298,16 @@ def scenario(name, only=None, not_for=None):
 
 
 SCENARIOS = []
+
+
+def eventually(seconds, condition):
+    """Poll a condition until it holds or the time is up."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if condition():
+            return True
+        time.sleep(0.1)
+    return condition()
 
 
 def per_impl(go, haskell):
@@ -687,6 +698,77 @@ def _(env):
         note_difference("X11-only session", env.impl, "Wayland tools are only used in a Wayland session")
 
 
+PWSH_SUBSTITUTES = (
+    "function Get-Clipboard { param([switch]$Raw) if ($env:FAKE_CLIP_FAIL) { throw 'clipboard unavailable' }; "
+    "[System.IO.File]::ReadAllText($env:FAKE_CLIP, [System.Text.UTF8Encoding]::new($false)) }; "
+    "function Set-Clipboard { param($Value) [System.IO.File]::WriteAllText($env:FAKE_CLIP, [string]$Value, "
+    "[System.Text.UTF8Encoding]::new($false)) }; "
+)
+
+
+@scenario("PowerShell reader returns the clipboard bytes exactly (real PowerShell)")
+def _(env):
+    # Runs the scripts each implementation hands to powershell.exe in a real
+    # PowerShell (pwsh) whose Get-Clipboard / Set-Clipboard are synthetic
+    # functions over a private file. This executes the PowerShell side on
+    # Linux; it says nothing about Windows PowerShell, the native clipboard
+    # or WSL (deferred, #68/#71).
+    if not ARGS.pwsh:
+        not_applicable("runs only with --pwsh (real PowerShell; not part of the agreed gates)")
+    for name in ("wl-copy", "wl-paste"):
+        env.remove_tool(name)
+    scripts = os.path.join(env.dir, "ps-scripts")
+    env.add_tool("powershell.exe", "import json\n"
+                 "log = os.environ.get('FAKE_LOG')\n"
+                 "if log: open(log, 'a').write('powershell.exe\\n')\n"
+                 "open(" + repr(scripts) + ", 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                 "env = dict(os.environ, HOME=" + repr(env.dir) + ", POWERSHELL_TELEMETRY_OPTOUT='1', DOTNET_CLI_TELEMETRY_OPTOUT='1',"
+                 " DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1')\n"
+                 "os.execve(" + repr(ARGS.pwsh) + ", [" + repr(ARGS.pwsh) + ", '-NoProfile', '-NonInteractive', '-Command', "
+                 + repr(PWSH_SUBSTITUTES) + " + sys.argv[-1]], env)\n")
+    no_wayland = ("WAYLAND_DISPLAY",)
+    fixtures = [b"example", b"example\n", b"example\r\n"]
+    def stored(name):
+        for n in env.records():
+            payload = env.decrypt(os.path.join(env.secrets, n))
+            if payload.startswith(name + b"\n"):
+                return payload[len(name) + 1:]
+        return None
+    for i, fixture in enumerate(fixtures):
+        env.set_clip(fixture)
+        name = b"ps%d" % i
+        r = env.run(["-s"], stdin=name + b"\n", unset=no_wayland, timeout=60)
+        check(r.code == 0, ("save through PowerShell", fixture, r))
+        if env.impl == "haskell":
+            check(stored(name) == fixture, ("saved exactly", fixture, stored(name)))
+        else:
+            check(stored(name) == fixture + b"\n", ("baseline appends a line ending", fixture, stored(name)))
+    if env.impl == "go":
+        note_difference("PowerShell reader framing", env.impl,
+                        "baseline Get-Clipboard -Raw output gains a line ending (approved difference, Operator #193)")
+    else:
+        used = [json.loads(l)[-1] for l in open(scripts).read().splitlines()]
+        check(used and all("OpenStandardOutput()" in u for u in used if "Get-Clipboard" in u), ("revised reader script used", used[-1:]))
+        env.set_clip(b"unread")
+        r = env.run(["-s"], stdin=b"ps-fail\n", extra={"FAKE_CLIP_FAIL": "1"}, unset=no_wayland, timeout=60)
+        check(r.code == 1 and b"Saved" not in r.err and stored(b"ps-fail") is None, ("a failed read is a failure", r))
+    # The clear decision compares what the reader returns with the value.
+    for changed in (False, True):
+        env.set_clip(b"")
+        r = env.run(["--timeout=2", "ps2"], unset=no_wayland, timeout=60)
+        check(r.code == 0 and env.get_clip() == stored(b"ps2"), ("reveal through PowerShell", r))
+        if changed:
+            env.set_clip(b"changed meanwhile")
+        time.sleep(2.5)
+        if env.impl == "haskell":
+            want = b"changed meanwhile" if changed else b""
+            check(eventually(20, lambda: env.get_clip() == want), ("clear decision through PowerShell", changed, env.get_clip()))
+        elif not changed:
+            time.sleep(6)
+            check(env.get_clip() == stored(b"ps2"), ("baseline keeps an unchanged clipboard (its reader adds a line ending)", env.get_clip()))
+            note_difference("PowerShell clear", env.impl, "baseline does not clear an unchanged clipboard read through PowerShell")
+
+
 @scenario("backend dispatch: xclip and xsel arguments, PowerShell and clip.exe fallbacks")
 def _(env):
     env.save(b"n", b"value\nwith newline\n")
@@ -719,6 +801,24 @@ def _(env):
     env.set_clip(b"from powershell")
     check(env.run(["-s"], stdin=b"ps\n", unset=no_wayland).code == 0, "powershell save")
     check([l.split()[0] for l in env.tool_log()] == ["powershell.exe", "powershell.exe"], env.tool_log())
+    if env.impl == "haskell":
+        # Dispatch and cleaner with a substitute (it does not run PowerShell;
+        # the script itself is exercised by the --pwsh scenario): the reader
+        # is the exact-bytes script, a read failure is a failure, and the
+        # clear compares the bytes the reader returns.
+        check(any("-Command $ErrorActionPreference = 'Stop';" in l and "OpenStandardOutput()" in l for l in env.tool_log()),
+              ("the exact-bytes reader script", env.tool_log()))
+        env.set_clip(b"unread")
+        r = env.run(["-s"], stdin=b"ps-fail\n", extra={"FAKE_FAIL_powershell_exe": "1"}, unset=no_wayland)
+        check(r.code == 1 and b"Saved" not in r.err, ("a failed PowerShell read is a failure", r))
+        for changed in (False, True):
+            env.set_clip(b"")
+            r = env.run(["--timeout=1", "n"], unset=no_wayland)
+            check(r.code == 0 and b"will be cleared in" in r.err, ("cleaner scheduled through PowerShell", r))
+            if changed:
+                env.set_clip(b"changed meanwhile")
+            want = b"changed meanwhile" if changed else b""
+            check(eventually(15, lambda: env.get_clip() == want), ("PowerShell clear decision", changed, env.get_clip()))
     env.remove_tool("powershell.exe")
     # clip.exe only: write-only reveal.
     env.add_tool("clip.exe", FAKE_CLIP_WRITER)
@@ -2559,7 +2659,7 @@ def _(envs):
             sorted(os.listdir(physical)) == ["identity.txt", "inner", "recipient.txt", "secrets"] and \
             os.listdir(os.path.join(physical, "inner")) == []
     r = rollback_check(mixed)
-    check(r.code == 2 and b"must be an absolute path" in r.err and b"OK" not in r.out, ("direct", r))
+    check(r.code == 2 and b"must be an absolute path" in r.err and b"OK:" not in r.out, ("direct", r))
     copy_mixed = os.path.join(base, "copy-of-mixed")
     r = rollback_check(mixed, "--copy-to", copy_mixed)
     check(r.code == 2 and not os.path.exists(copy_mixed), ("copy input", r))
@@ -2719,7 +2819,7 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
           "control: the key was already copied when the signal arrived")
     p.send_signal(signal.SIGTERM)
     out, err = p.communicate(timeout=20)
-    check(p.returncode == 143 and b"interrupted by SIGTERM" in err and b"was removed" in err and b"OK" not in out
+    check(p.returncode == 143 and b"interrupted by SIGTERM" in err and b"was removed" in err and b"OK:" not in out
           and not os.path.lexists(dest), ("SIGTERM after the key copy", p.returncode, out, err))
     check({n: open(os.path.join(life, "secrets", n), "rb").read() for n in os.listdir(os.path.join(life, "secrets"))} == before_life,
           "the source is unchanged")
@@ -2729,7 +2829,7 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     check(r.code == 1 and b"could not remove the incomplete copy" in r.err and b"was removed" not in r.err
           and os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")), ("residual copy", r))
     r = rollback_check(dest)
-    check(r.code == 1 and b"incomplete copy" in r.out and b"OK" not in r.out, ("a marked residue is refused", r))
+    check(r.code == 1 and b"incomplete copy" in r.out and b"OK:" not in r.out, ("a marked residue is refused", r))
     from_residue = os.path.join(base, "copy-of-residue")
     r = rollback_check(dest, "--copy-to", from_residue)
     check(r.code == 1 and b"incomplete copy" in r.err and not os.path.lexists(from_residue), ("a marked residue is not a copy source", r))
@@ -2810,12 +2910,12 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     # copy writes a key byte.
     key = os.path.join(life, "identity.txt")
     r = rollback_check(life, path_prefix=shims, extra=dict(shim_env, FIND_FAIL_PERM_PATH=key))
-    check(r.code == 1 and b"cannot inspect " + key.encode() in r.out and b"OK" not in r.out, ("failed query on a private key", r))
+    check(r.code == 1 and b"cannot inspect " + key.encode() in r.out and b"OK:" not in r.out, ("failed query on a private key", r))
     os.chmod(key, 0o640)
     r = rollback_check(life)
     check(r.code == 1 and b"accessible by group or others" in r.out, ("control: a group-readable key is refused", r))
     r = rollback_check(life, path_prefix=shims, extra=dict(shim_env, FIND_FAIL_PERM_PATH=key))
-    check(r.code == 1 and b"cannot inspect" in r.out and b"OK" not in r.out, ("failed query on a group-readable key", r))
+    check(r.code == 1 and b"cannot inspect" in r.out and b"OK:" not in r.out, ("failed query on a group-readable key", r))
     os.chmod(key, 0o600)
     check(rollback_check(life).code == 0, "control: the private key passes")
     dest = os.path.join(base, "copy-unverifiable-key")
@@ -2842,7 +2942,9 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     try:
         dest = os.path.join(base, "copy-uninspectable")
         r = rollback_check(linked, "--copy-to", dest)
-        check(r.code == 1 and b"cannot determine what" in r.err and b"OK" not in r.out and not os.path.lexists(dest),
+        # Refused by the independence preflight (where the link leads cannot be
+        # determined) before the copy's own classification would stop it.
+        check(r.code == 1 and b"cannot establish that" in r.err and b"OK:" not in r.out and not os.path.lexists(dest),
               ("an uninspectable entry stops the copy", r))
     finally:
         os.chmod(hidden, 0o700)
@@ -2891,7 +2993,7 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     os.symlink(ovl, os.path.join(base, "ovl-alias"))
     for dest in (os.path.join(ovl, "recipient.txt"), os.path.join(base, "ovl-alias", "recipient.txt")):
         r = rollback_check(ovl, "--copy-to", dest)
-        check(r.code == 1 and b"is inside the source store" in r.err and not os.path.lexists(os.path.join(ovl, "recipient.txt")),
+        check(r.code == 1 and b"would change the source store" in r.err and not os.path.lexists(os.path.join(ovl, "recipient.txt")),
               ("overlapping destination", dest, r))
     check(hs.save(b"o2", b"TWO").code == 0, "the source still saves")
     redir = os.path.join(base, "redir")
@@ -2901,8 +3003,66 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     os.rename(os.path.join(redir, "secrets"), real_secrets)
     os.symlink(real_secrets, os.path.join(redir, "secrets"))
     r = rollback_check(redir, "--copy-to", os.path.join(real_secrets, "copy"))
-    check(r.code == 1 and b"is inside the source store" in r.err and not os.path.lexists(os.path.join(real_secrets, "copy")),
+    check(r.code == 1 and b"would change the source store" in r.err and not os.path.lexists(os.path.join(real_secrets, "copy")),
           ("destination inside the redirected secrets", r))
+    # A copy that would make a dangling source link lead somewhere: the
+    # recipient's missing target is the new directory, or lies below it;
+    # a record's missing target is a file the copy would create.
+    for case, target in (("at", lambda d: d), ("below", lambda d: os.path.join(d, "x", "recipient.txt"))):
+        src = os.path.join(base, "dangling-recipient-" + case)
+        use(src)
+        check(hs.save(b"d1", b"D").code == 0, "dangling recipient source")
+        dest = os.path.join(base, "dangling-recipient-" + case + "-copy")
+        os.unlink(os.path.join(src, "recipient.txt"))
+        os.symlink(target(dest), os.path.join(src, "recipient.txt"))
+        r = rollback_check(src, "--copy-to", dest)
+        check(r.code == 1 and b"would change the source store" in r.err and not os.path.lexists(dest), ("dangling recipient", case, r))
+    src = os.path.join(base, "dangling-record")
+    use(src)
+    check(hs.save(b"shared", b"FROM SOURCE").code == 0, "dangling record source")
+    dest = os.path.join(base, "dangling-record-copy")
+    first = sorted(os.listdir(os.path.join(src, "secrets")))[0]
+    os.symlink(os.path.join(dest, "secrets", first), os.path.join(src, "secrets", "0-alias.age"))
+    r_before, clip_before = go.reveal(b"shared")
+    r = rollback_check(src, "--copy-to", dest)
+    check(r.code == 1 and b"would change the source store" in r.err and not os.path.lexists(dest), ("dangling record alias", r))
+    r_after, clip_after = go.reveal(b"shared")
+    check(clip_after == clip_before == b"FROM SOURCE", ("the source's lookup is unchanged", clip_before, clip_after))
+    # Path names ending in a line break are compared as they are: a store at
+    # one, and a secrets directory redirected to one.
+    lf_src = os.path.join(base, "lf-src\n")
+    use(lf_src)
+    check(hs.save(b"l1", b"L").code == 0, "line-break source")
+    # (The destination is named through a link without a line break; a
+    # destination path with one is refused earlier.)
+    os.symlink(lf_src, os.path.join(base, "lf-alias"))
+    r = rollback_check(lf_src, "--copy-to", os.path.join(base, "lf-alias", "nested"))
+    check(r.code == 1 and b"would change the source store" in r.err and not os.path.lexists(os.path.join(lf_src, "nested")), ("inside a store whose path ends in LF", r))
+    rs_src = os.path.join(base, "rs-src")
+    use(rs_src)
+    check(hs.save(b"s1", b"S").code == 0, "redirected secrets source")
+    rs_real = os.path.join(base, "rs\n")
+    os.rename(os.path.join(rs_src, "secrets"), rs_real)
+    os.symlink(rs_real, os.path.join(rs_src, "secrets"))
+    os.symlink(rs_real, os.path.join(base, "rs-alias"))
+    r = rollback_check(rs_src, "--copy-to", os.path.join(base, "rs-alias", "copy"))
+    check(r.code == 1 and b"would change the source store" in r.err and not os.path.lexists(os.path.join(rs_real, "copy")),
+          ("inside a redirected secrets directory whose name ends in LF", r))
+    # A bind mount shows the store under another physical name; the helper
+    # runs in a private mount namespace (nested sandbox) that has the alias.
+    check(bool(ARGS.bwrap), "required bwrap path missing (run through tests/cli/run-isolated.sh)")
+    alias = os.path.join(base, "bind-alias")
+    os.makedirs(alias)
+    os.unlink(os.path.join(ovl, "recipient.txt"))  # missing again, as in the reported case
+    p = subprocess.run([ARGS.bwrap, "--unshare-all", "--die-with-parent", "--ro-bind", "/nix", "/nix", "--tmpfs", "/tmp",
+                        "--proc", "/proc", "--dev", "/dev", "--bind", ARGS.scratch, ARGS.scratch, "--bind", ovl, alias,
+                        "--clearenv", "--setenv", "PATH", ARGS.posix_path, "--setenv", "LANG", "C.UTF-8",
+                        "sh", ARGS.rollback_check, ovl, "--copy-to", os.path.join(alias, "recipient.txt")],
+                       capture_output=True, timeout=60)
+    check(p.returncode == 1 and b"would change the source store" in p.stderr and not os.path.lexists(os.path.join(ovl, "recipient.txt")),
+          ("bind-mounted alias of the store", p.returncode, p.stdout, p.stderr))
+    use(ovl)
+    check(hs.save(b"o4", b"FOUR").code == 0, "the source still saves after the alias attempt")
     sibling = os.path.join(base, "ovl-sibling")
     r = rollback_check(ovl, "--copy-to", sibling)
     check(r.code == 0 and b"OK:" in r.out, ("control: a sibling copy", r))
@@ -3086,6 +3246,8 @@ def main():
     ap.add_argument("--rollback-check", default="")
     ap.add_argument("--close-range-shim", default="")
     ap.add_argument("--readlink-shim", default="")
+    ap.add_argument("--pwsh", default="")
+    ap.add_argument("--bwrap", default="")
     ARGS = ap.parse_args()
     ARGS.impls = dict(i.split("=", 1) for i in ARGS.impl)
     preflight()
