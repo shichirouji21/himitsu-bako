@@ -98,7 +98,9 @@ shell_quote() {
 }
 
 go_command() {
-  echo "  SECRET_STORE_DIR=$(shell_quote "$1") himitsu-bako --timeout=0 SECRET-NAME"
+  # "--" ends the options, so a name that looks like a flag (-d, -r)
+  # reveals that secret instead of starting the Go picker.
+  echo "  SECRET_STORE_DIR=$(shell_quote "$1") himitsu-bako --timeout=0 -- SECRET-NAME"
 }
 
 picker_note() {
@@ -199,14 +201,23 @@ check_match() {
   esac
 }
 
+# An incomplete copy (see --copy-to) carries this marker until it is
+# certified. Neither the direct check nor --copy-to accepts a source that
+# has one.
+is_incomplete_copy() {
+  [ -e "$1/$marker" ] || [ -L "$1/$marker" ]
+}
+
 check_store() {
+  # $1 store; $2 "owned" when validating the copy this run is making,
+  # which carries the marker until validation has finished.
   s=$1
   glob_safe "$s" || fail "store path $s contains a glob character (* ? [ or \\); Go would treat it as a pattern"
   if has_line_break "$s"; then
     fail "store path $s contains a line break (the Go picker would split every record's path; copy the store with --copy-to)"
   fi
   check_directory "$s" "store directory"
-  if [ -e "$s/$marker" ] || [ -L "$s/$marker" ]; then
+  if [ "${2:-}" != owned ] && is_incomplete_copy "$s"; then
     fail "$s is an incomplete copy ($marker is present): delete it and copy again"
   fi
   check_directory "$s/secrets" "secrets directory"
@@ -241,6 +252,10 @@ fi
 # regular record, under the same file names (so the Go release still finds
 # the same first match for duplicate names), for use by the Go release.
 glob_safe "$copy_to" || { echo "FAIL: $copy_to contains a glob character" >&2; exit 1; }
+if is_incomplete_copy "$store"; then
+  echo "FAIL: $store is an incomplete copy ($marker is present); nothing was copied. Delete it and copy the original store again." >&2
+  exit 1
+fi
 identity=$store/identity.txt
 if [ ! -f "$identity" ] || [ ! -r "$identity" ]; then
   echo "FAIL: $identity is not a readable regular file" >&2
@@ -334,13 +349,15 @@ copy_match() {
 }
 for_each_match "$store/secrets" copy_match
 [ $((copied + skipped)) -eq "$expected" ] || abandon "the source changed or could not be listed consistently ($((copied + skipped)) of $expected entries seen)"
-rm -f "$copy_to/$marker" || abandon "cannot clear the incomplete-copy marker"
-check_store "$copy_to"
+# Validate the copy while it is still marked as incomplete; the marker is
+# removed only after every check has passed, as the last change.
+check_store "$copy_to" owned
 if [ "$failures" -ne 0 ]; then
   abandon "the copy did not pass the checks"
 fi
 copies=$(count_matches "$copy_to/secrets") || abandon "the copy cannot be listed"
 [ "$copies" -eq "$copied" ] || abandon "the copy holds $copies records, expected $copied"
+rm -f "$copy_to/$marker" || abandon "cannot clear the incomplete-copy marker"
 trap - HUP INT TERM
 echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
 echo "OK: the copy at $copy_to passes the checks for himitsu-bako 1.1.0 (Go) by exact name. Confirm with the Go release that it reveals the expected secrets there by name before saving anything:"

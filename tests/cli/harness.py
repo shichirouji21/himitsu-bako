@@ -2509,9 +2509,23 @@ if os.environ.get("RM_FAILS"):
     sys.exit(1)
 os.execv(os.environ["REAL_RM"], ["rm"] + sys.argv[1:])
 """)
-    for t in ("cat", "rm"):
+    real_find = which_posix("find")
+    with open(os.path.join(shims, "find"), "w") as f:
+        # Final validation is the only "-links" check of the destination:
+        # record whether the marker is visible then, and optionally fail.
+        f.write("#!" + ARGS.python + """
+import os, sys
+dest = os.environ.get("LATE_DEST")
+if dest and "-links" in sys.argv and any(a.startswith(dest + "/") for a in sys.argv[1:]):
+    with open(os.environ["LATE_LOG"], "a") as log:
+        log.write("marker=%s\\n" % ("yes" if os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")) else "no"))
+    if os.environ.get("LATE_FAIL"):
+        sys.exit(1)
+os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
+""")
+    for t in ("cat", "rm", "find"):
         os.chmod(os.path.join(shims, t), 0o700)
-    shim_env = {"REAL_CAT": real_cat, "REAL_RM": real_rm}
+    shim_env = {"REAL_CAT": real_cat, "REAL_RM": real_rm, "REAL_FIND": real_find}
     # Interruption after the key copy.
     dest = os.path.join(base, "life-copy-interrupted")
     ready = os.path.join(base, "life-ready")
@@ -2536,14 +2550,42 @@ os.execv(os.environ["REAL_RM"], ["rm"] + sys.argv[1:])
           and os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")), ("residual copy", r))
     r = rollback_check(dest)
     check(r.code == 1 and b"incomplete copy" in r.out and b"OK" not in r.out, ("a marked residue is refused", r))
+    from_residue = os.path.join(base, "copy-of-residue")
+    r = rollback_check(dest, "--copy-to", from_residue)
+    check(r.code == 1 and b"incomplete copy" in r.err and not os.path.lexists(from_residue), ("a marked residue is not a copy source", r))
     shutil.rmtree(dest)
+    # Late validation fails while the marker is still visible; with a
+    # failing removal both modes refuse the residue, with a working one
+    # nothing is left.
+    for rm_fails in (True, False):
+        dest = os.path.join(base, "life-copy-late-" + ("residual" if rm_fails else "removed"))
+        late_log = os.path.join(base, "late-" + os.path.basename(dest))
+        extra = dict(shim_env, LATE_DEST=dest, LATE_LOG=late_log, LATE_FAIL="1")
+        if rm_fails:
+            extra["RM_FAILS"] = "1"
+        r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=extra)
+        seen = open(late_log).read().split()
+        check(r.code == 1 and b"did not pass the checks" in r.err and seen and set(seen) == {"marker=yes"}, ("late validation", rm_fails, r, seen))
+        if rm_fails:
+            check(b"could not remove the incomplete copy" in r.err and os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")), ("late residue", r))
+            r = rollback_check(dest)
+            check(r.code == 1 and b"incomplete copy" in r.out, ("late residue refused directly", r))
+            r = rollback_check(dest, "--copy-to", os.path.join(base, "copy-of-late-residue"))
+            check(r.code == 1 and not os.path.lexists(os.path.join(base, "copy-of-late-residue")), ("late residue refused as a source", r))
+            shutil.rmtree(dest)
+        else:
+            check(b"was removed" in r.err and not os.path.lexists(dest), ("late failure removed", r))
     # The same failure with working removal leaves nothing.
     dest = os.path.join(base, "life-copy-failed")
     r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=dict(shim_env, FAIL_NAME=held))
     check(r.code == 1 and b"was removed" in r.err and not os.path.lexists(dest), ("failed copy removed", r))
-    # Control: the ordinary copy completes, unmarked and byte-identical.
+    # Control: the ordinary copy completes, validated while marked, then
+    # unmarked and byte-identical.
     dest = os.path.join(base, "life-copy-ok")
-    r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=shim_env)
+    late_log = os.path.join(base, "late-ok")
+    r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=dict(shim_env, LATE_DEST=dest, LATE_LOG=late_log))
+    seen = open(late_log).read().split()
+    check(seen and set(seen) == {"marker=yes"}, ("validated while marked", seen))
     check(r.code == 0 and not os.path.lexists(os.path.join(dest, ".himitsu-bako-incomplete-copy"))
           and {n: open(os.path.join(dest, "secrets", n), "rb").read() for n in os.listdir(os.path.join(dest, "secrets"))} == before_life,
           ("ordinary copy", r))
@@ -2563,6 +2605,38 @@ os.execv(os.environ["REAL_RM"], ["rm"] + sys.argv[1:])
     check(parsed_path != tab_path.encode(), ("inert witness: Go's row parse yields another path", parsed_path))
     r, clip = go.reveal(b"plain")
     check(r.code == 0 and clip == b"PLAIN", ("control: Go's exact-name reveal in that store", r, clip))
+    # 3k. The printed command ends the options before the name, so a
+    # stored name that looks like a flag is revealed by the pinned Go
+    # release instead of starting its picker. Both modes, run as printed.
+    flaglike = os.path.join(base, "flag-like")
+    use(flaglike)
+    check(hs.save(b"-d", b"DASH D").code == 0, "a flag-like stored name")
+    stand_in_go = os.path.join(base, "go-as-himitsu-bako")
+    os.makedirs(stand_in_go)
+    os.symlink(go.binary, os.path.join(stand_in_go, "himitsu-bako"))
+    def run_printed(output, name, keep_dashes=True):
+        lines = [l for l in output.decode().splitlines() if l.startswith("  SECRET_STORE_DIR=")]
+        check(len(lines) == 1 and lines[0].endswith(" himitsu-bako --timeout=0 -- SECRET-NAME"), ("printed command", lines))
+        line = lines[0].replace("SECRET-NAME", "'" + name + "'")
+        if not keep_dashes:
+            line = line.replace(" -- ", " ")
+        if os.path.exists(go.fzf_log):
+            os.unlink(go.fzf_log)
+        go.set_clip(b"")
+        p = subprocess.run([which_posix("sh"), "-c", line], capture_output=True, timeout=30, cwd=go.dir,
+                           env=dict(go.env, PATH=stand_in_go + ":" + go.env["PATH"]))
+        return p.returncode, go.get_clip(), os.path.exists(go.fzf_log)
+    r = rollback_check(flaglike)
+    check(r.code == 0, ("flag-like store passes", r))
+    code, clip, picker = run_printed(r.out, "-d")
+    check(code == 0 and clip == b"DASH D" and not picker, ("direct command reveals -d without the picker", code, clip, picker))
+    code, clip, picker = run_printed(r.out, "-d", keep_dashes=False)
+    check(picker and clip != b"DASH D", ("control: without -- the Go picker starts", code, clip, picker))
+    flag_copy = os.path.join(base, "copy-of-flag-like")
+    r = rollback_check(flaglike, "--copy-to", flag_copy)
+    check(r.code == 0, ("flag-like copy", r))
+    code, clip, picker = run_printed(r.out, "-d")
+    check(code == 0 and clip == b"DASH D" and not picker, ("copy command reveals -d without the picker", code, clip, picker))
     # 4. Recipient and identity aliases, and permissive directories.
     for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
         d = os.path.join(base, case)
