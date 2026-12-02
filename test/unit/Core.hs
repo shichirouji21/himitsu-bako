@@ -269,6 +269,7 @@ backendTests =
         waylandAccess (Just "") (Just "") False @?= NoWayland
         waylandUsable NoWayland @?= False
         waylandUsable WaylandNamed @?= True
+        waylandUsable WaylandDescriptorOnly @?= False
     ]
 
 cleanerPolicyTests :: TestTree

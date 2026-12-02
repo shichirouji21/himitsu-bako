@@ -8,7 +8,7 @@ Rewritten in Haskell. The command line, store location, and file formats are unc
 * Use the official `age` and `age-keygen` executables (tested with age 1.3.1); they are now runtime dependencies and are included in the Nix package.
 * The clipboard cleaner receives the revealed value through a private pipe instead of a temporary file, reports `Clipboard will be cleared in Ns.` only after it is ready, and is not started for empty values. Without a clipboard reader that matches the tool that wrote (for example `clip.exe` alone), reveal warns that the clipboard will not be cleared.
 * `--timeout` values above 9223372036 seconds are rejected (1.1.0 wrapped them around).
-* On Linux, Wayland tools are used only in a Wayland session and X11 tools only in an X11 session, so an X11 session with `wl-clipboard` installed works.
+* On Linux, Wayland tools are used only in a Wayland session (`WAYLAND_DISPLAY`, or the default `wayland-0` socket) and X11 tools only in an X11 session, so an X11 session with `wl-clipboard` installed works. A Wayland session available only through an inherited `WAYLAND_SOCKET` descriptor is no longer used (1.1.0 passed that descriptor on by accident); X11 or Windows tools are used instead, or none.
 * A clipboard tool that exits successfully without reading the whole value is treated as a failure.
 * `SECRET_STORE_DIR` is used literally (glob characters no longer match other directories).
 * The picker can select secrets whose names contain tabs or carriage returns (shown as `\t` and `\r`) and files whose paths contain line breaks; delete and rename refuse a choice that changed after it was listed.

@@ -621,8 +621,10 @@ def _(env):
     import socket as socketlib
     env.save(b"n", b"value")
     x_writer = FAKE_CLIP_WRITER.replace("open(os.environ['FAKE_CLIP'], 'wb')", "open(os.environ['FAKE_CLIP'] + '.x11', 'wb')")
+    x_reader = FAKE_CLIP_READER.replace("open(os.environ['FAKE_CLIP'], 'rb')", "open(os.environ['FAKE_CLIP'] + '.x11', 'rb')")
+    check(x_reader != FAKE_CLIP_READER, "fixture: the X11 substitute reads its own selection")
     env.add_tool("xclip", "import sys\nif '-in' in sys.argv:\n" + "\n".join("    " + l for l in x_writer.strip().splitlines())
-                 + "\nelse:\n" + "\n".join("    " + l for l in FAKE_CLIP_READER.strip().splitlines()))
+                 + "\nelse:\n" + "\n".join("    " + l for l in x_reader.strip().splitlines()))
     envlog = os.path.join(env.dir, "env.log")
     base = {"DISPLAY": ":99", "FAKE_ENV_LOG": envlog}
     # Default socket: no WAYLAND_DISPLAY, but XDG_RUNTIME_DIR/wayland-0 exists.
@@ -650,9 +652,27 @@ def _(env):
     open(env.log, "w").close()
     r = env.run(["--timeout=0", "n"], extra=base, unset=("WAYLAND_DISPLAY",))
     check(r.code == 0 and open(env.clip + ".x11", "rb").read() == b"value" and env.tool_log() == ["xclip -selection clipboard -in"], r)
-    # Descriptor-only Wayland (WAYLAND_SOCKET without a name): pending the
-    # Operator's decision (hold #99); behaviour not asserted here.
-    RESULTS.append(("named Wayland access: descriptor-only case", env.impl, "SKIP", "pending Operator decision (hold #99)"))
+    # Descriptor-only Wayland (WAYLAND_SOCKET without a usable name) is not
+    # eligible (Operator #100): X11 is chosen before any write, for the
+    # reveal and for the cleaner.
+    open(env.log, "w").close()
+    env.set_clip(b"")
+    open(env.clip + ".x11", "wb").close()
+    r = env.run(["--timeout=1", "n"], extra=dict(base, WAYLAND_SOCKET="71"), unset=("WAYLAND_DISPLAY",))
+    check(r.code == 0 and open(env.clip + ".x11", "rb").read() == b"value", ("fd-only with X11 fallback", r))
+    deadline = time.time() + 10
+    while time.time() < deadline and len(env.tool_log()) < 3:
+        time.sleep(0.05)
+    check(open(env.clip + ".x11", "rb").read() == b"", "the cleaner cleared the X11 selection")
+    check(env.tool_log() == ["xclip -selection clipboard -in", "xclip -selection clipboard -out", "xclip -selection clipboard -in"],
+          ("parent and cleaner use X11 only", env.tool_log()))
+    # Without any alternative: refused before anything is started.
+    open(env.log, "w").close()
+    env.set_clip(b"before")
+    r = env.run(["--timeout=0", "n"], extra={"WAYLAND_SOCKET": "71"}, unset=("WAYLAND_DISPLAY",))
+    check(is_error(r, b"no clipboard writer found") and env.tool_log() == [] and env.get_clip() == b"before", ("fd-only without fallback", r))
+    r = env.run(["-s"], stdin=b"m\n", extra={"WAYLAND_SOCKET": "71"}, unset=("WAYLAND_DISPLAY",))
+    check(is_error(r, b"no clipboard reader found") and env.tool_log() == [], ("fd-only save without fallback", r))
 
 
 # --------------------------------------------------------------------------

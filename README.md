@@ -107,11 +107,11 @@ Supported clipboard tools:
 | Platform/session | Tools |
 | --- | --- |
 | macOS | `pbcopy` and `pbpaste`, already included with macOS. |
-| Linux Wayland session (`WAYLAND_DISPLAY` set) | `wl-copy` and `wl-paste` from `wl-clipboard`. |
+| Linux Wayland session (`WAYLAND_DISPLAY` set, or the default `wayland-0` socket in `XDG_RUNTIME_DIR`) | `wl-copy` and `wl-paste` from `wl-clipboard`. |
 | Linux X11 session (`DISPLAY` set) | `xclip` or `xsel`. |
 | Windows | PowerShell clipboard APIs, with `clip.exe` as write fallback. |
 
-When both a Wayland and an X11 session are available, the Wayland tools are used. When only `clip.exe` is available, revealed secrets are copied but cannot be cleared automatically (a warning says so).
+When both a Wayland and an X11 session are available, the Wayland tools are used. A Wayland session that is reachable only through an inherited `WAYLAND_SOCKET` descriptor is not used, because the clipboard tools `himitsu-bako` starts do not receive that descriptor; the X11 or Windows tools are used instead if available, otherwise no clipboard tool is found. When only `clip.exe` is available, revealed secrets are copied but cannot be cleared automatically (a warning says so).
 
 Example installs:
 

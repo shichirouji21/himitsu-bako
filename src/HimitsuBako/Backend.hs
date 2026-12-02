@@ -61,12 +61,14 @@ waylandAccess display socket defaultSocketExists
   where
     nonEmpty = maybe False (not . null)
 
--- | Whether Wayland tools are eligible. The descriptor-only case keeps its
--- previous treatment pending the Operator's decision (hold #99).
+-- | Whether Wayland tools are eligible. A session reachable only through
+-- an inherited WAYLAND_SOCKET descriptor is not (Operator decision #100):
+-- the tools would not receive it, so another backend is chosen before any
+-- write, or none.
 waylandUsable :: WaylandAccess -> Bool
 waylandUsable = \case
   WaylandNamed -> True
-  WaylandDescriptorOnly -> True
+  WaylandDescriptorOnly -> False
   NoWayland -> False
 
 data Session = Session
