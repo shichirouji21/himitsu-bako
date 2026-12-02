@@ -22,6 +22,9 @@
 #include <stdint.h>
 
 #include "himitsu-bako-windows.h"
+#include "windows-resolve.h"
+
+#include <stdlib.h>
 
 #define SHARE_ALL (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
 
@@ -54,8 +57,44 @@ static void fill_id(const BY_HANDLE_FILE_INFORMATION *info, unsigned long long *
   out[2] = ((unsigned long long)info->ftLastWriteTime.dwHighDateTime << 32) | info->ftLastWriteTime.dwLowDateTime;
 }
 
+/* Open the object a path resolves to for attribute queries only, after
+   hb_resolve has established what it is; *cls receives the class. The
+   handle is opened on the resolved path with FILE_FLAG_OPEN_REPARSE_POINT
+   unless the final entry is a data reparse point (such as a cloud file),
+   so no redirect is followed here either. */
+static HANDLE open_resolved_attributes(const wchar_t *path, int *cls) {
+  wchar_t *resolved = (wchar_t *)malloc(HB_PATH_MAX * sizeof(wchar_t));
+  int data_reparse = 0;
+  HANDLE h = INVALID_HANDLE_VALUE;
+  if (!resolved) {
+    *cls = HB_CLS_ERROR;
+    return h;
+  }
+  *cls = hb_resolve(path, resolved, &data_reparse);
+  if (*cls == HB_CLS_REGULAR || *cls == HB_CLS_DIRECTORY) {
+    h = CreateFileW(resolved, FILE_READ_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | (data_reparse ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
+    if (h == INVALID_HANDLE_VALUE) *cls = is_missing_error(GetLastError()) ? HB_CLS_MISSING : HB_CLS_ERROR;
+  }
+  free(resolved);
+  return h;
+}
+
 int hb_win_kind(const wchar_t *path, int follow) {
-  DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT);
+  if (follow) {
+    /* Classified without opening anything through a redirect. */
+    int cls;
+    HANDLE r = open_resolved_attributes(path, &cls);
+    if (r != INVALID_HANDLE_VALUE) CloseHandle(r);
+    switch (cls) {
+      case HB_CLS_REGULAR: return HB_KIND_REGULAR;
+      case HB_CLS_DIRECTORY: return HB_KIND_DIRECTORY;
+      case HB_CLS_OTHER: return HB_KIND_OTHER;
+      case HB_CLS_MISSING: return HB_KIND_MISSING;
+      default: return HB_KIND_ERROR;
+    }
+  }
+  DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
   HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING, flags, NULL);
   if (h == INVALID_HANDLE_VALUE) {
     DWORD e = GetLastError();
@@ -66,15 +105,16 @@ int hb_win_kind(const wchar_t *path, int follow) {
   BOOL ok = GetFileInformationByHandle(h, &info);
   CloseHandle(h);
   if (!ok) return HB_KIND_ERROR;
-  if (!follow && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return HB_KIND_LINK;
+  if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return HB_KIND_LINK;
   if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return HB_KIND_DIRECTORY;
   if (type != FILE_TYPE_DISK) return HB_KIND_OTHER;
   return HB_KIND_REGULAR;
 }
 
 int hb_win_object_id(const wchar_t *path, unsigned long long *out) {
-  HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-  if (h == INVALID_HANDLE_VALUE) return is_missing_error(GetLastError()) ? 1 : -1;
+  int cls;
+  HANDLE h = open_resolved_attributes(path, &cls);
+  if (h == INVALID_HANDLE_VALUE) return cls == HB_CLS_MISSING ? 1 : -1;
   BY_HANDLE_FILE_INFORMATION info;
   BOOL ok = GetFileInformationByHandle(h, &info);
   CloseHandle(h);
@@ -97,16 +137,40 @@ int hb_win_entry_id(const wchar_t *path, unsigned long long *out) {
   return 0;
 }
 
+/* The common read boundary: the path is classified first (hb_resolve opens
+   no data stream and follows no redirect implicitly); only a regular file
+   is then opened for reading, on its resolved path. The handle is checked
+   again (a disk file, not a directory, not a name-surrogate reparse point)
+   in case the entry changed in between. */
 int hb_win_open_read(const wchar_t *path, unsigned long long *out) {
-  HANDLE h = CreateFileW(path, GENERIC_READ, SHARE_ALL, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  wchar_t *resolved = (wchar_t *)malloc(HB_PATH_MAX * sizeof(wchar_t));
+  int data_reparse = 0, cls;
+  if (!resolved) return HB_OPEN_ERROR;
+  cls = hb_resolve(path, resolved, &data_reparse);
+  if (cls != HB_CLS_REGULAR) {
+    free(resolved);
+    switch (cls) {
+      case HB_CLS_MISSING:
+      case HB_CLS_DENIED: return HB_OPEN_UNAVAILABLE;
+      case HB_CLS_DIRECTORY:
+      case HB_CLS_OTHER: return HB_OPEN_NOT_REGULAR;
+      default: return HB_OPEN_ERROR;
+    }
+  }
+  HANDLE h = CreateFileW(resolved, GENERIC_READ, SHARE_ALL, NULL, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL | (data_reparse ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
+  free(resolved);
   if (h == INVALID_HANDLE_VALUE) {
     DWORD e = GetLastError();
     if (is_missing_error(e) || e == ERROR_ACCESS_DENIED || e == ERROR_CANT_RESOLVE_FILENAME) return HB_OPEN_UNAVAILABLE;
     return HB_OPEN_ERROR;
   }
   BY_HANDLE_FILE_INFORMATION info;
+  FILE_ATTRIBUTE_TAG_INFO ti;
   if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
-      (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+      !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof ti) ||
+      ((ti.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(ti.ReparseTag))) {
     CloseHandle(h);
     return HB_OPEN_NOT_REGULAR;
   }

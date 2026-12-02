@@ -3213,6 +3213,37 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     check(r.code == 0 and b"OK:" in r.out, ("control: a sibling copy", r))
     use(ovl)
     check(hs.save(b"o3", b"THREE").code == 0, "the source still saves after a sibling copy")
+    # 3q. Store files must be distinct objects. Go truncates recipient.txt
+    # in place: a recipient that is the identity or a record under another
+    # name (a file bind mount, link count still one) must be refused. The
+    # independent copy remains the way back and keeps the original bytes.
+    fb = os.path.join(base, "file-bind")
+    use(fb)
+    check(hs.save(b"fb", b"FILEBIND").code == 0, "file-bind source")
+    fb_ident = os.path.join(fb, "identity.txt")
+    fb_rec = os.path.join(fb, "recipient.txt")
+    fb_record = os.path.join(fb, "secrets", sorted(os.listdir(os.path.join(fb, "secrets")))[0])
+    key_bytes = open(fb_ident, "rb").read()
+    def with_file_bind(source_file, *args):
+        return subprocess.run([ARGS.bwrap, "--unshare-all", "--die-with-parent", "--ro-bind", "/nix", "/nix", "--tmpfs", "/tmp",
+                               "--proc", "/proc", "--dev", "/dev", "--bind", ARGS.scratch, ARGS.scratch, "--bind", source_file, fb_rec,
+                               "--clearenv", "--setenv", "PATH", ARGS.posix_path, "--setenv", "LANG", "C.UTF-8",
+                               "sh", ARGS.rollback_check, *args], capture_output=True, timeout=60)
+    for label, source_file in (("identity", fb_ident), ("record", fb_record)):
+        p = with_file_bind(source_file, fb)
+        check(p.returncode == 1 and b"is the same file as another store file" in p.stdout and b"OK:" not in p.stdout,
+              ("recipient bound onto the " + label, p.returncode, p.stdout))
+    check(rollback_check(fb).code == 0, "control: distinct recipient file passes")
+    os.unlink(fb_rec)
+    check(rollback_check(fb).code == 0, "control: absent recipient passes")
+    hs.save(b"fb2", b"TWO")  # recreates recipient.txt
+    fb_copy = os.path.join(base, "file-bind-copy")
+    p = with_file_bind(fb_ident, fb, "--copy-to", fb_copy)
+    check(p.returncode == 0 and b"OK:" in p.stdout, ("copy from the aliased store", p.returncode, p.stdout, p.stderr))
+    check(open(os.path.join(fb_copy, "identity.txt"), "rb").read() == key_bytes, "the copy keeps the original key bytes")
+    use(fb_copy)
+    r, clip = go.reveal(b"fb")
+    check(r.code == 0 and clip == b"FILEBIND", ("Go reads the independent copy", r, clip))
     # 3j. What a pass certifies: exact-name use only. The helper cannot see
     # decrypted names; in Go's picker row "name TAB path" a legacy name
     # with a tab moves the split, so the picker would act on another path.

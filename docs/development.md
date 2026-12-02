@@ -80,6 +80,13 @@ pkg=$(nix build --no-link --print-out-paths --impure --expr 'import ./tests/pack
 tests/cli/run-isolated.sh --packaged "$pkg/bin/himitsu-bako"
 ```
 
+On Windows every read of an existing path, and every type or identity query that follows links, first classifies the path with `cbits/windows-resolve.c`: each component is opened for attributes only and without following redirects, symbolic links and junctions are followed by reading their targets, and only drive-letter and ordinary UNC paths are resolved (device namespaces and the pipe and mailslot shares never are), so nothing is opened for data, or connected to like a named pipe, before it is known to be a file. Its call order is tested on Linux against a mock Win32 layer, and `windows.c`'s callers are checked for order at the source level:
+
+```bash
+cc -DHB_WIN_MOCK -I cbits -I tests/windows cbits/windows-resolve.c tests/windows/resolve-test.c -o resolve-test && ./resolve-test
+python3 tests/windows/call-order-check.py cbits/windows.c
+```
+
 ## Verification status
 
 Tested on Linux x86_64 only. The Windows (`Platform.Windows`, `cbits/windows.c`) and macOS (`cbits/darwin.c`, the `/dev/fd` fallback) code has been reviewed, the Windows C file compiles with mingw-w64, and both platform branches type-check when their CPP branch is forced on Linux; none of it has run on Windows or macOS.

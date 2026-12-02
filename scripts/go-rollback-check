@@ -233,10 +233,34 @@ for_each_match() {
   done
 }
 
+# Go truncates recipient.txt in place before saving and overwrites records
+# in place: each store file must be a distinct object. A hard link shows in
+# the link count, a bind mount does not, so identities are compared.
+managed_ids=""
+distinct_file() {
+  # $1 path, $2 label
+  if [ -e "$1" ] || [ -L "$1" ]; then
+    if ! identity_of "$1"; then
+      fail "$2 $1 cannot be inspected to tell it apart from the other store files"
+      return
+    fi
+    case "
+$managed_ids
+" in
+      *"
+$ident
+"*) fail "$2 $1 is the same file as another store file (a link or mount); the Go release would overwrite both" ;;
+      *) managed_ids="$managed_ids
+$ident" ;;
+    esac
+  fi
+}
+
 matched=0
 check_match() {
   matched=$((matched + 1))
   check_file "$1" "secret file"
+  distinct_file "$1" "secret file"
   # The file name itself (the store path is checked separately).
   case ${1##*/} in
     *'
@@ -244,6 +268,19 @@ check_match() {
   esac
 }
 
+# Physical directory of a path (bytes kept: a sentinel protects trailing
+# line breaks) and the device:inode identity of an object (links followed).
+phys=""
+physical_dir() {
+  phys=$(cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || return 1
+  phys=${phys%.}
+  phys=${phys%?}
+}
+ident=""
+identity_of() {
+  ident=$(stat -L -c '%d:%i' -- "$1" 2>/dev/null) || return 1
+  [ -n "$ident" ]
+}
 # An incomplete copy (see --copy-to) carries this marker until it is
 # certified. Neither the direct check nor --copy-to accepts a source that
 # has one.
@@ -265,8 +302,11 @@ check_store() {
   fi
   check_directory "$s/secrets" "secrets directory"
   check_file "$s/identity.txt" "identity"
+  managed_ids=""
+  distinct_file "$s/identity.txt" "identity"
   if [ -e "$s/recipient.txt" ] || [ -L "$s/recipient.txt" ]; then
     check_file "$s/recipient.txt" "recipient"
+    distinct_file "$s/recipient.txt" "recipient"
   fi
   if [ -d "$s/secrets" ] && [ ! -L "$s/secrets" ]; then
     if expected=$(count_matches "$s/secrets"); then
@@ -325,17 +365,6 @@ for_each_match "$store/secrets" refuse_line_break
 # are kept byte for byte (a sentinel protects trailing line breaks), and
 # directories are compared by identity, since one directory can appear
 # under several names (symbolic links, bind mounts).
-phys=""
-physical_dir() {
-  phys=$(cd -P -- "$1" 2>/dev/null && pwd -P && echo .) || return 1
-  phys=${phys%.}
-  phys=${phys%?}
-}
-ident=""
-identity_of() {
-  ident=$(stat -L -c '%d:%i' -- "$1" 2>/dev/null) || return 1
-  [ -n "$ident" ]
-}
 refuse_overlap() {
   echo "FAIL: $copy_to would change the source store ($*); choose a location outside it. Nothing was created." >&2
   exit 1

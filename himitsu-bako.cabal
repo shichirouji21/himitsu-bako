@@ -21,6 +21,10 @@ extra-doc-files:
   README.md
 extra-source-files:
   cbits/himitsu-bako-windows.h
+  cbits/windows-resolve.h
+  tests/windows/windows-api-mock.h
+  tests/windows/resolve-test.c
+  tests/windows/call-order-check.py
 
 common shared
   default-language: GHC2021
@@ -72,7 +76,7 @@ library
 
   if os(windows)
     other-modules: HimitsuBako.Platform.Windows
-    c-sources:     cbits/windows.c
+    c-sources:     cbits/windows.c cbits/windows-resolve.c
     include-dirs:  cbits
     extra-libraries: advapi32 bcrypt
   else
