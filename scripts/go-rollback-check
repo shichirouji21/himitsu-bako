@@ -1,6 +1,6 @@
 #!/bin/sh
 # Check whether a himitsu-bako store can safely be used by the Go 1.1.0
-# release again, or build an independent copy that can.
+# release again, or build an independent copy that can (Linux only).
 #
 #   scripts/go-rollback-check STORE_DIR
 #   scripts/go-rollback-check STORE_DIR --copy-to NEW_DIR
@@ -14,8 +14,14 @@
 # on them. This script refuses any store where one of those can happen.
 # It only reads the store; --copy-to writes only below NEW_DIR.
 #
+# Privacy is judged from the owner and the mode bits. On Linux the group
+# bits also bound POSIX ACL entries (they hold the ACL mask), so mode 700
+# and 600 are effectively private on local file systems with POSIX ACLs.
+# Other systems (macOS extended ACLs, NFSv4 ACLs) can grant access that
+# mode bits do not show, so the script refuses to run outside Linux.
+#
 # Exit status: 0 when the store (or the new copy) passes every check,
-# 1 when a check fails, 2 on usage errors.
+# 1 when a check fails, 2 on usage errors or an unsupported system.
 set -u
 
 usage() {
@@ -29,6 +35,11 @@ copy_to=""
 if [ $# -eq 3 ]; then
   [ "$2" = "--copy-to" ] || usage
   copy_to=$3
+fi
+
+if [ "$(uname -s)" != Linux ]; then
+  echo "$0 only checks privacy on Linux; on $(uname -s) follow the manual steps in README.md (Returning to the Go release)." >&2
+  exit 2
 fi
 
 uid=$(id -u)
@@ -65,7 +76,7 @@ check_directory() {
   if [ -L "$1" ]; then
     fail "$2 $1 is a symbolic link (Go would change permissions through it)"
   elif [ ! -d "$1" ]; then
-    fail "$2 $1 is not a directory"
+    fail "$2 $1 is missing or not a directory"
   else
     owned "$1" || fail "$2 $1 is not owned by you"
     private_mode "$1" || fail "$2 $1 is accessible by group or others (expected mode 700)"
@@ -73,16 +84,48 @@ check_directory() {
 }
 
 check_file() {
-  # $1 path, $2 label; an ordinary, independent, private file
+  # $1 path, $2 label; an ordinary, independent, private, readable file
   if [ -L "$1" ]; then
     fail "$2 $1 is a symbolic link"
   elif [ ! -f "$1" ]; then
-    fail "$2 $1 is not a regular file"
+    fail "$2 $1 is missing or not a regular file"
   else
     single_link "$1" || fail "$2 $1 has other hard links"
     owned "$1" || fail "$2 $1 is not owned by you"
     private_mode "$1" || fail "$2 $1 is accessible by group or others (expected mode 600)"
+    [ -r "$1" ] || fail "$2 $1 is not readable (the Go release would skip it)"
   fi
+}
+
+# The number of entries Go's pattern secrets/*.age matches (* also matches
+# a leading dot and the empty string), counted by find, which fails when
+# the directory cannot be read completely. Prints the count; returns 1 on
+# any read error. Names may contain any byte; each match prints one "x".
+count_matches() {
+  [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ] || return 1
+  out=$(find "$1/." ! -name . -prune -name '*.age' -exec printf x \; 2>/dev/null) || return 1
+  printf '%s' "${#out}"
+}
+
+# The same entries, by shell expansion (in a directory known to be
+# readable): *.age, .*.age and the literal .age cover exactly Go's set.
+for_each_match() {
+  # $1 directory, $2 command to run with each path
+  for entry in "$1"/*.age "$1"/.*.age "$1/.age"; do
+    if [ -e "$entry" ] || [ -L "$entry" ]; then
+      "$2" "$entry"
+    fi
+  done
+}
+
+matched=0
+check_match() {
+  matched=$((matched + 1))
+  check_file "$1" "secret file"
+  case $1 in
+    *'
+'*) fail "secret file name $1 contains a line break (the Go picker cannot select it)" ;;
+  esac
 }
 
 check_store() {
@@ -94,18 +137,14 @@ check_store() {
   if [ -e "$s/recipient.txt" ] || [ -L "$s/recipient.txt" ]; then
     check_file "$s/recipient.txt" "recipient"
   fi
-  if [ -d "$s/secrets" ]; then
-    # Go matches secrets/*.age where * also matches a leading dot and the
-    # empty string: these three shell patterns cover exactly that set.
-    for entry in "$s"/secrets/*.age "$s"/secrets/.*.age "$s/secrets/.age"; do
-      if [ -e "$entry" ] || [ -L "$entry" ]; then
-        check_file "$entry" "secret file"
-        case $entry in
-          *'
-'*) fail "secret file name $entry contains a line break (the Go picker cannot select it)" ;;
-        esac
-      fi
-    done
+  if [ -d "$s/secrets" ] && [ ! -L "$s/secrets" ]; then
+    if expected=$(count_matches "$s/secrets"); then
+      matched=0
+      for_each_match "$s/secrets" check_match
+      [ "$matched" -eq "$expected" ] || fail "secrets directory $s/secrets changed or could not be listed consistently ($matched of $expected entries seen)"
+    else
+      fail "secrets directory $s/secrets cannot be listed completely"
+    fi
   fi
 }
 
@@ -124,19 +163,22 @@ fi
 # the same first match for duplicate names), for use by the Go release.
 glob_safe "$copy_to" || { echo "FAIL: $copy_to contains a glob character" >&2; exit 1; }
 identity=$store/identity.txt
-if [ ! -f "$identity" ]; then
-  echo "FAIL: $identity does not resolve to a regular file" >&2
+if [ ! -f "$identity" ] || [ ! -r "$identity" ]; then
+  echo "FAIL: $identity is not a readable regular file" >&2
   exit 1
 fi
-for entry in "$store"/secrets/*.age "$store"/secrets/.*.age "$store/secrets/.age"; do
-  case $entry in
+if ! expected=$(count_matches "$store/secrets"); then
+  echo "FAIL: $store/secrets is missing or cannot be listed completely; nothing was copied" >&2
+  exit 1
+fi
+refuse_line_break() {
+  case $1 in
     *'
-'*) if [ -e "$entry" ] || [ -L "$entry" ]; then
-      echo "FAIL: $entry has a line break in its name; the Go release cannot use it (keep using the Haskell version)" >&2
-      exit 1
-    fi ;;
+'*) echo "FAIL: $1 has a line break in its name; the Go release cannot use it (keep using the Haskell version)" >&2
+      exit 1 ;;
   esac
-done
+}
+for_each_match "$store/secrets" refuse_line_break
 umask 077
 # mkdir without -p claims the destination: it fails if anything exists there.
 if ! mkdir "$copy_to" 2>/dev/null; then
@@ -150,29 +192,36 @@ abandon() {
 }
 mkdir "$copy_to/secrets" || abandon "cannot create $copy_to/secrets"
 chmod 700 "$copy_to" "$copy_to/secrets" || abandon "cannot set permissions"
-# Copy one regular file and prove the copy has the same bytes.
+check_directory "$copy_to" "new store directory"
+check_directory "$copy_to/secrets" "new secrets directory"
+[ "$failures" -eq 0 ] || abandon "the new directories are not private"
+# Make the destination file private before any byte is written to it,
+# then copy and prove the copy has the same bytes.
 copy_file() {
-  cat "$1" > "$2" 2>/dev/null && chmod 600 "$2" && cmp -s "$1" "$2"
+  : > "$2" && chmod 600 "$2" && private_mode "$2" && owned "$2" &&
+    cat "$1" > "$2" 2>/dev/null && cmp -s "$1" "$2"
 }
-copy_file "$identity" "$copy_to/identity.txt" || abandon "cannot copy $identity"
+copy_file "$identity" "$copy_to/identity.txt" || abandon "cannot copy $identity privately"
 copied=0
 skipped=0
-for entry in "$store"/secrets/*.age "$store"/secrets/.*.age "$store/secrets/.age"; do
-  if [ -e "$entry" ] || [ -L "$entry" ]; then
-    if [ -f "$entry" ]; then
-      copy_file "$entry" "$copy_to/secrets/$(basename "$entry")" || abandon "cannot copy $entry"
-      copied=$((copied + 1))
-    else
-      echo "skipped $entry: not a regular file"
-      skipped=$((skipped + 1))
-    fi
+copy_match() {
+  if [ -f "$1" ]; then
+    copy_file "$1" "$copy_to/secrets/$(basename "$1")" || abandon "cannot copy $1"
+    copied=$((copied + 1))
+  else
+    echo "skipped $1: not a regular file"
+    skipped=$((skipped + 1))
   fi
-done
+}
+for_each_match "$store/secrets" copy_match
+[ $((copied + skipped)) -eq "$expected" ] || abandon "the source changed or could not be listed consistently ($((copied + skipped)) of $expected entries seen)"
 echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
 check_store "$copy_to"
 if [ "$failures" -ne 0 ]; then
   abandon "the copy did not pass the checks"
 fi
+copies=$(count_matches "$copy_to/secrets") || abandon "the copy cannot be listed"
+[ "$copies" -eq "$copied" ] || abandon "the copy holds $copies records, expected $copied"
 echo "OK: $copy_to can be used by himitsu-bako 1.1.0 (Go). Before saving with Go, confirm that it lists and reveals the expected secrets there:"
 echo "  SECRET_STORE_DIR='$copy_to' himitsu-bako --timeout=0 <name>"
 exit 0

@@ -20,7 +20,9 @@ import qualified Data.Map.Strict as Map
 import HimitsuBako.Backend
 import HimitsuBako.Messages (Failure (..))
 import HimitsuBako.Process
-import System.Environment (lookupEnv)
+import HimitsuBako.Platform (isSocketPath)
+import System.Environment (getEnvironment, lookupEnv)
+import System.FilePath ((</>))
 import System.Exit (ExitCode (..))
 
 -- | What the shell observed once: the session kind and which tool
@@ -28,15 +30,30 @@ import System.Exit (ExitCode (..))
 data ClipboardEnv = ClipboardEnv
   { clipSession :: Session
   , clipPrograms :: Map.Map String FilePath
+  , -- | Environment for Wayland tools when it must differ from ours.
+    clipWaylandEnv :: Maybe [(String, String)]
   }
 
 observeClipboardEnv :: IO ClipboardEnv
 observeClipboardEnv = do
-  wayland <- anySet ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+  display <- lookupEnv "WAYLAND_DISPLAY"
+  socket <- lookupEnv "WAYLAND_SOCKET"
+  runtimeDir <- lookupEnv "XDG_RUNTIME_DIR"
+  defaultSocket <- case runtimeDir of
+    Just dir@(_ : _) -> isSocketPath (dir </> "wayland-0")
+    _ -> pure False
+  let access = waylandAccess display socket defaultSocket
+      wayland = waylandUsable access
   x11 <- anySet ["DISPLAY"]
+  -- A Wayland tool that connects by name must not inherit WAYLAND_SOCKET:
+  -- libwayland would prefer that descriptor, which the child does not have.
+  environment <- getEnvironment
+  let waylandEnv
+        | access == WaylandNamed && socket /= Nothing = Just [kv | kv@(k, _) <- environment, k /= "WAYLAND_SOCKET"]
+        | otherwise = Nothing
   let names = concat [maybe [] (pure . toolProgram) (readerTool b) ++ [toolProgram (writerTool b)] | b <- allBackends]
   found <- traverse (\n -> fmap (n,) <$> findProgram n) names
-  pure (ClipboardEnv (Session wayland x11) (Map.fromList [p | Just p <- found]))
+  pure (ClipboardEnv (Session wayland x11) (Map.fromList [p | Just p <- found]) waylandEnv)
   where
     anySet = fmap (any isNonEmpty) . traverse lookupEnv
     isNonEmpty = maybe False (not . null)
@@ -59,6 +76,12 @@ chooseWriter env = maybe (Left NoClipboardWriter) Right (selectWriter (clipSessi
 toolTimeoutMicros :: Int
 toolTimeoutMicros = 20 * 1000000
 
+-- | The scoped environment applies to the Wayland tools only.
+envFor :: ClipboardEnv -> Tool -> Maybe [(String, String)]
+envFor env t
+  | toolProgram t `elem` ["wl-copy", "wl-paste"] = clipWaylandEnv env
+  | otherwise = Nothing
+
 resolve :: ClipboardEnv -> Tool -> Either Failure FilePath
 resolve env t = maybe (Left (ClipboardToolFailed (toolProgram t) "not found")) Right (Map.lookup (toolProgram t) (clipPrograms env))
 
@@ -66,7 +89,7 @@ readWith :: ClipboardEnv -> Tool -> IO (Either Failure ByteString)
 readWith env t = case resolve env t of
   Left e -> pure (Left e)
   Right program -> do
-    r <- runTool (spec program (toolArgs t)) {specTimeoutMicros = Just toolTimeoutMicros}
+    r <- runTool (spec program (toolArgs t)) {specTimeoutMicros = Just toolTimeoutMicros, specEnv = envFor env t}
     pure $ case r of
       Left failure -> Left (ClipboardToolFailed (toolProgram t) (show failure))
       Right res -> case resultExit res of
@@ -85,6 +108,7 @@ writeWith env backend bytes = do
             { specInput = FeedBytes bytes
             , specOutput = DiscardOutput
             , specTimeoutMicros = Just toolTimeoutMicros
+            , specEnv = envFor env t
             }
       pure $ case r of
         Left failure -> Left (ClipboardToolFailed (toolProgram t) (show failure))

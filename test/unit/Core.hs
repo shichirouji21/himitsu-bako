@@ -135,9 +135,15 @@ locationTests :: TestTree
 locationTests =
   testGroup
     "store location"
-    [ testCase "override used as given, files joined and cleaned" $
+    [ testCase "override cleaned like the files inside it" $
         resolveStorePaths Linux env {envSecretStoreDir = Just "rel//dir/"}
-          @?= Right (StorePaths "rel//dir/" "rel/dir/secrets" "rel/dir/identity.txt" "rel/dir/recipient.txt")
+          @?= Right (StorePaths "rel/dir" "rel/dir/secrets" "rel/dir/identity.txt" "rel/dir/recipient.txt")
+    , testCase "a dot-dot after a component is removed lexically for the root too" $
+        fmap storeRoot (resolveStorePaths Linux env {envSecretStoreDir = Just "base/link/.."}) @?= Right "base"
+    , testCase "relative and dot roots" $ do
+        fmap storeRoot (resolveStorePaths Linux env {envSecretStoreDir = Just "./store/."}) @?= Right "store"
+        fmap storeIdentityFile (resolveStorePaths Linux env {envSecretStoreDir = Just "."}) @?= Right "identity.txt"
+        fmap storeRoot (resolveStorePaths Linux env {envSecretStoreDir = Just "../.."}) @?= Right "../.."
     , testCase "override with glob characters stays literal" $
         fmap storeSecretsDir (resolveStorePaths Linux env {envSecretStoreDir = Just "/s/[x]*"}) @?= Right "/s/[x]*/secrets"
     , testCase "Linux XDG" $ fmap storeRoot (resolveStorePaths Linux env {envXdgConfigHome = Just "/x"}) @?= Right "/x/himitsu-bako"
@@ -254,6 +260,15 @@ backendTests =
         matchingReader XSel (const True) @?= Just (Tool "xsel" ["--clipboard", "--output"])
         matchingReader WaylandClipboard (== "wl-copy") @?= Nothing
     , testCase "backend codes round trip" $ map (backendFromCode . backendCode) allBackends @?= map Just allBackends
+    , testCase "Wayland access: a name (explicit or default) is preferred over an inherited descriptor" $ do
+        waylandAccess (Just "wayland-1") Nothing False @?= WaylandNamed
+        waylandAccess (Just "wayland-1") (Just "71") False @?= WaylandNamed
+        waylandAccess Nothing (Just "71") True @?= WaylandNamed
+        waylandAccess (Just "") Nothing True @?= WaylandNamed
+        waylandAccess Nothing (Just "71") False @?= WaylandDescriptorOnly
+        waylandAccess (Just "") (Just "") False @?= NoWayland
+        waylandUsable NoWayland @?= False
+        waylandUsable WaylandNamed @?= True
     ]
 
 cleanerPolicyTests :: TestTree

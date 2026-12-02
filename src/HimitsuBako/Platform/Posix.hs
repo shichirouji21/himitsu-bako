@@ -44,6 +44,7 @@ module HimitsuBako.Platform.Posix
   , isolateDescriptors
   , detachStandardStreams
   , duplicateForChild
+  , isSocketPath
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -78,6 +79,7 @@ import System.Posix.Files
   , getSymbolicLinkStatus
   , isDirectory
   , isRegularFile
+  , isSocket
   , isSymbolicLink
   , removeLink
   , rename
@@ -569,3 +571,9 @@ createInputPipe = withMVar runInteractiveProcess_lock $ \_ -> do
   (fd, ty) <- mkFD (fromIntegral w) WriteMode Nothing False True
   writeH <- mkHandleFromFD fd ty "<child input>" WriteMode False Nothing
   pure (readH, writeH, keepH)
+
+-- | Whether a path names a Unix-domain socket (following links).
+isSocketPath :: FilePath -> IO Bool
+isSocketPath path = do
+  r <- try (getFileStatus path) :: IO (Either IOException FileStatus)
+  pure (either (const False) isSocket r)

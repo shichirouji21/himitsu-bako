@@ -42,6 +42,9 @@ def tool_script(body):
 
 
 FAKE_CLIP_WRITER = """
+envlog = os.environ.get('FAKE_ENV_LOG')
+if envlog:
+    open(envlog, 'a').write(os.path.basename(sys.argv[0]) + ' WAYLAND_SOCKET=' + os.environ.get('WAYLAND_SOCKET', '-') + '\\n')
 log = os.environ.get('FAKE_LOG')
 if log:
     open(log, 'a').write(os.path.basename(sys.argv[0]) + ' ' + ' '.join(sys.argv[1:]) + '\\n')
@@ -53,6 +56,9 @@ with open(os.environ['FAKE_CLIP'], 'wb') as f:
 """
 
 FAKE_CLIP_READER = """
+envlog = os.environ.get('FAKE_ENV_LOG')
+if envlog:
+    open(envlog, 'a').write(os.path.basename(sys.argv[0]) + ' WAYLAND_SOCKET=' + os.environ.get('WAYLAND_SOCKET', '-') + '\\n')
 log = os.environ.get('FAKE_LOG')
 if log:
     open(log, 'a').write(os.path.basename(sys.argv[0]) + ' ' + ' '.join(sys.argv[1:]) + '\\n')
@@ -606,6 +612,47 @@ def _(env):
         check(env.tool_log() == ["clip.exe ", "clip.exe "], env.tool_log())
     r = env.run(["-s"], stdin=b"y\n", unset=no_wayland)
     check(is_error(r, b"no clipboard reader found"), r)
+
+
+@scenario("named Wayland access: explicit, default socket, and both indicators")
+def _(env):
+    if env.impl == "go":
+        return
+    import socket as socketlib
+    env.save(b"n", b"value")
+    x_writer = FAKE_CLIP_WRITER.replace("open(os.environ['FAKE_CLIP'], 'wb')", "open(os.environ['FAKE_CLIP'] + '.x11', 'wb')")
+    env.add_tool("xclip", "import sys\nif '-in' in sys.argv:\n" + "\n".join("    " + l for l in x_writer.strip().splitlines())
+                 + "\nelse:\n" + "\n".join("    " + l for l in FAKE_CLIP_READER.strip().splitlines()))
+    envlog = os.path.join(env.dir, "env.log")
+    base = {"DISPLAY": ":99", "FAKE_ENV_LOG": envlog}
+    # Default socket: no WAYLAND_DISPLAY, but XDG_RUNTIME_DIR/wayland-0 exists.
+    sock = socketlib.socket(socketlib.AF_UNIX)
+    sock.bind(os.path.join(env.dir, "wayland-0"))
+    open(env.log, "w").close()
+    env.set_clip(b"")
+    r = env.run(["--timeout=0", "n"], extra=base, unset=("WAYLAND_DISPLAY",))
+    check(r.code == 0 and env.get_clip() == b"value" and env.tool_log() == ["wl-copy "], ("default socket uses Wayland", r, env.tool_log()))
+    # Both indicators: the named connection is used and the child does not
+    # inherit WAYLAND_SOCKET (parent writer and the cleaner's reader/writer).
+    open(env.log, "w").close()
+    open(envlog, "w").close()
+    env.set_clip(b"")
+    r = env.run(["--timeout=1", "n"], extra=dict(base, WAYLAND_DISPLAY="wayland-1", WAYLAND_SOCKET="71"))
+    check(r.code == 0 and env.get_clip() == b"value", r)
+    deadline = time.time() + 10
+    while time.time() < deadline and env.get_clip() != b"":
+        time.sleep(0.05)
+    lines = open(envlog).read().splitlines()
+    check(env.get_clip() == b"" and lines == ["wl-copy WAYLAND_SOCKET=-", "wl-paste WAYLAND_SOCKET=-", "wl-copy WAYLAND_SOCKET=-"], lines)
+    sock.close()
+    os.unlink(os.path.join(env.dir, "wayland-0"))
+    # No Wayland indicator at all: ordered fallback to X11.
+    open(env.log, "w").close()
+    r = env.run(["--timeout=0", "n"], extra=base, unset=("WAYLAND_DISPLAY",))
+    check(r.code == 0 and open(env.clip + ".x11", "rb").read() == b"value" and env.tool_log() == ["xclip -selection clipboard -in"], r)
+    # Descriptor-only Wayland (WAYLAND_SOCKET without a name): pending the
+    # Operator's decision (hold #99); behaviour not asserted here.
+    RESULTS.append(("named Wayland access: descriptor-only case", env.impl, "SKIP", "pending Operator decision (hold #99)"))
 
 
 # --------------------------------------------------------------------------
@@ -1329,6 +1376,21 @@ def _(env):
                 check(r.code == 1 and b"not private" in r.err and os.listdir(target) == [], (spelling, r))
             else:
                 check(r.code == 0, ("private redirect", spelling, r))
+        # A redirect followed by "..": the store is the lexical base, never
+        # the physical parent of the link's target.
+        base = os.path.join(env.dir, f"base-{len(spelling)}")
+        phys = os.path.join(env.dir, f"phys-{len(spelling)}")
+        os.makedirs(os.path.join(phys, "other"))
+        os.makedirs(base)
+        os.chmod(phys, 0o755)
+        os.chmod(base, 0o755)
+        os.symlink(os.path.join(phys, "other"), os.path.join(base, "link"))
+        env.set_clip(b"v")
+        r = env.run(["-s"], stdin=b"n\n", extra={"SECRET_STORE_DIR": os.path.join(base, "link", "..") + spelling})
+        check(r.code == 0 and mode_of(base) == 0o700 and os.path.isfile(os.path.join(base, "identity.txt"))
+              and os.path.isdir(os.path.join(base, "secrets")), ("lexical base used", spelling, r))
+        check(mode_of(phys) == 0o755 and sorted(os.listdir(phys)) == ["other"] and os.listdir(os.path.join(phys, "other")) == [],
+              ("physical parent untouched", spelling))
         ordinary = os.path.join(env.dir, f"ordinary-{len(spelling)}")
         os.makedirs(ordinary)
         os.chmod(ordinary, 0o755)
@@ -2048,9 +2110,10 @@ def _(envs):
 # --------------------------------------------------------------------------
 # Scenarios: Go rollback preflight (scripts/go-rollback-check)
 
-def rollback_check(*args):
+def rollback_check(*args, path_prefix=None):
+    path = ARGS.posix_path if path_prefix is None else path_prefix + ":" + ARGS.posix_path
     p = subprocess.run(["sh", ARGS.rollback_check, *args], capture_output=True, timeout=60,
-                       env={"PATH": ARGS.posix_path, "LANG": "C.UTF-8"})
+                       env={"PATH": path, "LANG": "C.UTF-8"})
     return Run(p.returncode, p.stdout, p.stderr)
 
 
@@ -2108,7 +2171,7 @@ def _(envs):
     lf = os.path.join(odd, "secrets", "2-line\nbreak.age")
     shutil.copy2(os.path.join(odd, "secrets", rec), lf)
     r = rollback_check(odd)
-    check(r.code == 1 and b"0-fifo.age is not a regular file" in r.out and b"1-link.age is a symbolic link" in r.out
+    check(r.code == 1 and b"0-fifo.age is missing or not a regular file" in r.out and b"1-link.age is a symbolic link" in r.out
           and b"contains a line break" in r.out, r)
     r = rollback_check(odd, "--copy-to", os.path.join(base, "refused-copy"))
     check(r.code == 1 and b"line break" in r.err and not os.path.exists(os.path.join(base, "refused-copy")), r)
@@ -2126,7 +2189,7 @@ def _(envs):
     check(hs.save(b"seed", b"S").code == 0, "dot store")
     os.mkfifo(os.path.join(dot, "secrets", ".age"), 0o600)
     r = rollback_check(dot)
-    check(r.code == 1 and b"/secrets/.age is not a regular file" in r.out, r)
+    check(r.code == 1 and b"/secrets/.age is missing or not a regular file" in r.out, r)
     os.unlink(os.path.join(dot, "secrets", ".age"))
     hs.put_record(".age", b"dotted\nDOT")
     check(rollback_check(dot).code == 0, "valid .age record")
@@ -2165,6 +2228,49 @@ def _(envs):
     open(os.path.join(existing, "keep"), "w").write("keep")
     r = rollback_check(bad, "--copy-to", existing)
     check(r.code == 1 and os.listdir(existing) == ["keep"], r)
+    # 3e. Source enumeration is a completeness contract: a directory that
+    # cannot be listed is never an empty store; a genuinely empty one is.
+    hidden = os.path.join(base, "unlistable")
+    use(hidden)
+    check(hs.save(b"kept", b"K").code == 0, "unlistable store")
+    os.chmod(os.path.join(hidden, "secrets"), 0o300)
+    r = rollback_check(hidden)
+    check(r.code == 1 and b"cannot be listed completely" in r.out, r)
+    copy6 = os.path.join(base, "copy-of-unlistable")
+    r = rollback_check(hidden, "--copy-to", copy6)
+    check(r.code == 1 and b"cannot be listed completely" in r.err and not os.path.exists(copy6), r)
+    os.chmod(os.path.join(hidden, "secrets"), 0o700)
+    r = rollback_check(hidden, "--copy-to", copy6)
+    check(r.code == 0 and b"1 record(s)" in r.out, ("positive control: readable source", r))
+    use(copy6)
+    r, clip = go.reveal(b"kept")
+    check(r.code == 0 and clip == b"K", r)
+    missing = os.path.join(base, "no-secrets")
+    os.makedirs(missing, mode=0o700)
+    shutil.copy2(os.path.join(hidden, "identity.txt"), os.path.join(missing, "identity.txt"))
+    r = rollback_check(missing)
+    check(r.code == 1 and b"missing or not a directory" in r.out, r)
+    r = rollback_check(missing, "--copy-to", os.path.join(base, "copy-of-missing"))
+    check(r.code == 1 and not os.path.exists(os.path.join(base, "copy-of-missing")), r)
+    os.makedirs(os.path.join(missing, "secrets"), mode=0o700)
+    r = rollback_check(missing)
+    check(r.code == 0, ("an empty store passes", r))
+    r = rollback_check(missing, "--copy-to", os.path.join(base, "copy-of-empty"))
+    check(r.code == 0 and b"0 record(s)" in r.out, r)
+    os.chmod(os.path.join(missing, "identity.txt"), 0)
+    r = rollback_check(missing)
+    check(r.code == 1 and b"not readable" in r.out, r)
+    r = rollback_check(missing, "--copy-to", os.path.join(base, "copy-of-unreadable-identity"))
+    check(r.code == 1 and not os.path.exists(os.path.join(base, "copy-of-unreadable-identity")), r)
+    os.chmod(os.path.join(missing, "identity.txt"), 0o600)
+    # 3f. Outside Linux the privacy check is not trusted: refuse.
+    fake_bin = os.path.join(base, "fake-uname")
+    os.makedirs(fake_bin)
+    with open(os.path.join(fake_bin, "uname"), "w") as f:
+        f.write("#!" + ARGS.python + "\nprint('Darwin')\n")
+    os.chmod(os.path.join(fake_bin, "uname"), 0o700)
+    r = rollback_check(good, path_prefix=fake_bin)
+    check(r.code == 2 and b"only checks privacy on Linux" in r.err, r)
     # 4. Recipient and identity aliases, and permissive directories.
     for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
         d = os.path.join(base, case)

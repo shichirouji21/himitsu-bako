@@ -475,19 +475,26 @@ createIdentity store path = do
           let dir = takeDirectory path
           key <- entryKeyFor path
           dependents <- storeDependents store
-          let blocked = either (const False) (not . null . dependencyConflicts [CreateEntry key]) dependents
-          published <- if blocked then pure (Left (RecordDependency raw)) else
-            withStage
-              dir
-              (\st -> Right <$> B.hPut (stageHandle st) (candidateBytes candidate <> "\n"))
-              noVerification
-              ( \stage -> do
-                  r <- publishNoClobber stage path
-                  syncDirectory dir
-                  pure $ case r of
-                    Right () -> Right ()
-                    Left () -> Left (AgeFailure "an identity file appeared while creating one; nothing was changed")
-              )
+          -- A failed dependency scan is not permission to publish.
+          let refusal = case dependents of
+                Left e -> Just e
+                Right ds
+                  | not (null (dependencyConflicts [CreateEntry key] ds)) -> Just (RecordDependency raw)
+                  | otherwise -> Nothing
+          published <- case refusal of
+            Just e -> pure (Left e)
+            Nothing ->
+                withStage
+                  dir
+                  (\st -> Right <$> B.hPut (stageHandle st) (candidateBytes candidate <> "\n"))
+                  noVerification
+                  ( \stage -> do
+                      r <- publishNoClobber stage path
+                      syncDirectory dir
+                      pure $ case r of
+                        Right () -> Right ()
+                        Left () -> Left (AgeFailure "an identity file appeared while creating one; nothing was changed")
+                  )
           pure (identity <$ published)
 
 -- | Make @recipient.txt@ hold the recipient derived from the identity,

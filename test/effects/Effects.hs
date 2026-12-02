@@ -364,13 +364,20 @@ ageTests =
         sh <- program "sh"
         sleep <- program "sleep"
         let real = ageToolsAt age keygen
-            ready = d </> "held"
+            readyDir = d </> "ready"
             release = d </> "release"
             wrapper = d </> "age-held"
+        createDirectory readyDir
+        -- Each held decryption announces itself in its own file, named by
+        -- its process id and holding the path it was asked to decrypt.
         writeFile wrapper $
           unlines
             [ "#!" ++ sh
-            , "if [ \"$1\" = --decrypt ]; then : > " ++ ready ++ "; while [ ! -e " ++ release ++ " ]; do " ++ sleep ++ " 0.02; done; fi"
+            , "if [ \"$1\" = --decrypt ]; then"
+            , "  for last; do :; done"
+            , "  printf '%s' \"$last\" > " ++ readyDir ++ "/$$.tmp && mv " ++ readyDir ++ "/$$.tmp " ++ readyDir ++ "/$$"
+            , "  while [ ! -e " ++ release ++ " ]; do " ++ sleep ++ " 0.02; done"
+            , "fi"
             , "exec " ++ age ++ " \"$@\""
             ]
         setFileMode wrapper 0o700
@@ -378,19 +385,23 @@ ageTests =
         let path = d </> "a.age"
         writeRecord real identity path "n\nold"
         oldBytes <- B.readFile path
-        -- Control: nothing changes while age is held.
+        -- Control: nothing changes while age runs (released up front).
         writeFile release ""
         control <- decryptRecord (ageToolsAt wrapper keygen) identity path
         control @?= Right (RecordPlaintext "n\nold" oldBytes)
+        controlRuns <- listDirectory readyDir
+        length controlRuns @?= 1
         removeFile release
-        -- Replace the record by rename while age is held before its open.
+        -- Held run: wait for its own announcement, then replace the record.
         result <- withAsync (decryptRecord (ageToolsAt wrapper keygen) identity path) $ \pending -> do
-          waitFor ready
+          announced <- waitForNew readyDir controlRuns
+          heldPath <- readFile (readyDir </> announced)
+          assertEqual "the held invocation decrypts the record's path" path heldPath
           writeRecord real identity (d </> "next") "n\nnew"
           renameFile (d </> "next") path
           writeFile release ""
           wait pending
-        result @?= Right RecordChanged
+        assertEqual "replaced while held after its own announcement: the observation is discarded" (Right RecordChanged) result
     , testCase "a record replaced after the read is not reported with stale bytes" $ withTemp $ \d -> do
         age <- program "age"
         keygen <- program "age-keygen"
@@ -402,9 +413,12 @@ ageTests =
         r @?= Right (RecordPlaintext "n\nvalue" bytes)
     ]
   where
-    waitFor p = do
-      ok <- doesFileExist p
-      if ok then pure () else threadDelay 10000 >> waitFor p
+    waitForNew dir known = do
+      now <- listDirectory dir
+      case [f | f <- now, f `notElem` known, not (".tmp" `isSuffixOfStr` f)] of
+        (f : _) -> pure f
+        [] -> threadDelay 10000 >> waitForNew dir known
+    isSuffixOfStr suffix str = reverse suffix == take (length suffix) (reverse str)
     newIdentity tools = do
       Right line <- generateIdentityLine tools
       Right identity <- validateIdentity tools line
@@ -647,7 +661,7 @@ cleanerTests =
             , "exit 0"
             ]
         setFileMode fake 0o700
-        let env = ClipboardEnv (Session True False) (Map.fromList [("wl-copy", fake)])
+        let env = ClipboardEnv (Session True False) (Map.fromList [("wl-copy", fake)]) Nothing
         (r, secs) <- elapsedSeconds (writeWith env WaylandClipboard "value")
         either (assertFailure . show) pure r
         assertBool ("write waited for the owner: " ++ show secs) (secs < 4)

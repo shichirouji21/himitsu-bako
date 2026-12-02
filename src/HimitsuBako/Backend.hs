@@ -7,6 +7,9 @@ module HimitsuBako.Backend
   ( Backend (..)
   , Tool (..)
   , Session (..)
+  , WaylandAccess (..)
+  , waylandAccess
+  , waylandUsable
   , readerTool
   , writerTool
   , selectReader
@@ -33,6 +36,38 @@ data Tool = Tool
   , toolArgs :: [String]
   }
   deriving stock (Eq, Show)
+
+-- | How a Wayland client started by this program could reach the
+-- compositor. Children inherit only descriptors 0-2, so an inherited
+-- connection named by WAYLAND_SOCKET cannot reach them.
+data WaylandAccess
+  = -- | A socket a new client can connect to by name: WAYLAND_DISPLAY, or
+    -- the default "wayland-0" present in XDG_RUNTIME_DIR.
+    WaylandNamed
+  | -- | Only WAYLAND_SOCKET, an already-connected descriptor of the caller.
+    WaylandDescriptorOnly
+  | NoWayland
+  deriving stock (Eq, Show)
+
+-- | Classify from WAYLAND_DISPLAY, WAYLAND_SOCKET and whether the default
+-- socket exists. A name (explicit or default) is preferred: it is the
+-- connection the child can actually make.
+waylandAccess :: Maybe String -> Maybe String -> Bool -> WaylandAccess
+waylandAccess display socket defaultSocketExists
+  | nonEmpty display = WaylandNamed
+  | defaultSocketExists = WaylandNamed
+  | nonEmpty socket = WaylandDescriptorOnly
+  | otherwise = NoWayland
+  where
+    nonEmpty = maybe False (not . null)
+
+-- | Whether Wayland tools are eligible. The descriptor-only case keeps its
+-- previous treatment pending the Operator's decision (hold #99).
+waylandUsable :: WaylandAccess -> Bool
+waylandUsable = \case
+  WaylandNamed -> True
+  WaylandDescriptorOnly -> True
+  NoWayland -> False
 
 data Session = Session
   { sessionWayland :: Bool

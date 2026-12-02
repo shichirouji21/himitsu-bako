@@ -43,8 +43,12 @@ storeDirName = "himitsu-bako"
 
 resolveStorePaths :: OsFamily -> EnvSnapshot -> Either LocationError StorePaths
 resolveStorePaths family env = do
+  -- The root is cleaned like every path inside it (Go's filepath.Join
+  -- cleaned the file paths but not the directory it created and chmodded),
+  -- so the directory that is checked and the directory that receives the
+  -- files are one and the same.
   root <- case nonEmpty (envSecretStoreDir env) of
-    Just dir -> Right dir
+    Just dir -> Right (clean dir)
     Nothing -> (`join` storeDirName) <$> userConfigDir
   pure
     StorePaths

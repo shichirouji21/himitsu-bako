@@ -61,6 +61,8 @@ data Spec = Spec
     specDetachTerminal :: Bool
   , -- | A successful exit counts only if the child consumed all input.
     specRequireInput :: Bool
+  , -- | The child's environment; 'Nothing' inherits ours.
+    specEnv :: Maybe [(String, String)]
   }
 
 spec :: FilePath -> [String] -> Spec
@@ -74,6 +76,7 @@ spec program args =
     , specTimeoutMicros = Nothing
     , specDetachTerminal = False
     , specRequireInput = True
+    , specEnv = Nothing
     }
 
 data Result = Result
@@ -130,6 +133,7 @@ runTool s0 =
                 InheritErrors -> Inherit
             , close_fds = closeFdsOnSpawn
             , new_session = specDetachTerminal s
+            , env = specEnv s
             }
     mask $ \restore -> do
       isolation <- if closeFdsOnSpawn then pure (Right ()) else isolateDescriptors

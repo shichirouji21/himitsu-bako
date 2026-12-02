@@ -236,18 +236,20 @@ go_bako() { nix run "github:shichirouji21/himitsu-bako/46ffcb663fe17e85b259850c5
 go_bako --version
 ```
 
-The Go release is less careful with unusual layouts, so before letting it change a store, check the store with:
+The Go release is less careful with unusual layouts, so before letting it change a store, check the store with (Linux only):
 
 ```bash
 scripts/go-rollback-check ~/.config/himitsu-bako
 ```
 
-The check passes only if the store path contains no glob characters (the Go release treats `* ? [ \` in the path as a pattern and can then read or change a sibling directory), both directories and `identity.txt` are private and owned by you, and `identity.txt`, `recipient.txt` (if present), and every `secrets/*.age` entry are ordinary files without symbolic or hard links (the Go release writes `recipient.txt` in place, which destroys the identity if they are linked, and it can block on special files). If the check fails, keep using this version for that store, or make an independent copy for the Go release:
+The check passes only if the store path contains no glob characters (the Go release treats `* ? [ \` in the path as a pattern and can then read or change a sibling directory), both directories and `identity.txt` are private and owned by you, and `identity.txt`, `recipient.txt` (if present), and every `secrets/*.age` entry are ordinary files without symbolic or hard links (the Go release writes `recipient.txt` in place, which destroys the identity if they are linked, and it can block on special files). It also refuses a `secrets` directory it cannot list completely, and files it cannot read. Privacy is judged from the owner and the permission bits, which on Linux also bound POSIX ACL entries; other ACL systems (for example NFSv4 ACLs on network file systems) are not checked. If the check fails, keep using this version for that store, or make an independent copy for the Go release (it keeps the file names, so the Go release finds the same secret first when a name is duplicated, and it removes the copy again if anything fails):
 
 ```bash
 scripts/go-rollback-check ~/.config/himitsu-bako --copy-to ~/himitsu-bako-go
 SECRET_STORE_DIR=~/himitsu-bako-go go_bako --timeout=0 some-secret
 ```
+
+On macOS the script refuses to run, because extended ACLs can grant access that permission bits do not show. There, check by hand (these steps have not been tested on macOS): `ls -led` on the store directory, `secrets`, `identity.txt`, `recipient.txt` and each `secrets/*.age` file must show no ACL entries (remove them with `chmod -N`), mode 700 for the directories and 600 for the files, no symbolic links, and a link count of 1; or create a new directory with `mkdir -m 700`, make empty files with mode 600 there first, and only then copy the contents of `identity.txt` and of each regular `secrets/*.age` file (same names) into them.
 
 Confirm with the Go release that it lists and reveals the expected secrets in the copy before saving anything there. Do not delete or replace `recipient.txt` by hand while `identity.txt` or a secret file is a link to it; make the copy first. The Go release cannot reveal, rename, or delete secrets whose names contain a tab (only older stores can have them; this version does not create them): its picker cannot select them and it rejects such names given on the command line. Keep using this version for those secrets. Do not run the Go release and this version on the same store at the same time (the Go release does not take the lock). Note that the Go release writes each revealed secret to a temporary file for its clipboard cleaner; use `--timeout=0` with it to avoid that.
 

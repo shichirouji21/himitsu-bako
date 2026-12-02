@@ -45,6 +45,7 @@ module HimitsuBako.Platform.Windows
   , isolateDescriptors
   , detachStandardStreams
   , duplicateForChild
+  , isSocketPath
   ) where
 
 import Control.Exception (throwIO)
@@ -311,3 +312,7 @@ detachStandardStreams = do
 
 duplicateForChild :: Handle -> IO Handle
 duplicateForChild = hDuplicate
+
+-- | Wayland sockets do not exist on Windows.
+isSocketPath :: FilePath -> IO Bool
+isSocketPath _ = pure False
