@@ -1,0 +1,3 @@
+packages: .
+active-repositories: :none
+tests: True

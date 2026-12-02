@@ -1,0 +1,106 @@
+cabal-version:      3.0
+name:               himitsu-bako
+version:            1.1.0
+synopsis:           Encrypted clipboard-backed secret storage using age
+description:
+  A small terminal helper that saves clipboard text as age-encrypted
+  secrets and copies revealed secrets back to the clipboard.
+homepage:           https://github.com/shichirouji21/himitsu-bako
+license:            BSD-2-Clause
+license-file:       LICENSE
+author:             shichirouji21
+maintainer:         shichirouji21
+category:           Security
+build-type:         Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+common shared
+  default-language: GHC2021
+  ghc-options:
+    -Wall -Wcompat -Widentities -Wincomplete-record-updates
+    -Wincomplete-uni-patterns -Wmissing-deriving-strategies
+    -Wredundant-constraints -Wunused-packages
+  default-extensions:
+    DerivingStrategies
+    LambdaCase
+    OverloadedStrings
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    HimitsuBako.AgeFailure
+    HimitsuBako.App
+    HimitsuBako.Age
+    HimitsuBako.Backend
+    HimitsuBako.Cleaner
+    HimitsuBako.CleanerPolicy
+    HimitsuBako.CleanerProtocol
+    HimitsuBako.Cli
+    HimitsuBako.Clipboard
+    HimitsuBako.GoText
+    HimitsuBako.Identity
+    HimitsuBako.Location
+    HimitsuBako.Messages
+    HimitsuBako.Name
+    HimitsuBako.Payload
+    HimitsuBako.Picker
+    HimitsuBako.Platform
+    HimitsuBako.Plan
+    HimitsuBako.Process
+    HimitsuBako.Selection
+    HimitsuBako.Store
+  build-depends:
+    , async       >=2.2  && <2.3
+    , base        >=4.18 && <5
+    , bytestring  >=0.11 && <0.13
+    , containers  >=0.6  && <0.8
+    , directory   >=1.3  && <1.4
+    , filepath    >=1.4  && <1.6
+    , process     >=1.6.17 && <1.7
+
+  if os(windows)
+    other-modules: HimitsuBako.Platform.Windows
+    build-depends: Win32 >=2.13 && <2.15
+  else
+    other-modules: HimitsuBako.Platform.Posix
+    build-depends: unix >=2.8 && <2.9
+
+executable himitsu-bako
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  ghc-options:      -threaded -rtsopts "-with-rtsopts=-N1"
+  build-depends:
+    , base
+    , himitsu-bako
+
+test-suite unit
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          Main.hs
+  ghc-options:      -threaded
+  other-modules:
+    Test.Core
+    Test.Effects
+    Test.Fixtures
+  build-depends:
+    , base
+    , bytestring
+    , directory
+    , filepath
+    , himitsu-bako
+    , process
+    , QuickCheck        >=2.14 && <2.17
+    , tasty             >=1.4  && <1.6
+    , tasty-hunit       >=0.10 && <0.11
+    , tasty-quickcheck  >=0.10 && <0.12
+    , temporary         >=1.3  && <1.4
+  build-tool-depends: himitsu-bako:himitsu-bako
+  if os(windows)
+    buildable: False
+  else
+    build-depends: unix

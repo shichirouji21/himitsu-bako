@@ -1,0 +1,401 @@
+-- | Unit and property tests for the pure core. Expected values come from
+-- the Go 1.1.0 baseline's rules (flag, strconv, filepath, os) or from the
+-- approved contract, not from the code under test.
+module Test.Core (coreTests) where
+
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
+import Data.List (nub)
+import HimitsuBako.AgeFailure
+import HimitsuBako.Backend
+import HimitsuBako.CleanerPolicy
+import HimitsuBako.CleanerProtocol
+import HimitsuBako.Cli
+import HimitsuBako.GoText
+import HimitsuBako.Identity
+import HimitsuBako.Location
+import HimitsuBako.Name
+import HimitsuBako.Payload
+import HimitsuBako.Plan
+import HimitsuBako.Selection
+import System.Exit (ExitCode (..))
+import Test.Fixtures
+import Test.QuickCheck
+import Test.Tasty
+import Test.Tasty.HUnit
+import Test.Tasty.QuickCheck (testProperty)
+
+coreTests :: TestTree
+coreTests =
+  testGroup
+    "pure core"
+    [ goTextTests
+    , nameTests
+    , payloadTests
+    , identityTests
+    , locationTests
+    , cliTests
+    , backendTests
+    , cleanerPolicyTests
+    , protocolTests
+    , ageFailureTests
+    , selectionTests
+    , planTests
+    ]
+
+goTextTests :: TestTree
+goTextTests =
+  testGroup
+    "Go text rules"
+    [ testCase "quote ASCII, quotes and backslash" $ goQuote "a \"b\" \\c" @?= "\"a \\\"b\\\" \\\\c\""
+    , testCase "quote control characters" $ goQuote "\t\n\r\SOH\DEL" @?= "\"\\t\\n\\r\\x01\\x7f\""
+    , testCase "quote keeps printable Unicode" $ goQuote "caf\xc3\xa9" @?= "\"caf\233\""
+    , testCase "quote escapes invalid UTF-8 bytewise" $ goQuote "\xff\xc3" @?= "\"\\xff\\xc3\""
+    , testCase "quote escapes non-ASCII spaces" $ goQuote "\xc2\xa0" @?= "\"\\u00a0\""
+    , testCase "quote escapes a lone surrogate encoding" $ goQuote "\xed\xa0\x80" @?= "\"\\xed\\xa0\\x80\""
+    , testCase "trim ASCII and Unicode space" $ goTrimSpace " \t\xc2\xa0key\r\n\xe3\x80\x80" @?= "key"
+    , testCase "trim keeps inner space" $ goTrimSpace "  a b  " @?= "a b"
+    , testCase "clean empty" $ goCleanPosix "" @?= "."
+    , testCase "clean duplicate slashes and dots" $ goCleanPosix "a//b/./c/" @?= "a/b/c"
+    , testCase "clean dot-dot" $ goCleanPosix "a/b/../c" @?= "a/c"
+    , testCase "clean leading dot-dot kept" $ goCleanPosix "../../a" @?= "../../a"
+    , testCase "clean rooted dot-dot" $ goCleanPosix "/../a" @?= "/a"
+    , testCase "clean root" $ goCleanPosix "/" @?= "/"
+    , testCase "clean windows drive" $ goCleanWindows "C:/Users/x/../y\\AppData" @?= "C:\\Users\\y\\AppData"
+    ]
+
+nameTests :: TestTree
+nameTests =
+  testGroup
+    "names"
+    [ testCase "empty rejected" $ validateSecretName "" @?= Left EmptyName
+    , testCase "tab rejected" $ validateSecretName "a\tb" @?= Left NameHasTabOrNewline
+    , testCase "CR rejected" $ validateSecretName "a\rb" @?= Left NameHasTabOrNewline
+    , testCase "LF rejected" $ validateSecretName "a\nb" @?= Left NameHasTabOrNewline
+    , testCase "spaces and Unicode significant" $
+        fmap secretNameBytes (validateSecretName " caf\xc3\xa9 ") @?= Right " caf\xc3\xa9 "
+    , testCase "non-UTF-8 bytes accepted" $ fmap secretNameBytes (validateSecretName "\xff\x00") @?= Right "\xff\x00"
+    , testCase "prompt trims every trailing CR and LF" $ trimPromptLine "name\r\r\n" @?= "name"
+    , testCase "prompt keeps inner CR" $ trimPromptLine "a\rb\n" @?= "a\rb"
+    , testProperty "validation accepts exactly nonempty names without tab/CR/LF" $
+        \(Bytes raw) ->
+          let ok = not (B.null raw) && not (BC.any (`elem` ("\t\r\n" :: String)) raw)
+           in either (const False) (const True) (validateSecretName raw) === ok
+    , testProperty "stored names: nonempty, no LF" $
+        \(Bytes raw) -> (storedName raw /= Nothing) === (not (B.null raw) && not (BC.elem '\n' raw))
+    ]
+
+payloadTests :: TestTree
+payloadTests =
+  testGroup
+    "payload codec"
+    [ testProperty "round trip over arbitrary secret bytes" $
+        \(Stored name) (Bytes secret) ->
+          decodePayload (encodePayload name secret) === Just (Payload name secret)
+    , testProperty "the name ends at the first LF" $
+        \(Stored name) (Bytes secret) ->
+          fmap payloadSecret (decodePayload (encodePayload name (secret <> "\n" <> secret))) === Just (secret <> "\n" <> secret)
+    , testCase "empty secret is readable" $ decodePayload "name\n" @?= Payload <$> storedName "name" <*> Just ""
+    , testCase "trailing newlines preserved" $ fmap payloadSecret (decodePayload "n\nv\n\n") @?= Just "v\n\n"
+    , testCase "missing LF is unreadable" $ decodePayload "no newline" @?= Nothing
+    , testCase "empty name is unreadable" $ decodePayload "\nsecret" @?= Nothing
+    , testCase "legacy tab name decodes" $ fmap (storedNameBytes . payloadName) (decodePayload "a\tb\nv") @?= Just "a\tb"
+    ]
+
+key1 :: B.ByteString
+key1 = "AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSWRWSX7"
+
+identityTests :: TestTree
+identityTests =
+  testGroup
+    "identity line"
+    [ testCase "first noncomment line after trimming" $
+        fmap candidateBytes (authoritativeIdentity ("# created\n\n  " <> key1 <> " \r\nsomething else\n")) @?= Right key1
+    , testCase "later invalid line ignored" $
+        fmap candidateBytes (authoritativeIdentity (key1 <> "\nnot a key\n")) @?= Right key1
+    , testCase "invalid first entry rejected even if a later one is valid" $
+        authoritativeIdentity ("garbage\n" <> key1 <> "\n") @?= Left NotX25519Identity
+    , testCase "plugin identity rejected" $
+        authoritativeIdentity "AGE-PLUGIN-YUBIKEY-1QQQQQQ\n" @?= Left NotX25519Identity
+    , testCase "post-quantum identity rejected" $
+        authoritativeIdentity "AGE-SECRET-KEY-PQ-1QQQQQQ\n" @?= Left NotX25519Identity
+    , testCase "lowercase rejected (Go requires the uppercase type)" $
+        authoritativeIdentity (BC.map toLowerC key1) @?= Left NotX25519Identity
+    , testCase "only comments" $ authoritativeIdentity "# a\n#b\n\n" @?= Left NoIdentityLine
+    , testCase "empty file" $ authoritativeIdentity "" @?= Left NoIdentityLine
+    , testCase "Unicode space trimmed" $
+        fmap candidateBytes (authoritativeIdentity ("\xc2\xa0" <> key1 <> "\xe2\x80\x83")) @?= Right key1
+    ]
+  where
+    toLowerC c = if c >= 'A' && c <= 'Z' then toEnum (fromEnum c + 32) else c
+
+locationTests :: TestTree
+locationTests =
+  testGroup
+    "store location"
+    [ testCase "override used as given, files joined and cleaned" $
+        resolveStorePaths Linux env {envSecretStoreDir = Just "rel//dir/"}
+          @?= Right (StorePaths "rel//dir/" "rel/dir/secrets" "rel/dir/identity.txt" "rel/dir/recipient.txt")
+    , testCase "override with glob characters stays literal" $
+        fmap storeSecretsDir (resolveStorePaths Linux env {envSecretStoreDir = Just "/s/[x]*"}) @?= Right "/s/[x]*/secrets"
+    , testCase "Linux XDG" $ fmap storeRoot (resolveStorePaths Linux env {envXdgConfigHome = Just "/x"}) @?= Right "/x/himitsu-bako"
+    , testCase "Linux relative XDG rejected" $
+        resolveStorePaths Linux env {envXdgConfigHome = Just "x", envHome = Just "/h"} @?= Left XdgConfigHomeRelative
+    , testCase "Linux HOME fallback" $ fmap storeRoot (resolveStorePaths Linux env {envHome = Just "/h/"}) @?= Right "/h/.config/himitsu-bako"
+    , testCase "empty values are unset" $
+        resolveStorePaths Linux env {envSecretStoreDir = Just "", envXdgConfigHome = Just "", envHome = Just ""} @?= Left NeitherXdgNorHome
+    , testCase "macOS ignores XDG" $
+        fmap storeRoot (resolveStorePaths Darwin env {envXdgConfigHome = Just "/x", envHome = Just "/Users/a"})
+          @?= Right "/Users/a/Library/Application Support/himitsu-bako"
+    , testCase "macOS needs HOME" $ resolveStorePaths Darwin env @?= Left HomeUndefined
+    , testCase "Windows AppData" $
+        fmap storeIdentityFile (resolveStorePaths Windows env {envAppData = Just "C:\\Users\\a\\AppData\\Roaming"})
+          @?= Right "C:\\Users\\a\\AppData\\Roaming\\himitsu-bako\\identity.txt"
+    , testCase "Windows needs AppData" $ resolveStorePaths Windows env {envHome = Just "/h"} @?= Left AppDataUndefined
+    ]
+  where
+    env = EnvSnapshot Nothing Nothing Nothing Nothing
+
+parsed :: [B.ByteString] -> Either FlagError Options
+parsed = parseOptions
+
+defaults :: Options
+defaults = Options False False False False False 30 []
+
+cliTests :: TestTree
+cliTests =
+  testGroup
+    "command line"
+    [ testCase "short and long save" $ do
+        parsed ["-s"] @?= Right defaults {optSave = True}
+        parsed ["--save"] @?= Right defaults {optSave = True}
+    , testCase "explicit boolean values" $ do
+        parsed ["-s=false"] @?= Right defaults
+        parsed ["--delete=1", "-d=F"] @?= Right defaults
+        parsed ["-r=T"] @?= Right defaults {optRename = True}
+        parsed ["-s=yes"] @?= Left (InvalidBool "s" "yes")
+    , testCase "timeout forms" $ do
+        parsed ["--timeout=5"] @?= Right defaults {optTimeout = 5}
+        parsed ["-timeout", "7"] @?= Right defaults {optTimeout = 7}
+        parsed ["--timeout", "0x10"] @?= Right defaults {optTimeout = 16}
+        parsed ["--timeout=010"] @?= Right defaults {optTimeout = 8}
+        parsed ["--timeout=0b11"] @?= Right defaults {optTimeout = 3}
+        parsed ["--timeout=0o17"] @?= Right defaults {optTimeout = 15}
+        parsed ["--timeout=1_000"] @?= Right defaults {optTimeout = 1000}
+        parsed ["--timeout=+3"] @?= Right defaults {optTimeout = 3}
+        parsed ["--timeout=-3"] @?= Right defaults {optTimeout = -3}
+    , testCase "timeout syntax errors" $ do
+        parsed ["--timeout=abc"] @?= Left (InvalidInt "timeout" "abc" IntSyntax)
+        parsed ["--timeout="] @?= Left (InvalidInt "timeout" "" IntSyntax)
+        parsed ["--timeout=08"] @?= Left (InvalidInt "timeout" "08" IntSyntax)
+        parsed ["--timeout=0x"] @?= Left (InvalidInt "timeout" "0x" IntSyntax)
+        parsed ["--timeout=_1"] @?= Left (InvalidInt "timeout" "_1" IntSyntax)
+        parsed ["--timeout=1__0"] @?= Left (InvalidInt "timeout" "1__0" IntSyntax)
+        parsed ["--timeout=1.5"] @?= Left (InvalidInt "timeout" "1.5" IntSyntax)
+        parsed ["--timeout"] @?= Left (MissingArgument "timeout")
+    , testCase "timeout range" $ do
+        parsed ["--timeout=9223372036854775807"] @?= Right defaults {optTimeout = 9223372036854775807}
+        parsed ["--timeout=9223372036854775808"] @?= Left (InvalidInt "timeout" "9223372036854775808" IntRange)
+        parsed ["--timeout=-9223372036854775808"] @?= Right defaults {optTimeout = -9223372036854775808}
+        -- Go reports the range error before reaching the invalid digit.
+        parsed ["--timeout=99999999999999999999x"] @?= Left (InvalidInt "timeout" "99999999999999999999x" IntRange)
+    , testCase "flag syntax errors" $ do
+        parsed ["---s"] @?= Left (BadFlagSyntax "---s")
+        parsed ["-=x"] @?= Left (BadFlagSyntax "-=x")
+        parsed ["-x"] @?= Left (UndefinedFlag "x")
+        parsed ["--timeoutx=1"] @?= Left (UndefinedFlag "timeoutx")
+    , testCase "flags stop at the first positional and at --" $ do
+        parsed ["name", "-s"] @?= Right defaults {optPositionals = ["name", "-s"]}
+        parsed ["--", "-s"] @?= Right defaults {optPositionals = ["-s"]}
+        parsed ["-"] @?= Right defaults {optPositionals = ["-"]}
+        parsed ["-s", "--", "x"] @?= Right defaults {optSave = True, optPositionals = ["x"]}
+    , testCase "repeated flags: last wins" $ parsed ["--timeout=1", "-timeout=2"] @?= Right defaults {optTimeout = 2}
+    , testCase "precedence: help, version, actions, timeout" $ do
+        interpretOptions defaults {optHelp = True, optSave = True, optDelete = True} @?= Right ShowHelp
+        interpretOptions defaults {optVersion = True, optTimeout = -1} @?= Right ShowVersion
+        interpretOptions defaults {optSave = True, optRename = True, optTimeout = -1} @?= Left ChooseOneAction
+        interpretOptions defaults {optTimeout = -1} @?= Left NegativeTimeout
+        interpretOptions defaults {optTimeout = 9223372037} @?= Left TimeoutTooLarge
+        fmap (const ()) (interpretOptions defaults {optTimeout = 9223372036}) @?= Right ()
+    , testCase "positional checks" $ do
+        selectAction defaults {optSave = True, optPositionals = ["x"]} @?= Left SaveTakesNoName
+        selectAction defaults {optDelete = True, optPositionals = ["x"]} @?= Left DeleteTakesNoName
+        selectAction defaults {optRename = True, optPositionals = ["x"]} @?= Left RenameTakesNoName
+        selectAction defaults {optPositionals = ["a", "b c"]} @?= Right (RevealExact "a b c" 30)
+        selectAction defaults {optPositionals = [""]} @?= Right (RevealExact "" 30)
+        selectAction defaults {optTimeout = 0} @?= Right (RevealWithPicker 0)
+    , testProperty "decimal timeouts round trip" $
+        \(NonNegative n) -> parsed ["--timeout=" <> BC.pack (show (n :: Integer))] === Right defaults {optTimeout = n}
+    ]
+
+backendTests :: TestTree
+backendTests =
+  testGroup
+    "clipboard backend selection"
+    [ testCase "X11-only session with wl-clipboard installed uses xclip" $
+        selectWriter (Session False True) (`elem` ["wl-copy", "wl-paste", "xclip"]) @?= Just XClip
+    , testCase "Wayland preferred when Wayland and Xwayland both apply" $
+        selectWriter (Session True True) (`elem` ["wl-copy", "wl-paste", "xclip"]) @?= Just WaylandClipboard
+    , testCase "macOS tools first by availability" $
+        selectReader (Session True True) (`elem` ["pbpaste", "wl-paste"]) @?= Just MacPasteboard
+    , testCase "no session: Windows executables remain as fallback (WSL)" $
+        selectWriter (Session False False) (`elem` ["wl-copy", "xclip", "powershell.exe"]) @?= Just PowerShell
+    , testCase "clip.exe only: write-only" $ do
+        selectWriter (Session False False) (== "clip.exe") @?= Just ClipExe
+        selectReader (Session False False) (== "clip.exe") @?= Nothing
+        matchingReader ClipExe (const True) @?= Nothing
+    , testCase "nothing suitable" $ selectWriter (Session False False) (`elem` ["wl-copy", "xclip"]) @?= Nothing
+    , testCase "reader and writer are separate capabilities" $
+        (selectReader (Session False True) (`elem` ["xsel", "xclip"]), selectWriter (Session False True) (== "xsel"))
+          @?= (Just XClip, Just XSel)
+    , testCase "matching reader follows the writing backend" $ do
+        matchingReader XSel (const True) @?= Just (Tool "xsel" ["--clipboard", "--output"])
+        matchingReader WaylandClipboard (== "wl-copy") @?= Nothing
+    , testCase "backend codes round trip" $ map (backendFromCode . backendCode) allBackends @?= map Just allBackends
+    ]
+
+cleanerPolicyTests :: TestTree
+cleanerPolicyTests =
+  testGroup
+    "cleaner policy"
+    [ testCase "timeout zero schedules nothing" $ planCleaner 0 "x" (Just ()) @?= NoCleaner
+    , testCase "empty value schedules nothing" $ planCleaner 30 "" (Just ()) @?= NoCleaner
+    , testCase "empty value without reader: still nothing" $ planCleaner 30 "" (Nothing :: Maybe ()) @?= NoCleaner
+    , testCase "nonempty without matching reader warns" $ planCleaner 30 "x" (Nothing :: Maybe ()) @?= NoMatchingReader
+    , testCase "nonempty with reader schedules" $ planCleaner 1 "x" (Just 'r') @?= ScheduleCleaner 'r'
+    , testCase "same contents clear" $ decideClear "v\n" (ObservedContents "v\n") @?= ClearClipboard
+    , testCase "different contents stay" $ decideClear "v\n" (ObservedContents "v") @?= LeaveClipboard
+    , testCase "failed observation stays" $ decideClear "v" ObservationFailed @?= LeaveClipboard
+    , testProperty "clears exactly on equality" $
+        \(Bytes a) (Bytes b) -> (decideClear a (ObservedContents b) == ClearClipboard) === (a == b)
+    , testCase "deadline arithmetic does not wrap at the maximum timeout" $
+        deadlineNanos (2 ^ (62 :: Int)) (fromInteger maxTimeoutSeconds) @?= 2 ^ (62 :: Int) + 9223372036 * 1000000000
+    , testCase "sleep chunks are bounded" $ do
+        remainingMicros (10 ^ (30 :: Int)) 0 @?= 3600 * 1000000
+        remainingMicros 0 5 @?= 0
+        remainingMicros 1500 0 @?= 2
+    ]
+
+protocolTests :: TestTree
+protocolTests =
+  testGroup
+    "cleaner handoff framing"
+    [ testProperty "header round trip" $
+        \(Bytes v) (Positive t) -> not (B.null v) ==>
+          forAll (elements allBackends) $ \b ->
+            let frame = encodeFrame (Frame b (fromInteger t) v)
+             in decodeHeader (B.take headerLength frame) === Right (b, fromInteger t, B.length v)
+                  .&&. B.drop headerLength frame === v
+    , testCase "bad magic" $ decodeHeader (B.replicate headerLength 0) @?= Left BadMagic
+    , testCase "short header" $ decodeHeader "HBKCLR" @?= Left BadMagic
+    , testCase "unknown backend" $ decodeHeader (frameMagic <> "\x09" <> B.replicate 7 0 <> "\x01" <> B.replicate 7 0 <> "\x01") @?= Left UnknownBackend
+    , testCase "zero timeout refused" $
+        decodeHeader (B.take headerLength (encodeFrame (Frame XClip 0 "x"))) @?= Left BadTimeout
+    , testCase "zero length refused" $
+        decodeHeader (B.take headerLength (encodeFrame (Frame XClip 1 ""))) @?= Left BadLength
+    , testCase "handshake bytes are distinct" $ length (nub [readyByte, commitByte, armedByte]) @?= 3
+    ]
+
+ageFailureTests :: TestTree
+ageFailureTests =
+  testGroup
+    "age failure classification (age v1.3.1 catalogue)"
+    [ testCase "record-local diagnostics" $
+        mapM_ (\m -> classifyDecryptFailure (ExitFailure 1) m @?= RecordUnreadable) recordLocalSamples
+    , testCase "infrastructure diagnostics" $
+        mapM_ (\m -> classifyDecryptFailure (ExitFailure 1) m @?= DecryptInfrastructure) infrastructureSamples
+    , testCase "other exit statuses are infrastructure" $ do
+        classifyDecryptFailure (ExitFailure 2) "age: error: bad header MAC\n" @?= DecryptInfrastructure
+        classifyDecryptFailure (ExitFailure (-13)) "" @?= DecryptInfrastructure
+        classifyDecryptFailure ExitSuccess "" @?= DecryptInfrastructure
+    , testCase "a warning line makes it unknown" $
+        classifyDecryptFailure (ExitFailure 1) "age: warning: something\nage: error: bad header MAC\n" @?= DecryptInfrastructure
+    ]
+
+recordLocalSamples :: [B.ByteString]
+recordLocalSamples =
+  [ "age: error: no identity matched any of the recipients\nage: report unexpected or unhelpful errors at https://filippo.io/age/report\n"
+  , "age: error: failed to read header: parsing age header: file is empty\n"
+  , "age: error: failed to read header: parsing age header: unexpected intro: \"not an age file at all\\n\"\n"
+  , "age: error: failed to read header: parsing age header: failed to read header: EOF\n"
+  , "age: error: failed to read header: failed to parse header: failed to read line: EOF\n"
+  , "age: error: failed to read nonce: EOF\n"
+  , "age: error: failed to read nonce: unexpected EOF\n"
+  , "age: error: failed to decrypt and authenticate payload chunk, file may be corrupted or tampered with\n"
+  , "age: error: bad header MAC\n"
+  , "age: error: invalid header intro\nage: hint: it looks like this file was corrupted by PowerShell redirection\nage: hint: consider using -o or -a to encrypt files in PowerShell\n"
+  , "age: error: file is passphrase-encrypted but identities were specified with -i/--identity or -j\nage: hint: remove all -i/--identity/-j flags to decrypt passphrase-encrypted files\n"
+  ]
+
+infrastructureSamples :: [B.ByteString]
+infrastructureSamples =
+  [ "age: error: failed to read header: parsing age header: failed to read intro: read /s/dir.age: is a directory\n"
+  , "age: error: failed to open input file \"/s/x\": open /s/x: permission denied\n"
+  , "age: error: failed to open input file \"/s/x\": open /s/x: no such file or directory\n"
+  , "age: error: failed to read nonce: read /s/x: input/output error\n"
+  , "age: error: reading \"-\": failed to read \"-\": error at line 1: malformed secret key\n"
+  , "age: error: something new\n"
+  , ""
+  , "unexpected output\n"
+  ]
+
+selectionTests :: TestTree
+selectionTests =
+  testGroup
+    "picker framing"
+    [ testCase "labels stay on one row" $ pickerLabel (stored "a\tb\rc") @?= "a\\tb\\rc"
+    , testCase "rows are index, tab, label" $ pickerInput [stored "x", stored "y z"] @?= "1\tx\n2\ty z\n"
+    , testCase "identical labels resolve to distinct records" $ do
+        let names = [stored "a\tb", stored "a\\tb"]
+        pickerLabel (names !! 0) @?= pickerLabel (names !! 1)
+        resolveSelection names "1\ta\\tb\n" @?= Right 0
+        resolveSelection names "2\ta\\tb\n" @?= Right 1
+    , testCase "malformed and unknown selections rejected" $ do
+        let names = [stored "x"]
+        resolveSelection names "" @?= Left EmptySelection
+        resolveSelection names "x" @?= Left UnrecognizedSelection
+        resolveSelection names "2\tx" @?= Left UnrecognizedSelection
+        resolveSelection names "0\tx" @?= Left UnrecognizedSelection
+        resolveSelection names "1\ty" @?= Left UnrecognizedSelection
+        resolveSelection names "01\tx" @?= Left UnrecognizedSelection
+        resolveSelection names "1\tx\n1\tx\n" @?= Left UnrecognizedSelection
+    , testProperty "every offered row resolves to its own position" $
+        \(NonEmpty storedList) ->
+          let names = map unStored storedList
+              rows = BC.lines (pickerInput names)
+           in length rows === length names
+                .&&. map (resolveSelection names) rows === map Right [0 .. length names - 1]
+    ]
+  where
+    stored raw = maybe (error "fixture") id (storedName raw)
+
+planTests :: TestTree
+planTests =
+  testGroup
+    "store decisions"
+    [ testCase "save overwrites the first match and retires later duplicates" $
+        planSave (sn "a") [e 1 Unreadable, e 2 (readable "b"), e 3 (readable "a"), e 4 (readable "a")]
+          @?= Overwrite (e 3 (readable "a")) [e 4 (readable "a")]
+    , testCase "save creates when no readable match" $ planSave (sn "a") [e 1 Unreadable] @?= CreateNew
+    , testCase "rename to the same name succeeds without scanning" $ planRename (st "a") (sn "a") [] @?= AlreadyNamed
+    , testCase "rename collision" $ planRename (st "a") (sn "b") [e 1 (readable "b")] @?= NameTaken
+    , testCase "rename free" $ planRename (st "a") (sn "c") [e 1 (readable "b")] @?= RenameTo (sn "c")
+    , testCase "rename is exact: no normalization" $ planRename (st "a") (sn "A") [e 1 (readable "a")] @?= RenameTo (sn "A")
+    , testCase "symbolic dependent blocks a change" $
+        dependencyConflicts [ReplaceEntry (k 1)] [Dependent (k 2) [k 2, k 1], Dependent (k 1) [k 1]] @?= [k 2]
+    , testCase "independent entries do not block" $
+        dependencyConflicts [RemoveEntry (k 1)] [Dependent (k 2) [k 2], Dependent (k 1) [k 1]] @?= []
+    , testCase "an entry changed by the same plan is intended" $
+        dependencyConflicts [ReplaceEntry (k 1), RemoveEntry (k 2)] [Dependent (k 2) [k 2, k 1]] @?= []
+    , testCase "identity depending on the recipient blocks its refresh" $
+        dependencyConflicts [ReplaceEntry (k 9)] [Dependent (k 0) [k 0, k 9, k 5]] @?= [k 0]
+    , testCase "dangling link into a new name blocks creation" $
+        dependencyConflicts [CreateEntry (k 7)] [Dependent (k 3) [k 3, k 7]] @?= [k 3]
+    ]
+  where
+    sn raw = either (error "fixture") id (validateSecretName raw)
+    st raw = maybe (error "fixture") id (storedName raw)
+    readable = Readable . st
+    k :: Int -> EntryKey
+    k n = EntryKey (ParentId 1 2) ("secret." ++ show n ++ ".age")
+    e n state = Entry ("/s/secret." ++ show n ++ ".age") (k n) state

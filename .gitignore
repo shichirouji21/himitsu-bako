@@ -13,3 +13,6 @@
 
 # Local env
 .envrc
+
+# Haskell build output
+/dist-newstyle/
