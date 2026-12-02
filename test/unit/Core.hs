@@ -5,7 +5,9 @@ module Core (coreTests) where
 
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
+import Data.Bits (shiftR)
 import Data.List (nub)
+import Data.Word (Word64)
 import HimitsuBako.AgeFailure
 import HimitsuBako.Backend
 import HimitsuBako.CleanerPolicy
@@ -312,7 +314,34 @@ protocolTests =
     , testCase "zero length refused" $
         decodeHeader (B.take headerLength (encodeFrame (Frame XClip 1 ""))) @?= Left BadLength
     , testCase "handshake bytes are distinct" $ length (nub [readyByte, commitByte, armedByte]) @?= 3
+    , -- The producer encodes any value length; the decoder accepts every
+      -- nonzero length an Int can hold, so no representable value is
+      -- refused (formerly anything above 256 MiB was).
+      testCase "length boundaries: every nonzero Int length is accepted" $
+        mapM_
+          (\n -> decodeHeader (encodeHeader ClipExe 30 n) @?= Right (ClipExe, 30, n))
+          [1, 256 * 1024 * 1024, 256 * 1024 * 1024 + 1, 2 ^ (32 :: Int), maxBound]
+    , testCase "length boundaries: lengths beyond Int are refused" $
+        mapM_
+          (\w -> decodeHeader (rawHeader w) @?= Left BadLength)
+          [fromIntegral (maxBound :: Int) + 1, maxBound :: Word64]
+    , testCase "header length is fixed" $ B.length (encodeHeader XSel 1 1) @?= headerLength
+    , testCase "segments: around the piece size" $
+        mapM_
+          ( \n -> do
+              let v = B.pack (take n (cycle [0 .. 250]))
+                  pieces = segments v
+              B.concat pieces @?= v
+              map B.length pieces @?= replicate (n `div` segmentLength) segmentLength ++ [n `mod` segmentLength | n `mod` segmentLength /= 0]
+          )
+          [0, 1, segmentLength - 1, segmentLength, segmentLength + 1, 2 * segmentLength, 3 * segmentLength + 7]
+    , testProperty "segments reassemble the value in nonempty bounded pieces" $
+        \(Bytes v) -> let pieces = segments v in B.concat pieces === v .&&. all (\p -> not (B.null p) && B.length p <= segmentLength) pieces
     ]
+  where
+    -- A header whose length field holds an arbitrary 64-bit value.
+    rawHeader :: Word64 -> B.ByteString
+    rawHeader w = B.take (headerLength - 8) (encodeHeader XClip 1 1) <> B.pack [fromIntegral (w `shiftR` (8 * i)) | i <- [7, 6 .. 0]]
 
 ageFailureTests :: TestTree
 ageFailureTests =

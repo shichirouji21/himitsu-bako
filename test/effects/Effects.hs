@@ -20,7 +20,7 @@ import HimitsuBako.Backend (Backend (..), Session (..))
 import HimitsuBako.Clipboard (ClipboardEnv (..), writeWith)
 import qualified Data.Map.Strict as Map
 import HimitsuBako.Cleaner
-import HimitsuBako.CleanerProtocol (Frame (..), encodeFrame)
+import HimitsuBako.CleanerProtocol (Frame (..), encodeFrame, encodeHeader, headerLength, segmentLength)
 import HimitsuBako.Platform
 import HimitsuBako.Process
 import System.Directory
@@ -629,6 +629,80 @@ cleanerTests =
         pid <- readPid pidFile
         gone <- not <$> doesDirectoryExist ("/proc" </> pid)
         assertBool ("worker " ++ pid ++ " must be reaped") gone
+    , testCase "a large value that keeps moving is handed over in pieces, each within the timeout" $ withFakeClipboard $ \fake -> do
+        -- The substitute worker takes one 64 KiB block every 0.1 s, so the
+        -- whole frame needs about 2 s while the handoff timeout is 1 s. A
+        -- single timeout over the whole transfer refuses this; per-piece
+        -- progress accepts it.
+        sh <- program "sh"
+        dd <- program "dd"
+        sleep <- program "sleep"
+        cat <- program "cat"
+        let blocks = 20 :: Int
+            value = B.replicate (blocks * segmentLength - headerLength) 0x5a
+            slowWorker = fakeContents fake ++ ".slow"
+        writeFile slowWorker $
+          unlines
+            [ "#!" ++ sh
+            , "i=0"
+            , "while [ $i -lt " ++ show blocks ++ " ]; do " ++ dd ++ " bs=65536 count=1 iflag=fullblock status=none of=/dev/null || exit 1; " ++ sleep ++ " 0.1; i=$((i+1)); done"
+            , "printf R"
+            , cat ++ " > /dev/null"
+            , "printf A"
+            ]
+        setFileMode slowWorker 0o700
+        (outcome, secs) <- elapsedSeconds (scheduleClear (hooksFor fake) {handoffTimeoutMicros = 1000000} slowWorker WaylandClipboard 1 value)
+        outcome @?= Armed
+        assertBool ("the transfer must have outlasted one timeout: " ++ show secs) (secs > 1.5)
+    , testCase "a worker that stops reading part-way is stopped and reaped promptly" $ withFakeClipboard $ \fake -> do
+        sh <- program "sh"
+        dd <- program "dd"
+        sleep <- program "sleep"
+        let pidFile = fakeContents fake ++ ".pid"
+            stalling = fakeContents fake ++ ".stalling"
+        writeFile stalling ("#!" ++ sh ++ "\necho $$ > " ++ pidFile ++ "\n" ++ dd ++ " bs=65536 count=1 iflag=fullblock status=none of=/dev/null\nexec " ++ sleep ++ " 30\n")
+        setFileMode stalling 0o700
+        fdsBefore <- openDescriptors
+        (outcome, secs) <- elapsedSeconds (scheduleClear (hooksFor fake) {handoffTimeoutMicros = 300000} stalling WaylandClipboard 1 (B.replicate (16 * segmentLength) 0x41))
+        case outcome of
+          NotArmed _ -> pure ()
+          other -> assertFailure (show other)
+        assertBool ("stall detection took " ++ show secs) (secs < 5)
+        fdsAfter <- openDescriptors
+        fdsAfter @?= fdsBefore
+        pid <- readPid pidFile
+        gone <- not <$> doesDirectoryExist ("/proc" </> pid)
+        assertBool ("worker " ++ pid ++ " must be reaped") gone
+    , testCase "a declared length far beyond the data sent is refused without reserving it" $ withFakeClipboard $ \fake -> do
+        -- 1 TiB declared, 10 bytes supplied: allocating the declared length
+        -- would fail differently (heap exhaustion), not with status 1.
+        exe <- worker
+        (code, secs) <- elapsedSeconds $ do
+          (Just i, Just o, _, ph) <-
+            createProcess (proc exe [workerArgument]) {std_in = CreatePipe, std_out = CreatePipe, env = Just (fakeEnv fake)}
+          B.hPut i (encodeHeader WaylandClipboard 1 (2 ^ (40 :: Int)) <> "0123456789")
+          hClose i
+          out <- B.hGetContents o
+          code <- waitForProcess ph
+          out @?= ""
+          pure code
+        code @?= ExitFailure 1
+        assertBool ("refusal took " ++ show secs) (secs < 5)
+        logLines fake >>= (@?= [])
+    , testCase "a value spanning many pieces is reassembled exactly" $ withFakeClipboard $ \fake -> do
+        exe <- worker
+        let value = B.pack (take (16 * segmentLength + 3) (cycle [1 .. 251]))
+            changedLast = B.init value <> "\0"
+        -- Unchanged: cleared. Differs only in the final byte: kept.
+        B.writeFile (fakeContents fake) value
+        scheduleClear (hooksFor fake) exe WaylandClipboard 1 value >>= (@?= Armed)
+        eventually 15 ((== "") <$> B.readFile (fakeContents fake)) >>= assertBool "an exact multi-piece match is cleared"
+        B.writeFile (fakeContents fake) changedLast
+        writeFile (fakeLog fake) ""
+        scheduleClear (hooksFor fake) exe WaylandClipboard 1 value >>= (@?= Armed)
+        eventually 15 ((== ["read"]) <$> logLines fake) >>= assertBool "the worker compares once"
+        threadDelay 300000
+        B.readFile (fakeContents fake) >>= (@?= changedLast)
     , testCase "a committed worker is left running and our pipe ends are closed" $ withFakeClipboard $ \fake -> do
         sh <- program "sh"
         exe <- worker

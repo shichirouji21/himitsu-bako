@@ -20,8 +20,16 @@
 # Other systems (macOS extended ACLs, NFSv4 ACLs) can grant access that
 # mode bits do not show, so the script refuses to run outside Linux.
 #
+# Both paths must be written as absolute paths without "." or ".."
+# components, repeated or trailing slashes (the form Go's filepath.Clean
+# leaves unchanged). Go cleans the path lexically (a/link/.. means a),
+# while the system resolves ".." after following the link; requiring the
+# plain form makes the directory this script checks or creates the one the
+# Go release uses, and the printed SECRET_STORE_DIR command names exactly it.
+#
 # Exit status: 0 when the store (or the new copy) passes every check,
-# 1 when a check fails, 2 on usage errors or an unsupported system.
+# 1 when a check fails, 2 on usage errors (including a path that is not
+# in plain form) or an unsupported system.
 set -u
 
 usage() {
@@ -36,6 +44,44 @@ if [ $# -eq 3 ]; then
   [ "$2" = "--copy-to" ] || usage
   copy_to=$3
 fi
+
+# An absolute path that filepath.Clean leaves unchanged and that has no
+# ".." component: then Go's lexical reading and the system's resolution
+# name the same directory. "/" itself is not a store.
+plain_path() {
+  case "$1" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  case "$1/" in
+    / | *//* | */./* | */../*) return 1 ;;
+  esac
+  return 0
+}
+
+for path in "$store" ${copy_to:+"$copy_to"}; do
+  if ! plain_path "$path"; then
+    echo "$0: $path must be an absolute path without '.', '..', repeated or trailing slashes (the Go release reads such a path differently)" >&2
+    exit 2
+  fi
+done
+
+# Single-quote a value for the shell.
+shell_quote() {
+  q=""
+  rest=$1
+  while :; do
+    case $rest in
+      *\'*) q="$q${rest%%\'*}'\\''"; rest=${rest#*\'} ;;
+      *) q="$q$rest"; break ;;
+    esac
+  done
+  printf "'%s'" "$q"
+}
+
+go_command() {
+  echo "  SECRET_STORE_DIR=$(shell_quote "$1") himitsu-bako --timeout=0 SECRET-NAME"
+}
 
 if [ "$(uname -s)" != Linux ]; then
   echo "$0 only checks privacy on Linux; on $(uname -s) follow the manual steps in README.md (Returning to the Go release)." >&2
@@ -151,7 +197,8 @@ check_store() {
 if [ -z "$copy_to" ]; then
   check_store "$store"
   if [ "$failures" -eq 0 ]; then
-    echo "OK: $store can be used by himitsu-bako 1.1.0 (Go)."
+    echo "OK: $store can be used by himitsu-bako 1.1.0 (Go). Point it at exactly this directory:"
+    go_command "$store"
     exit 0
   fi
   echo "$failures check(s) failed. Keep using the Haskell version for this store, or make an independent copy with --copy-to." >&2
@@ -223,5 +270,5 @@ fi
 copies=$(count_matches "$copy_to/secrets") || abandon "the copy cannot be listed"
 [ "$copies" -eq "$copied" ] || abandon "the copy holds $copies records, expected $copied"
 echo "OK: $copy_to can be used by himitsu-bako 1.1.0 (Go). Before saving with Go, confirm that it lists and reveals the expected secrets there:"
-echo "  SECRET_STORE_DIR='$copy_to' himitsu-bako --timeout=0 <name>"
+go_command "$copy_to"
 exit 0

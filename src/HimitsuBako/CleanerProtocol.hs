@@ -10,9 +10,11 @@ module HimitsuBako.CleanerProtocol
   ( Frame (..)
   , FrameError (..)
   , encodeFrame
+  , encodeHeader
   , headerLength
   , decodeHeader
-  , maxFrameValue
+  , segmentLength
+  , segments
   , readyByte
   , commitByte
   , armedByte
@@ -49,10 +51,13 @@ frameMagic = "HBKCLR\NUL\SOH"
 headerLength :: Int
 headerLength = B.length frameMagic + 1 + 8 + 8
 
--- | Upper bound for one handoff value (256 MiB) so that a corrupt length
--- cannot request an unbounded allocation.
-maxFrameValue :: Int
-maxFrameValue = 256 * 1024 * 1024
+-- | The largest piece either side moves at once. The worker never
+-- allocates a declared length: it collects the bytes actually received, at
+-- most this many per read, so memory follows the data that arrived. Each
+-- piece must make progress within the handoff timeout, so a large value
+-- is limited by neither a size cap nor its total transfer time.
+segmentLength :: Int
+segmentLength = 64 * 1024
 
 readyByte, commitByte, armedByte :: Word8
 readyByte = 0x52
@@ -60,17 +65,29 @@ commitByte = 0x43
 armedByte = 0x41
 
 encodeFrame :: Frame -> ByteString
-encodeFrame f =
+encodeFrame f = encodeHeader (frameBackend f) (frameTimeoutSeconds f) (B.length (frameValue f)) <> frameValue f
+
+-- | The fixed header for a value of the given length.
+encodeHeader :: Backend -> Natural -> Int -> ByteString
+encodeHeader backend seconds len =
   B.concat
     [ frameMagic
-    , B.singleton (backendCode (frameBackend f))
-    , word64 (fromIntegral (frameTimeoutSeconds f))
-    , word64 (fromIntegral (B.length (frameValue f)))
-    , frameValue f
+    , B.singleton (backendCode backend)
+    , word64 (fromIntegral seconds)
+    , word64 (fromIntegral len)
     ]
 
+-- | The value as consecutive pieces of at most 'segmentLength' bytes
+-- (slices, not copies); none for an empty value.
+segments :: ByteString -> [ByteString]
+segments v
+  | B.null v = []
+  | otherwise = let (piece, rest) = B.splitAt segmentLength v in piece : segments rest
+
 -- | Decode the fixed header; returns the backend, timeout and the number of
--- value bytes that must follow.
+-- value bytes that must follow. Any nonzero length a value in memory can
+-- have is accepted; only zero and lengths beyond 'Int' (which no producer
+-- can encode) are refused.
 decodeHeader :: ByteString -> Either FrameError (Backend, Natural, Int)
 decodeHeader header
   | B.length header /= headerLength || B.take (B.length frameMagic) header /= frameMagic = Left BadMagic
@@ -80,7 +97,7 @@ decodeHeader header
       let timeout = readWord64 (B.take 8 (B.drop 1 rest))
           len = readWord64 (B.drop 9 rest)
       if timeout == 0 then Left BadTimeout else Right ()
-      if len == 0 || len > fromIntegral maxFrameValue then Left BadLength else Right ()
+      if len == 0 || len > fromIntegral (maxBound :: Int) then Left BadLength else Right ()
       pure (backend, fromIntegral timeout, fromIntegral len)
 
 word64 :: Word64 -> ByteString

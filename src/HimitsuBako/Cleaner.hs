@@ -45,7 +45,7 @@ import HimitsuBako.Clipboard
 import HimitsuBako.Platform (closeFdsOnSpawn, detachProcess, detachStandardStreams, forceKill, isolateDescriptors, openNullDevice)
 import Numeric.Natural (Natural)
 import System.Exit (ExitCode (..))
-import System.IO (Handle, IOMode (..), hClose, hFlush, hSetBinaryMode, stdin, stdout)
+import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hFlush, hSetBinaryMode, hSetBuffering, stdin, stdout)
 import System.Process
 import System.Timeout (timeout)
 
@@ -118,10 +118,18 @@ scheduleClear hooks exe backend seconds value =
     handshake toWorker fromWorker committed = do
       hSetBinaryMode toWorker True
       hSetBinaryMode fromWorker True
-      sent <- try $ timeout (handoffTimeoutMicros hooks) $ do
-        B.hPut toWorker (encodeFrame (Frame backend seconds value))
-        hFlush toWorker
-        B.hGet fromWorker 1
+      -- Unbuffered, so an abandoned write leaves nothing for the close to
+      -- flush into a pipe nobody reads.
+      hSetBuffering toWorker NoBuffering
+      -- The frame goes in pieces, each of which must be accepted within the
+      -- handoff timeout: a worker that stops reading is detected promptly,
+      -- while a large value that keeps moving is not cut off.
+      let within :: IO a -> IO (Maybe a)
+          within = timeout (handoffTimeoutMicros hooks)
+          deliver = \case
+            [] -> within (B.hGet fromWorker 1)
+            piece : rest -> within (B.hPut toWorker piece) >>= maybe (pure Nothing) (const (deliver rest))
+      sent <- try (deliver (encodeHeader backend seconds (B.length value) : segments value))
       case sent of
         Right (Just reply) | reply == B.singleton readyByte -> do
           afterReady hooks
@@ -174,9 +182,9 @@ runWorker :: IO ExitCode
 runWorker = do
   hSetBinaryMode stdin True
   hSetBinaryMode stdout True
-  received <- tryIO (timeout handoffMicros receive)
+  received <- tryIO receive
   case received of
-    Right (Just (Right frame)) -> do
+    Right (Just frame) -> do
       acknowledged <- try $ do
         B.hPut stdout (B.singleton readyByte)
         hFlush stdout
@@ -198,17 +206,24 @@ runWorker = do
     _ -> pure (ExitFailure 1)
   where
     receive = do
-      header <- B.hGet stdin headerLength
-      if B.length header /= headerLength
-        then pure (Left BadMagic)
-        else case decodeHeader header of
-          Left e -> pure (Left e)
-          Right (backend, seconds, len) -> do
-            v <- B.hGet stdin len
-            pure $
-              if B.length v /= len
-                then Left BadLength
-                else Right (Frame backend seconds v)
+      header <- readExactly headerLength
+      case decodeHeader <$> header of
+        Just (Right (backend, seconds, len)) -> fmap (Frame backend seconds) <$> readExactly len
+        _ -> pure Nothing
+
+-- | Exactly @n@ bytes of standard input, read in pieces of at most
+-- 'segmentLength', each within the handoff timeout. 'Nothing' on end of
+-- input or a sender that stalls. Memory grows only with bytes received,
+-- never with a declared length.
+readExactly :: Int -> IO (Maybe B.ByteString)
+readExactly = go []
+  where
+    go acc 0 = pure (Just (B.concat (reverse acc)))
+    go acc remaining = do
+      piece <- timeout handoffMicros (B.hGetSome stdin (min segmentLength remaining))
+      case piece of
+        Just p | not (B.null p) -> go (p : acc) (remaining - B.length p)
+        _ -> pure Nothing
 
 waitAndClear :: Frame -> IO ()
 waitAndClear frame = do

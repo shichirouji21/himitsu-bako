@@ -1011,7 +1011,7 @@ sys.exit(0)
 """
 
 FAKE_AGE = """
-import time
+import subprocess, time
 mode = os.environ.get('FAKE_AGE_MODE', '')
 real = os.environ['REAL_AGE']
 def hold(prefix):
@@ -1020,10 +1020,16 @@ def hold(prefix):
         open(ready, 'a').write(str(os.getpid()) + '\\n')
         while not os.path.exists(go):
             time.sleep(0.02)
+events = os.environ.get('FAKE_AGE_EVENT_LOG')
+def event(text):
+    if events:
+        with open(events, 'a') as f:  # one O_APPEND line per event: safe under concurrency
+            f.write(text + '\\n')
 if '--decrypt' in sys.argv[1:]:
     target = os.path.basename(sys.argv[-1])
     if target in os.environ.get('FAKE_AGE_FAIL_PATHS', '').split(','):
         sys.stdin.buffer.read()
+        event('fail ' + target)
         sys.stderr.write('age: error: read failure injected by the test\\n')
         sys.exit(1)
     if target in os.environ.get('FAKE_AGE_HOLD_PATHS', '').split(','):
@@ -1033,16 +1039,16 @@ if '--decrypt' in sys.argv[1:]:
     if tally:
         with open(tally, 'a') as f:  # one O_APPEND line per run: safe under concurrency
             f.write('d\\n')
-    counter = os.environ.get('FAKE_AGE_DECRYPT_COUNT')
-    if counter:
-        n = int(open(counter).read() or '0') if os.path.exists(counter) else 0
-        open(counter, 'w').write(str(n + 1))
-        if n >= int(os.environ.get('FAKE_AGE_FAIL_AFTER', '1000000')):
-            sys.stdin.buffer.read()
-            sys.stderr.write('age: error: read failure injected by the test\\n')
-            sys.exit(1)
     hold('FAKE_AGE_HOLD_DECRYPT')
+    if events:
+        # Run the real age as a child (same standard streams) so its result
+        # can be recorded: 'ok NAME' proves a completed good read.
+        event('start ' + target)
+        code = subprocess.run([real] + sys.argv[1:]).returncode
+        event(('ok ' if code == 0 else 'exit%d ' % code) + target)
+        sys.exit(code)
 if '--encrypt' in sys.argv[1:] or '-e' in sys.argv[1:]:
+    event('encrypt')
     hold('FAKE_AGE_HOLD_ENCRYPT')
     if mode == 'encrypt-partial-success':
         os.read(0, 1)
@@ -1535,15 +1541,42 @@ def _(env):
     env.put_record("c.age", b"dup\ntwo")
     env.use_fake_age()
     before = snapshot_store(env)
-    counter = os.path.join(env.dir, "decrypts")
-    # Preparation validates via age-keygen; the commit scan decrypts a, b, c.
-    r = env.save(b"dup", b"new", extra={"FAKE_AGE_DECRYPT_COUNT": counter, "FAKE_AGE_FAIL_AFTER": "1"})
-    check(r.code == 1 and b"Saved" not in r.err, r)
+    events = os.path.join(env.dir, "age-events")
+    open(events, "w").close()  # these exist before watching: not creations
+    for f in (env.log, env.fzf_log):
+        open(f, "a").close()
+    # The scan reads a.age (a match), then age fails on b.age for a reason
+    # that is not the record's own: the save stops there. The failure is
+    # tied to b.age by name, whatever order the concurrent runs take.
+    w = CreationWatch(env.dir, "/tmp")
+    try:
+        r = env.save(b"dup", b"new", extra={"FAKE_AGE_FAIL_PATHS": "b.age", "FAKE_AGE_EVENT_LOG": events})
+        created = w.collect()
+    finally:
+        w.close()
+    log = open(events).read().split("\n")
+    check(r.code == 1 and b"Saved" not in r.err and b"age could not complete a decryption" in r.err, r)
+    check("ok a.age" in log and "fail b.age" in log, ("the earlier good read and the intended failure both happened", log))
+    check("encrypt" not in log, ("encryption must not start", log))
+    check(created == [], ("no stage or other file may be created", created))
     check(snapshot_store(env) == before, "store changed after an infrastructure failure")
-    # Control: a record-local unreadable file does not block.
+    # Control: a record-local unreadable file does not block, and the same
+    # detectors see the encryption, the stage and the retired duplicate.
     open(os.path.join(env.secrets, "0-garbage.age"), "wb").write(b"garbage")
-    r = env.save(b"dup", b"new")
-    check(r.code == 0, r)
+    open(events, "w").close()
+    w = CreationWatch(env.dir, "/tmp")
+    try:
+        r = env.save(b"dup", b"new", extra={"FAKE_AGE_EVENT_LOG": events})
+        created = w.collect()
+    finally:
+        w.close()
+    log = open(events).read().split("\n")
+    check(r.code == 0 and b"Saved" in r.err, r)
+    check("encrypt" in log and "ok a.age" in log and "ok b.age" in log, ("control events", log))
+    check(any(os.path.basename(c).startswith(".himitsu-bako-") for c in created), ("control: the stage is seen", created))
+    check(not os.path.exists(os.path.join(env.secrets, "c.age")), "control: the duplicate is retired")
+    r, clip = env.reveal(b"dup")
+    check(r.code == 0 and clip == b"new", r)
 
 
 @scenario("concurrent saves and renames serialize on the effective directory")
@@ -2291,6 +2324,74 @@ def _(envs):
     os.chmod(os.path.join(fake_bin, "uname"), 0o700)
     r = rollback_check(good, path_prefix=fake_bin)
     check(r.code == 2 and b"only checks privacy on Linux" in r.err, r)
+    # 3g. One location for every admitted operation. In L/link/.. Go reads
+    # L (it cleans lexically) while the system resolves the parent of the
+    # link's target. Two private stores with different contents and modes
+    # sit at those two places; such spellings are refused before anything
+    # is read or created, for the store, the copy source and the copy
+    # destination alike.
+    lexical = os.path.join(base, "lexical")
+    use(lexical)
+    check(hs.save(b"who", b"LEXICAL").code == 0, "lexical store")
+    os.chmod(lexical, 0o755)  # would fail the privacy check if it were checked
+    physical = os.path.join(base, "physical")
+    use(physical)
+    check(hs.save(b"who", b"PHYSICAL").code == 0, "physical store")
+    os.makedirs(os.path.join(physical, "inner"), mode=0o700)
+    os.symlink(os.path.join(physical, "inner"), os.path.join(lexical, "link"))
+    mixed = os.path.join(lexical, "link", "..")
+    use(mixed)
+    r, clip = go.reveal(b"who")
+    check(clip == b"LEXICAL", ("control: Go reads the lexical store for L/link/..", r, clip))
+    check(os.path.samefile(mixed, physical), "control: the system resolves L/link/.. to the physical store")
+    def untouched():
+        return sorted(os.listdir(lexical)) == ["identity.txt", "link", "recipient.txt", "secrets"] and \
+            sorted(os.listdir(physical)) == ["identity.txt", "inner", "recipient.txt", "secrets"] and \
+            os.listdir(os.path.join(physical, "inner")) == []
+    r = rollback_check(mixed)
+    check(r.code == 2 and b"must be an absolute path" in r.err and b"OK" not in r.out, ("direct", r))
+    copy_mixed = os.path.join(base, "copy-of-mixed")
+    r = rollback_check(mixed, "--copy-to", copy_mixed)
+    check(r.code == 2 and not os.path.exists(copy_mixed), ("copy input", r))
+    out_mixed = os.path.join(lexical, "link", "..", "new-copy")
+    r = rollback_check(good, "--copy-to", out_mixed)
+    check(r.code == 2 and not os.path.exists(os.path.join(lexical, "new-copy"))
+          and not os.path.exists(os.path.join(physical, "new-copy")), ("copy output", r))
+    check(untouched(), "neither store changed")
+    for spelling in (good + "/", good + "/.", os.path.join(base, ".", "good"), base + "//good", "rollback/good"):
+        r = rollback_check(spelling)
+        check(r.code == 2 and b"must be an absolute path" in r.err, (spelling, r))
+        r = rollback_check(good, "--copy-to", spelling.replace("good", "unplain-copy"))
+        check(r.code == 2, (spelling, r))
+    check(not any(n.startswith("unplain-copy") for n in os.listdir(base)), "no unplain copy created")
+    # Positive controls: a symbolic link in a middle component is read the
+    # same way by both, so it stays admitted, for the store and the copy.
+    via = os.path.join(base, "via")
+    os.symlink(base, via)
+    r = rollback_check(os.path.join(via, "good"))
+    check(r.code == 0 and b"OK:" in r.out, ("store through a linked component", r))
+    via_copy = os.path.join(via, "copy-via")
+    r = rollback_check(os.path.join(via, "good"), "--copy-to", via_copy)
+    check(r.code == 0 and os.path.isdir(os.path.join(base, "copy-via", "secrets")), ("copy through a linked component", r))
+    use(via_copy)
+    r, clip = go.reveal(b"one")
+    check(r.code == 0 and clip == b"1\n", ("Go reads the copy at the spelling given", r, clip))
+    # The printed command names exactly the checked directory, even with a
+    # quote in its name: run it with a stand-in that reports what it got.
+    quoted = os.path.join(base, "it's a copy")
+    r = rollback_check(good, "--copy-to", quoted)
+    check(r.code == 0, ("copy to a name with a quote", r))
+    lines = [l for l in r.out.decode().splitlines() if l.startswith("  SECRET_STORE_DIR=")]
+    stand_in = os.path.join(base, "stand-in")
+    os.makedirs(stand_in)
+    with open(os.path.join(stand_in, "himitsu-bako"), "w") as f:
+        f.write("#!/bin/sh\nprintf '%s' \"$SECRET_STORE_DIR\"\n")
+    os.chmod(os.path.join(stand_in, "himitsu-bako"), 0o700)
+    got = subprocess.run(["sh", "-c", lines[0] if lines else "false"], capture_output=True, timeout=10,
+                         env={"PATH": stand_in + ":" + ARGS.posix_path}).stdout
+    check(len(lines) == 1 and got == quoted.encode(), ("printed command", lines, got))
+    r = rollback_check(good)
+    check(b"SECRET_STORE_DIR='" + good.encode() + b"'" in r.out, ("direct mode names the checked store", r))
     # 4. Recipient and identity aliases, and permissive directories.
     for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
         d = os.path.join(base, case)
