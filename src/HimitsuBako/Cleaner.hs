@@ -42,10 +42,10 @@ import HimitsuBako.Backend (Backend, matchingReader)
 import HimitsuBako.CleanerPolicy
 import HimitsuBako.CleanerProtocol
 import HimitsuBako.Clipboard
-import HimitsuBako.Platform (detachProcess, forceKill, nullDevicePath)
+import HimitsuBako.Platform (closeFdsOnSpawn, detachProcess, detachStandardStreams, forceKill, openNullDevice, sealDescriptors)
 import Numeric.Natural (Natural)
 import System.Exit (ExitCode (..))
-import System.IO (Handle, IOMode (..), hClose, hFlush, hSetBinaryMode, openBinaryFile, stdin, stdout)
+import System.IO (Handle, IOMode (..), hClose, hFlush, hSetBinaryMode, stdin, stdout)
 import System.Process
 import System.Timeout (timeout)
 
@@ -76,7 +76,7 @@ data ScheduleOutcome
 scheduleClear :: HandoffHooks -> FilePath -> Backend -> Natural -> B.ByteString -> IO ScheduleOutcome
 scheduleClear hooks exe backend seconds value =
   mask $ \restore -> do
-    nullErr <- try (openBinaryFile nullDevicePath WriteMode)
+    nullErr <- try (openNullDevice WriteMode)
     case nullErr of
       Left (e :: IOException) -> pure (NotArmed (show e))
       Right errSink -> do
@@ -86,9 +86,10 @@ scheduleClear hooks exe backend seconds value =
                   { std_in = CreatePipe
                   , std_out = CreatePipe
                   , std_err = UseHandle errSink
-                  , close_fds = True
+                  , close_fds = closeFdsOnSpawn
                   , env = workerEnvironment hooks
                   }
+        sealDescriptors
         started <- try (createProcess cp)
         hClose errSink
         case started of
@@ -184,8 +185,10 @@ runWorker = do
             Right (Just (c, rest)) | c == B.singleton commitByte && B.null rest -> do
               -- Committed. Confirm, release the pipes and act independently.
               _ <- try (B.hPut stdout (B.singleton armedByte) >> hFlush stdout) :: IO (Either IOException ())
-              closeQuietly stdout
-              closeQuietly stdin
+              -- Release the pipes by pointing the standard descriptors at
+              -- the null device (closing them would let later descriptors
+              -- take standard slots).
+              _ <- tryIO detachStandardStreams
               waitAndClear frame
               pure ExitSuccess
             _ -> pure (ExitFailure 1)

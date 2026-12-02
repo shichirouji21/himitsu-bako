@@ -39,7 +39,10 @@ module HimitsuBako.Platform.Posix
   , randomBytes
   , detachProcess
   , createInputPipe
-  , boundDescriptorLimit
+  , openNullDevice
+  , sealDescriptors
+  , detachStandardStreams
+  , duplicateForChild
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -59,7 +62,7 @@ import GHC.IO.Encoding (getFileSystemEncoding)
 import qualified GHC.Foreign as GHC
 import GHC.IO.Exception (IOException (..))
 import HimitsuBako.Location (OsFamily (..))
-import System.IO (Handle, IOMode (..), hClose, hFlush, openBinaryFile)
+import System.IO (Handle, IOMode (..), hClose, hFlush, stderr, stdin, stdout)
 import System.Posix.Directory (createDirectory)
 import System.Posix.Files
   ( FileStatus
@@ -86,14 +89,21 @@ import System.Posix.IO
   , defaultFileFlags
   , fdToHandle
   , openFd
+  , setFdOption
+  , queryFdOption
+  , FdOption (..)
   )
 import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigHUP, sigINT, sigTERM)
 import System.Posix.Types (Fd (..))
 import System.Posix.Unistd (fileSynchronise)
-import System.Posix.Resource (Resource (..), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
 import qualified System.Posix.IO as PIO
-import GHC.IO.FD (mkFD)
+import Control.Concurrent.MVar (withMVar)
+import GHC.IO.Handle (hDuplicate, hDuplicateTo)
+import GHC.IO.FD (FD (..), mkFD)
 import GHC.IO.Handle.FD (mkHandleFromFD)
+import qualified GHC.IO.Handle.FD
+import System.Directory (listDirectory)
+import System.Process.Internals (runInteractiveProcess_lock)
 import System.Process (CreateProcess (..))
 import System.Posix.User (getEffectiveUserID)
 
@@ -407,7 +417,8 @@ nullDevicePath = "/dev/null"
 -- | Bytes from the system's random source (used for unique file names).
 randomBytes :: Int -> IO ByteString
 randomBytes n = do
-  h <- openBinaryFile "/dev/urandom" ReadMode
+  fd <- openFd "/dev/urandom" ReadOnly defaultFileFlags {cloexec = True}
+  h <- fdToHandle fd
   bytes <- B.hGet h n
   hClose h
   pure bytes
@@ -417,37 +428,102 @@ randomBytes n = do
 detachProcess :: CreateProcess -> CreateProcess
 detachProcess cp = cp {new_session = True}
 
--- | A pipe for a child's standard input. The child's read end is an
--- ordinary blocking descriptor; the parent's write end is non-blocking, so
--- writes wait in GHC's I/O manager and stay interruptible: cancelling a
--- feeder never hangs on a child that stops reading.
-createInputPipe :: IO (Handle, Handle)
-createInputPipe = do
+-- * Descriptor isolation for child processes
+--
+-- Children are started with posix_spawn (process's close_fds = False path)
+-- instead of fork plus a loop that closes every descriptor below the soft
+-- RLIMIT_NOFILE, which costs tens of milliseconds per tool on hosts with
+-- large limits. Isolation is kept by the invariant that every descriptor
+-- of this process other than 0, 1 and 2 is close-on-exec whenever a child
+-- can be started: descriptors created for children are made close-on-exec
+-- while holding process's own spawn lock (no spawn can happen in between),
+-- other opens use O_CLOEXEC, and 'sealDescriptors' marks anything else
+-- (inherited or created by libraries) before every spawn. A child receives
+-- only the standard streams that process installs for it.
+
+-- | Mark every open descriptor above 2 close-on-exec. Also make sure the
+-- standard descriptors 0-2 are open (on the null device if the caller
+-- closed them), so that no later descriptor takes a standard slot: a child
+-- set up with dup2(fd, fd) would otherwise keep close-on-exec on it.
+sealDescriptors :: IO ()
+sealDescriptors = do
+  mapM_ ensureOpen [0, 1, 2]
+  listed <- try (listDirectory descriptorDirectory) :: IO (Either IOException [FilePath])
+  case listed of
+    Left _ -> pure ()
+    Right names ->
+      mapM_
+        (\n -> case reads n of
+            [(fd, "")] | fd > (2 :: Int) -> do
+              _ <- try (setFdOption (Fd (fromIntegral fd)) CloseOnExec True) :: IO (Either IOException ())
+              pure ()
+            _ -> pure ())
+        names
+  where
+#if defined(darwin_HOST_OS)
+    descriptorDirectory = "/dev/fd"
+#else
+    descriptorDirectory = "/proc/self/fd"
+#endif
+
+ensureOpen :: Fd -> IO ()
+ensureOpen fd = do
+  r <- try (queryFdOption fd CloseOnExec) :: IO (Either IOException Bool)
+  case r of
+    Right _ -> pure ()
+    Left _ -> do
+      -- open returns the lowest free descriptor, which is this one.
+      opened <- try (openFd "/dev/null" (if fd == 0 then ReadOnly else WriteOnly) defaultFileFlags {noctty = True}) :: IO (Either IOException Fd)
+      case opened of
+        Right got | got /= fd -> closeFd got
+        _ -> pure ()
+
+-- | Point the standard descriptors at the null device (used by the
+-- detached cleaner once it no longer talks to its parent).
+detachStandardStreams :: IO ()
+detachStandardStreams = do
+  nullIn <- openNullDevice ReadMode
+  nullOut <- openNullDevice WriteMode
+  hDuplicateTo nullIn stdin
+  hDuplicateTo nullOut stdout
+  hDuplicateTo nullOut stderr
+  hClose nullIn
+  hClose nullOut
+
+closeOnExecFd :: Fd -> IO ()
+closeOnExecFd fd = setFdOption fd CloseOnExec True
+
+-- | The null device, opened close-on-exec.
+openNullDevice :: IOMode -> IO Handle
+openNullDevice mode = do
+  fd <- openFd "/dev/null" (if mode == ReadMode then ReadOnly else WriteOnly) defaultFileFlags {cloexec = True, noctty = True}
+  fdToHandle fd
+
+-- | A close-on-exec duplicate of a handle's descriptor (process closes the
+-- handles it is given, so callers pass a duplicate to keep their own).
+duplicateForChild :: Handle -> IO Handle
+duplicateForChild h = withMVar runInteractiveProcess_lock $ \_ -> do
+  -- hDuplicate shares the original's GHC file lock; a fresh handle from
+  -- fdToHandle would be refused as a second writer of the same file.
+  dupH <- hDuplicate h
+  fd <- GHC.IO.Handle.FD.handleToFd dupH
+  closeOnExecFd (Fd (fdFD fd))
+  pure dupH
+
+-- | A pipe for a child's standard input: the child's read end, the
+-- parent's write end and a parent-held duplicate of the read end (used to
+-- account for unconsumed input). All three are close-on-exec, created while
+-- holding the spawn lock. The parent's write end is non-blocking, so writes
+-- wait in GHC's I/O manager and stay interruptible: cancelling a feeder
+-- never hangs on a child that stops reading.
+createInputPipe :: IO (Handle, Handle, Handle)
+createInputPipe = withMVar runInteractiveProcess_lock $ \_ -> do
   (r, w) <- PIO.createPipe
+  keepFd <- PIO.dup r
+  mapM_ closeOnExecFd [r, w, keepFd]
   PIO.setFdOption w PIO.NonBlockingRead True
   readH <- fdToHandle r
+  keepH <- fdToHandle keepFd
   (fd, ty) <- mkFD (fromIntegral w) WriteMode Nothing False True
   writeH <- mkHandleFromFD fd ty "<child input>" WriteMode False Nothing
-  pure (readH, writeH)
-
--- | The process library closes every descriptor below the soft
--- RLIMIT_NOFILE in each child before exec (process 1.6.26 loops up to
--- sysconf(_SC_OPEN_MAX), cached at the first spawn). With the large soft
--- limits some systems set (524288 observed) that costs about 130 ms per
--- tool run. Lower the soft limit to 4096 when it is higher, before the
--- first spawn; it is never raised and the hard limit is untouched, so a
--- child can still raise its own. Failure leaves the limit as it was.
-boundDescriptorLimit :: IO ()
-boundDescriptorLimit = do
-  r <- try $ do
-    lim <- getResourceLimit ResourceOpenFiles
-    let bounded = lim {softLimit = ResourceLimit descriptorBound}
-    case softLimit lim of
-      ResourceLimit n | n > descriptorBound -> setResourceLimit ResourceOpenFiles bounded
-      ResourceLimitInfinity -> setResourceLimit ResourceOpenFiles bounded
-      _ -> pure ()
-  case r of
-    Left (_ :: IOException) -> pure ()
-    Right () -> pure ()
-  where
-    descriptorBound = 4096
+  pure (readH, writeH, keepH)

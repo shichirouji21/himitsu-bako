@@ -20,7 +20,7 @@ import HimitsuBako.Messages
 import HimitsuBako.Name
 import HimitsuBako.Payload
 import HimitsuBako.Picker
-import HimitsuBako.Platform (boundDescriptorLimit, dieBySignal, installTerminationHandlers, interruptSignal, osFamily, rawArgument)
+import HimitsuBako.Platform (sealDescriptors, dieBySignal, installTerminationHandlers, interruptSignal, osFamily, rawArgument)
 import HimitsuBako.Store
 import Numeric.Natural (Natural)
 import System.Environment (getArgs, getExecutablePath, getProgName, lookupEnv)
@@ -36,7 +36,7 @@ instance Exception Terminated
 
 main :: IO ()
 main = do
-  boundDescriptorLimit
+  sealDescriptors
   args <- getArgs
   case args of
     [a] | a == workerArgument -> runWorker >>= exitWith

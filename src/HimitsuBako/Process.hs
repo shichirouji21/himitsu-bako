@@ -26,11 +26,10 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Maybe (isNothing)
 import GHC.IO.Exception (IOErrorType (..), IOException (..))
-import HimitsuBako.Platform (forceKill, inputPipe, nullDevicePath)
+import HimitsuBako.Platform (closeFdsOnSpawn, duplicateForChild, forceKill, inputPipe, openNullDevice, sealDescriptors)
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
-import GHC.IO.Handle (hDuplicate)
-import System.IO (Handle, IOMode (..), hClose, hSetBinaryMode, openBinaryFile)
+import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hSetBinaryMode, hSetBuffering)
 import System.Process
   ( CreateProcess (..)
   , ProcessHandle
@@ -126,10 +125,11 @@ runTool s0 =
                 CaptureErrors -> CreatePipe
                 DiscardErrors -> UseHandle nullOut
                 InheritErrors -> Inherit
-            , close_fds = True
+            , close_fds = closeFdsOnSpawn
             , new_session = specDetachTerminal s
             }
     mask $ \restore -> do
+      sealDescriptors
       started <- try (createProcess cp)
       case started of
         Left e -> pure (Left (LaunchFailed e))
@@ -157,7 +157,7 @@ runTool s0 =
                 written <- wait feeder
                 pure (Result code out err, written && left == 0)
           outcome <- try (maybe (Just <$> body) (`timeout` body) (specTimeoutMicros s))
-          let closeInput = maybe (pure ()) (\(_, w, k) -> closeAll [Just w, Just k]) input
+          let closeInput = maybe (pure ()) (\(_, w, k) -> closeAll [Just k, Just w]) input
           case outcome of
             Right (Just (result, consumed))
               | resultExit result == ExitSuccess && specRequireInput s && not consumed -> pure (Left InputNotConsumed)
@@ -165,11 +165,11 @@ runTool s0 =
             Right Nothing -> closeInput >> closeAll [mOut, mErr] >> reap ph >> pure (Left TimedOut)
             Left e -> closeInput >> closeAll [mOut, mErr] >> reap ph >> pure (Left (StreamFailed e))
   where
-    withOutput (OutputTo h) act = bracket (hDuplicate h) (void . tryIO . hClose) (act . OutputTo)
+    withOutput (OutputTo h) act = bracket (duplicateForChild h) (void . tryIO . hClose) (act . OutputTo)
     withOutput other act = act other
     withNull act =
-      bracket (openBinaryFile nullDevicePath ReadMode) hClose $ \nullIn ->
-        bracket (openBinaryFile nullDevicePath WriteMode) hClose $ \nullOut ->
+      bracket (openNullDevice ReadMode) hClose $ \nullIn ->
+        bracket (openNullDevice WriteMode) hClose $ \nullOut ->
           act nullIn nullOut
     -- The child's end is closed by createProcess; the parent keeps the write
     -- end and a duplicate of the read end for accounting.
@@ -177,12 +177,15 @@ runTool s0 =
     withInput (FeedBytes _) act =
       bracket
         ( do
-            (readEnd, writeEnd) <- inputPipe
-            keep <- hDuplicate readEnd
+            (readEnd, writeEnd, keep) <- inputPipe
             mapM_ (`hSetBinaryMode` True) [readEnd, writeEnd, keep]
+            -- Unbuffered: closing the write end never has to flush into a
+            -- pipe that nobody reads.
+            hSetBuffering writeEnd NoBuffering
             pure (readEnd, writeEnd, keep)
         )
-        (\(r, w, k) -> closeAll [Just r, Just w, Just k])
+        -- Read ends first, so a pending write fails instead of waiting.
+        (\(r, w, k) -> closeAll [Just k, Just r, Just w])
         (act . Just)
     closeAll = mapM_ (maybe (pure ()) (void . tryIO . hClose))
 

@@ -1587,6 +1587,97 @@ def _(env):
 
 
 # --------------------------------------------------------------------------
+# Scenarios: descriptor isolation of every launched tool and the worker
+
+FD_REPORT = r"""
+def report(tag):
+    me = f"/proc/{os.getpid()}/fd"
+    seen = {}
+    for n in os.listdir("/proc/self/fd"):
+        try:
+            t = os.readlink("/proc/self/fd/" + n)
+        except OSError:
+            continue
+        if t == me:
+            continue
+        seen[int(n)] = t
+    with open(os.environ["FD_LOG"], "a") as f:
+        f.write(repr((tag, sorted(seen.items()))) + "\n")
+"""
+
+
+def fd_tool(tag, body):
+    return FD_REPORT + f"report({tag!r})\n" + body
+
+
+@scenario("launched tools and the worker see only their standard streams")
+def _(env):
+    import ast
+    fd_log = os.path.join(env.dir, "fds.log")
+    env.env["FD_LOG"] = fd_log
+    env.add_tool("wl-copy", fd_tool("wl-copy", FAKE_CLIP_WRITER))
+    env.add_tool("wl-paste", fd_tool("wl-paste", FAKE_CLIP_READER))
+    env.add_tool("fzf", fd_tool("fzf", FAKE_FZF))
+    if env.impl == "haskell":
+        env.remove_tool("age")
+        env.add_tool("age", fd_tool("age", FAKE_AGE))
+        env.remove_tool("age-keygen")
+        env.add_tool("age-keygen", fd_tool("age-keygen", "os.execv(os.environ['REAL_KEYGEN'], [os.environ['REAL_KEYGEN']] + sys.argv[1:])"))
+        env.env["REAL_AGE"] = ARGS.age
+        env.env["REAL_KEYGEN"] = ARGS.age_keygen
+    marker = os.open(os.path.join(env.dir, "inherited-marker"), os.O_RDWR | os.O_CREAT, 0o600)
+    high = 6144
+    os.dup2(marker, high, inheritable=True)
+    os.close(marker)
+
+    def run_with_inherited(args, stdin=b"", extra=None):
+        p = subprocess.run([env.binary, *args], input=stdin, capture_output=True, env=dict(env.env, **(extra or {})),
+                           cwd=env.dir, timeout=30, pass_fds=(high,))
+        return Run(p.returncode, p.stdout, p.stderr)
+
+    try:
+        env.set_clip(b"value")
+        rs = run_with_inherited(["-s"], stdin=b"n\n")
+        check(rs.code == 0, ("save", rs))
+        r = run_with_inherited(["--timeout=1"], extra={"FAKE_FZF_PICK": b"n".hex()})
+        check(r.code == 0 and b"Clipboard will be cleared" in r.err, r)
+        worker_fds = None
+        for pid in os.listdir("/proc"):
+            if pid.isdigit():
+                try:
+                    cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+                except OSError:
+                    continue
+                if b"internal-clipboard-cleaner" in cmd:
+                    worker_fds = {int(n): os.readlink(f"/proc/{pid}/fd/{n}") for n in os.listdir(f"/proc/{pid}/fd")}
+        time.sleep(2.0)
+        # Positive control: a plain inheriting child does see the descriptor.
+        ctl = subprocess.run(["/proc/self/exe", "-c", "import os; print(os.path.exists('/proc/self/fd/6144'))"],
+                             capture_output=True, pass_fds=(high,))
+        check(ctl.stdout.strip() == b"True", "control child must see the inherited descriptor")
+    finally:
+        os.close(high)
+    entries = [ast.literal_eval(l) for l in open(fd_log)]
+    tags = sorted({t for t, _ in entries})
+    if env.impl == "haskell":
+        check({"age", "age-keygen", "fzf", "wl-copy", "wl-paste"} <= set(tags), tags)
+    for tag, fds in entries:
+        numbers = [n for n, _ in fds]
+        if env.impl == "go" and high in numbers:
+            note_difference("descriptor isolation", env.impl, f"{tag} received an inherited descriptor")
+            continue
+        check(numbers == [0, 1, 2], (tag, fds))
+        targets = dict(fds)
+        if tag == "fzf":
+            check(targets[2] == os.readlink("/proc/self/fd/2") or targets[2].startswith("pipe:"), (tag, fds))
+        if tag in ("wl-copy",) and env.impl == "haskell":
+            check(targets[1] == "/dev/null" and targets[2] == "/dev/null", (tag, fds))
+    if env.impl == "haskell":
+        check(worker_fds is not None, "worker not found while armed")
+        check(high not in worker_fds, worker_fds)
+
+
+# --------------------------------------------------------------------------
 # Scenarios: the packaged wrapper over a controlled closure (H5)
 
 @scenario("packaged wrapper: parent and cleaner use the closure's controlled tools", only="packaged")
