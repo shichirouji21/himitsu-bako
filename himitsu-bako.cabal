@@ -6,8 +6,12 @@ description:
   A small terminal helper that saves clipboard text as age-encrypted
   secrets and copies revealed secrets back to the clipboard.
 homepage:           https://github.com/shichirouji21/himitsu-bako
-license:            BSD-2-Clause
-license-file:       LICENSE
+-- The project is BSD-2-Clause; the Windows path functions in
+-- HimitsuBako.GoText are ported from Go (BSD-3-Clause, LICENSE-GO).
+license:            BSD-2-Clause AND BSD-3-Clause
+license-files:
+  LICENSE
+  LICENSE-GO
 author:             shichirouji21
 maintainer:         shichirouji21
 category:           Security

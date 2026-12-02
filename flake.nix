@@ -48,7 +48,8 @@
               doCheck = stdenv.isLinux;
               homepage = "https://github.com/shichirouji21/himitsu-bako";
               description = "Encrypted clipboard-backed secret storage using age";
-              license = lib.licenses.bsd2;
+              # BSD-2-Clause; Windows path functions ported from Go (BSD-3-Clause).
+              license = [ lib.licenses.bsd2 lib.licenses.bsd3 ];
               mainProgram = "himitsu-bako";
             })
           { inherit (pkgs) age; };
@@ -62,6 +63,8 @@
           postInstall = (old.postInstall or "") + ''
             wrapProgram $out/bin/himitsu-bako \
               --prefix PATH : ${pkgs.lib.makeBinPath runtimeDeps}
+            # The binary includes code ported from Go: ship both notices.
+            install -Dm644 -t $out/share/licenses/himitsu-bako LICENSE LICENSE-GO
           '';
           meta = (old.meta or { }) // {
             mainProgram = "himitsu-bako";

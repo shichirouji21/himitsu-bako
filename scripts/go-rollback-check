@@ -101,6 +101,10 @@ go_command() {
   echo "  SECRET_STORE_DIR=$(shell_quote "$1") himitsu-bako --timeout=0 SECRET-NAME"
 }
 
+picker_note() {
+  echo "Do not use the Go release's picker (no name, -d, -r) on it: this check cannot see secret names, and for a name containing a tab the Go picker acts on a different path than the one listed. Delete and rename with the Haskell version."
+}
+
 if [ "$(uname -s)" != Linux ]; then
   echo "$0 only checks privacy on Linux; on $(uname -s) follow the manual steps in README.md (Returning to the Go release)." >&2
   exit 2
@@ -108,6 +112,8 @@ fi
 
 uid=$(id -u)
 failures=0
+# Present in a --copy-to destination until the copy is certified.
+marker=.himitsu-bako-incomplete-copy
 
 fail() {
   echo "FAIL: $*"
@@ -200,6 +206,9 @@ check_store() {
     fail "store path $s contains a line break (the Go picker would split every record's path; copy the store with --copy-to)"
   fi
   check_directory "$s" "store directory"
+  if [ -e "$s/$marker" ] || [ -L "$s/$marker" ]; then
+    fail "$s is an incomplete copy ($marker is present): delete it and copy again"
+  fi
   check_directory "$s/secrets" "secrets directory"
   check_file "$s/identity.txt" "identity"
   if [ -e "$s/recipient.txt" ] || [ -L "$s/recipient.txt" ]; then
@@ -219,8 +228,9 @@ check_store() {
 if [ -z "$copy_to" ]; then
   check_store "$store"
   if [ "$failures" -eq 0 ]; then
-    echo "OK: $store can be used by himitsu-bako 1.1.0 (Go). Point it at exactly this directory:"
+    echo "OK: $store passes the checks for himitsu-bako 1.1.0 (Go) by exact name. Use the Go release there only with a secret name, pointed at exactly this directory:"
     go_command "$store"
+    picker_note
     exit 0
   fi
   echo "$failures check(s) failed. Keep using the Haskell version for this store, or make an independent copy with --copy-to." >&2
@@ -251,24 +261,64 @@ for_each_match "$store/secrets" refuse_line_break
 umask 077
 # mkdir without -p claims the destination: it fails if anything exists there.
 if ! mkdir "$copy_to" 2>/dev/null; then
-  echo "FAIL: cannot create $copy_to (it exists, or its parent does not)" >&2
+  echo "FAIL: cannot create $copy_to (it exists, or its parent does not); nothing there was changed" >&2
   exit 1
 fi
-abandon() {
-  echo "FAIL: $*; nothing was kept at $copy_to" >&2
-  rm -rf "$copy_to"
-  exit 1
+# From here until the copy is certified the destination is ours. A failed
+# step or a catchable signal (HUP, INT, TERM) stops the running copy step
+# and removes the destination, the identity copy first and the marker
+# last; if that removal fails, what remains still carries the marker and
+# is reported as an incomplete copy that must not be used. An uncatchable
+# stop (SIGKILL, power loss) also leaves the marker, and this script
+# refuses a directory that has one.
+child=""
+settle() {
+  status=$1
+  shift
+  trap '' HUP INT TERM
+  if [ -n "$child" ]; then
+    kill "$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+    child=""
+  fi
+  echo "FAIL: $*" >&2
+  rm -f "$copy_to/identity.txt" 2>/dev/null
+  rm -rf "$copy_to/secrets" 2>/dev/null
+  if [ ! -e "$copy_to/identity.txt" ] && [ ! -e "$copy_to/secrets" ]; then
+    rm -f "$copy_to/$marker" 2>/dev/null
+    rmdir "$copy_to" 2>/dev/null
+  fi
+  if [ -e "$copy_to" ] || [ -L "$copy_to" ]; then
+    echo "FAIL: could not remove the incomplete copy at $copy_to. Do not use it; delete it yourself (it may hold a copy of the identity)." >&2
+  else
+    echo "The incomplete copy at $copy_to was removed." >&2
+  fi
+  exit "$status"
 }
+abandon() {
+  settle 1 "$@"
+}
+trap 'settle 129 "interrupted by SIGHUP"' HUP
+trap 'settle 130 "interrupted by SIGINT"' INT
+trap 'settle 143 "interrupted by SIGTERM"' TERM
+: > "$copy_to/$marker" || abandon "cannot mark $copy_to as incomplete"
 mkdir "$copy_to/secrets" || abandon "cannot create $copy_to/secrets"
 chmod 700 "$copy_to" "$copy_to/secrets" || abandon "cannot set permissions"
 check_directory "$copy_to" "new store directory"
 check_directory "$copy_to/secrets" "new secrets directory"
 [ "$failures" -eq 0 ] || abandon "the new directories are not private"
 # Make the destination file private before any byte is written to it,
-# then copy and prove the copy has the same bytes.
+# then copy and prove the copy has the same bytes. Each step runs as a
+# child that the signal handling above can stop.
 copy_file() {
-  : > "$2" && chmod 600 "$2" && private_mode "$2" && owned "$2" &&
-    cat "$1" > "$2" 2>/dev/null && cmp -s "$1" "$2"
+  { : > "$2" && chmod 600 "$2" && private_mode "$2" && owned "$2"; } || return 1
+  cat "$1" > "$2" 2>/dev/null &
+  child=$!
+  wait "$child" || { child=""; return 1; }
+  cmp -s "$1" "$2" &
+  child=$!
+  wait "$child" || { child=""; return 1; }
+  child=""
 }
 copy_file "$identity" "$copy_to/identity.txt" || abandon "cannot copy $identity privately"
 copied=0
@@ -284,13 +334,16 @@ copy_match() {
 }
 for_each_match "$store/secrets" copy_match
 [ $((copied + skipped)) -eq "$expected" ] || abandon "the source changed or could not be listed consistently ($((copied + skipped)) of $expected entries seen)"
-echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
+rm -f "$copy_to/$marker" || abandon "cannot clear the incomplete-copy marker"
 check_store "$copy_to"
 if [ "$failures" -ne 0 ]; then
   abandon "the copy did not pass the checks"
 fi
 copies=$(count_matches "$copy_to/secrets") || abandon "the copy cannot be listed"
 [ "$copies" -eq "$copied" ] || abandon "the copy holds $copies records, expected $copied"
-echo "OK: $copy_to can be used by himitsu-bako 1.1.0 (Go). Before saving with Go, confirm that it lists and reveals the expected secrets there:"
+trap - HUP INT TERM
+echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
+echo "OK: the copy at $copy_to passes the checks for himitsu-bako 1.1.0 (Go) by exact name. Confirm with the Go release that it reveals the expected secrets there by name before saving anything:"
 go_command "$copy_to"
+picker_note
 exit 0

@@ -2215,11 +2215,18 @@ def _(envs):
 # --------------------------------------------------------------------------
 # Scenarios: Go rollback preflight (scripts/go-rollback-check)
 
-def rollback_check(*args, path_prefix=None):
+def rollback_check(*args, path_prefix=None, extra=None):
     path = ARGS.posix_path if path_prefix is None else path_prefix + ":" + ARGS.posix_path
     p = subprocess.run(["sh", ARGS.rollback_check, *args], capture_output=True, timeout=60,
-                       env={"PATH": path, "LANG": "C.UTF-8"})
+                       env=dict({"PATH": path, "LANG": "C.UTF-8"}, **(extra or {})))
     return Run(p.returncode, p.stdout, p.stderr)
+
+
+def which_posix(tool):
+    for d in ARGS.posix_path.split(":"):
+        if os.access(os.path.join(d, tool), os.X_OK):
+            return os.path.join(d, tool)
+    raise CheckFailed(("tool not on the POSIX path", tool))
 
 
 @scenario("Go rollback preflight accepts a Haskell store and refuses unsafe layouts", only="interop")
@@ -2471,6 +2478,91 @@ def _(envs):
     lf_dest = os.path.join(base, "dest\nwith-break")
     r = rollback_check(good, "--copy-to", lf_dest)
     check(r.code == 2 and b"line break" in r.err and not os.path.exists(lf_dest), ("line-break destination", r))
+    # 3i. The copy's lifetime: from the exclusive claim to certification
+    # the destination is the helper's. A catchable signal during a held
+    # record transfer (after the key was copied) settles it; a failed
+    # removal is reported as a residual incomplete copy, keeps its marker
+    # and is refused afterwards; a success leaves no marker.
+    life = os.path.join(base, "life")
+    use(life)
+    check(hs.save(b"l1", b"one").code == 0 and hs.save(b"l2", b"two").code == 0, "life store")
+    before_life = {n: open(os.path.join(life, "secrets", n), "rb").read() for n in os.listdir(os.path.join(life, "secrets"))}
+    held = sorted(before_life)[-1]
+    shims = os.path.join(base, "lifetime-shims")
+    os.makedirs(shims)
+    real_cat, real_rm = which_posix("cat"), which_posix("rm")
+    with open(os.path.join(shims, "cat"), "w") as f:
+        f.write("#!" + ARGS.python + """
+import os, sys, time
+src = sys.argv[1] if len(sys.argv) > 1 else ""
+if os.environ.get("HOLD_NAME") and src.endswith("/" + os.environ["HOLD_NAME"]):
+    open(os.environ["HOLD_READY"], "w").close()
+    time.sleep(60)
+if os.environ.get("FAIL_NAME") and src.endswith("/" + os.environ["FAIL_NAME"]):
+    sys.exit(1)
+os.execv(os.environ["REAL_CAT"], ["cat"] + sys.argv[1:])
+""")
+    with open(os.path.join(shims, "rm"), "w") as f:
+        f.write("#!" + ARGS.python + """
+import os, sys
+if os.environ.get("RM_FAILS"):
+    sys.exit(1)
+os.execv(os.environ["REAL_RM"], ["rm"] + sys.argv[1:])
+""")
+    for t in ("cat", "rm"):
+        os.chmod(os.path.join(shims, t), 0o700)
+    shim_env = {"REAL_CAT": real_cat, "REAL_RM": real_rm}
+    # Interruption after the key copy.
+    dest = os.path.join(base, "life-copy-interrupted")
+    ready = os.path.join(base, "life-ready")
+    p = subprocess.Popen(["sh", ARGS.rollback_check, life, "--copy-to", dest], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=dict({"PATH": shims + ":" + ARGS.posix_path, "LANG": "C.UTF-8", "HOLD_NAME": held, "HOLD_READY": ready}, **shim_env))
+    deadline = time.time() + 20
+    while not os.path.exists(ready) and time.time() < deadline:
+        time.sleep(0.02)
+    check(os.path.exists(ready), "the record transfer was held")
+    check(open(os.path.join(dest, "identity.txt"), "rb").read() == open(os.path.join(life, "identity.txt"), "rb").read(),
+          "control: the key was already copied when the signal arrived")
+    p.send_signal(signal.SIGTERM)
+    out, err = p.communicate(timeout=20)
+    check(p.returncode == 143 and b"interrupted by SIGTERM" in err and b"was removed" in err and b"OK" not in out
+          and not os.path.lexists(dest), ("SIGTERM after the key copy", p.returncode, out, err))
+    check({n: open(os.path.join(life, "secrets", n), "rb").read() for n in os.listdir(os.path.join(life, "secrets"))} == before_life,
+          "the source is unchanged")
+    # A failed copy whose removal also fails: reported as residual, marked, refused.
+    dest = os.path.join(base, "life-copy-residual")
+    r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=dict(shim_env, FAIL_NAME=held, RM_FAILS="1"))
+    check(r.code == 1 and b"could not remove the incomplete copy" in r.err and b"was removed" not in r.err
+          and os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")), ("residual copy", r))
+    r = rollback_check(dest)
+    check(r.code == 1 and b"incomplete copy" in r.out and b"OK" not in r.out, ("a marked residue is refused", r))
+    shutil.rmtree(dest)
+    # The same failure with working removal leaves nothing.
+    dest = os.path.join(base, "life-copy-failed")
+    r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=dict(shim_env, FAIL_NAME=held))
+    check(r.code == 1 and b"was removed" in r.err and not os.path.lexists(dest), ("failed copy removed", r))
+    # Control: the ordinary copy completes, unmarked and byte-identical.
+    dest = os.path.join(base, "life-copy-ok")
+    r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=shim_env)
+    check(r.code == 0 and not os.path.lexists(os.path.join(dest, ".himitsu-bako-incomplete-copy"))
+          and {n: open(os.path.join(dest, "secrets", n), "rb").read() for n in os.listdir(os.path.join(dest, "secrets"))} == before_life,
+          ("ordinary copy", r))
+    # 3j. What a pass certifies: exact-name use only. The helper cannot see
+    # decrypted names; in Go's picker row "name TAB path" a legacy name
+    # with a tab moves the split, so the picker would act on another path.
+    check(b"by exact name" in r.out and b"Do not use the Go release's picker" in r.out, ("copy success text", r.out))
+    legacy = os.path.join(base, "legacy-tab")
+    use(legacy)
+    check(hs.save(b"plain", b"PLAIN").code == 0, "legacy store")
+    tab_path = hs.put_record("t.age", b"tab\tname\nTABBED")
+    r = rollback_check(legacy)
+    check(r.code == 0 and b"by exact name" in r.out and b"Do not use the Go release's picker" in r.out, ("direct success text", r))
+    name = hs.decrypt(tab_path).split(b"\n", 1)[0]
+    row = name + b"\t" + tab_path.encode()
+    parsed_path = row.split(b"\t", 1)[1]  # Go: strings.Cut(line, "\t")
+    check(parsed_path != tab_path.encode(), ("inert witness: Go's row parse yields another path", parsed_path))
+    r, clip = go.reveal(b"plain")
+    check(r.code == 0 and clip == b"PLAIN", ("control: Go's exact-name reveal in that store", r, clip))
     # 4. Recipient and identity aliases, and permissive directories.
     for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
         d = os.path.join(base, case)

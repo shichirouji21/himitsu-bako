@@ -137,6 +137,15 @@ goCleanPosix path =
 -- Windows paths follow Go 1.26 (the toolchain that built the pinned
 -- 1.1.0 baseline): internal/filepathlite volumeNameLen, Clean with
 -- postClean, and path/filepath.Join.
+--
+-- goVolumeNameLenWindows, goCleanWindows and goJoinWindows are ported
+-- from Go 1.26.2:
+--   src/internal/filepathlite/path.go          Copyright 2024 The Go Authors.
+--   src/internal/filepathlite/path_windows.go  Copyright 2010 The Go Authors.
+--   src/path/filepath/path_windows.go          Copyright 2024 The Go Authors.
+-- All rights reserved. Use of that source code is governed by a BSD-style
+-- license (Copyright 2009 The Go Authors) that can be found in the file
+-- LICENSE-GO, which applies to these ported portions.
 
 isWinSep :: Char -> Bool
 isWinSep c = c == '\\' || c == '/'
