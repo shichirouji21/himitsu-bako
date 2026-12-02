@@ -6,7 +6,7 @@
 module Test.Effects (effectTests) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, throwIO, try)
+import Control.Exception (Exception, onException, throwIO, try)
 import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
@@ -14,6 +14,8 @@ import Data.Maybe (fromMaybe, isJust)
 import GHC.Clock (getMonotonicTimeNSec)
 import Control.Concurrent.Async (cancel, wait, withAsync)
 import HimitsuBako.Age
+import HimitsuBako.Ordered (Step (..), forOrdered)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef)
 import HimitsuBako.Backend (Backend (..), Session (..))
 import HimitsuBako.Clipboard (ClipboardEnv (..), writeWith)
 import qualified Data.Map.Strict as Map
@@ -37,7 +39,8 @@ effectTests :: TestTree
 effectTests =
   testGroup
     "I/O shell (POSIX)"
-    [ processTests
+    [ orderedTests
+    , processTests
     , ageTests
     , fileTests
     , lockTests
@@ -56,6 +59,55 @@ elapsedSeconds act = do
   r <- act
   t1 <- getMonotonicTimeNSec
   pure (r, fromIntegral (t1 - t0) / 1e9)
+
+orderedTests :: TestTree
+orderedTests =
+  testGroup
+    "ordered bounded work"
+    [ testCase "results arrive in input order whatever the completion order; width is respected" $ do
+        running <- newIORef (0 :: Int)
+        peak <- newIORef (0 :: Int)
+        seen <- newIORef []
+        let act i = do
+              n <- atomicModifyIORef' running (\x -> (x + 1, x + 1))
+              atomicModifyIORef' peak (\p -> (max p n, ()))
+              threadDelay (((i * 7919) `mod` 13) * 3000)
+              atomicModifyIORef' running (\x -> (x - 1, ()))
+              pure i
+        forOrdered 4 act [1 .. 40 :: Int] (\i -> modifyIORef' seen (i :) >> pure Continue)
+        reverse <$> readIORef seen >>= (@?= [1 .. 40])
+        readIORef peak >>= \p -> assertBool ("peak " ++ show p) (p <= 4 && p >= 2)
+    , testCase "stop settles every outstanding action before returning, and later results are never consumed" $ do
+        finished <- newIORef (0 :: Int)
+        cancelled <- newIORef (0 :: Int)
+        consumed <- newIORef []
+        let act i = (do threadDelay (if i == 1 then 1000 else 200000); atomicModifyIORef' finished (\x -> (x + 1, ())); pure i)
+                      `onException` atomicModifyIORef' cancelled (\x -> (x + 1, ()))
+        (_, secs) <- elapsedSeconds (forOrdered 8 act [1 .. 20 :: Int] (\i -> modifyIORef' consumed (i :) >> pure (if i == 1 then Stop else Continue)))
+        readIORef consumed >>= (@?= [1])
+        f <- readIORef finished
+        c <- readIORef cancelled
+        (f, c) @?= (1, 7)
+        assertBool ("returned after " ++ show secs) (secs < 0.15)
+    , testCase "an earlier failure is seen before a later success; a later failure never reaches an earlier stop" $ do
+        let act i = if i == 2 then throwIO (userError "infrastructure") else threadDelay 1000 >> pure i
+        consumed <- newIORef []
+        r <- try (forOrdered 8 act [1, 2, 3 :: Int] (\i -> modifyIORef' consumed (i :) >> pure Continue))
+        case r of
+          Left (_ :: IOError) -> readIORef consumed >>= (@?= [1])
+          Right () -> assertFailure "the failure must surface"
+        consumed2 <- newIORef []
+        let act2 i = if i == 5 then throwIO (userError "later") else pure i
+        forOrdered 8 act2 [1 .. 8 :: Int] (\i -> modifyIORef' consumed2 (i :) >> pure (if i == 3 then Stop else Continue))
+        readIORef consumed2 >>= (@?= [3, 2, 1])
+    , testCase "a consumer exception cancels outstanding actions" $ do
+        cancelled <- newIORef (0 :: Int)
+        let act i = (threadDelay (if i == 1 then 0 else 500000) >> pure i) `onException` atomicModifyIORef' cancelled (\x -> (x + 1, ()))
+        r <- try (forOrdered 3 act [1 .. 10 :: Int] (\_ -> throwIO Cancel))
+        case r of
+          Left Cancel -> readIORef cancelled >>= (@?= 2)
+          Right () -> assertFailure "expected the consumer's exception"
+    ]
 
 processTests :: TestTree
 processTests =

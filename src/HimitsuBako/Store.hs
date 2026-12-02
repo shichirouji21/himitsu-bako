@@ -38,6 +38,8 @@ import HimitsuBako.Identity
 import HimitsuBako.Location (StorePaths (..))
 import HimitsuBako.Messages
 import HimitsuBako.Name
+import HimitsuBako.Ordered (Step (..), forOrdered)
+import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import HimitsuBako.Payload
 import HimitsuBako.Plan
 import HimitsuBako.Platform
@@ -135,21 +137,39 @@ data Scanned = Scanned
     scannedCiphertext :: ByteString
   }
 
+-- | How many age processes a scan keeps in flight. Results are still
+-- consumed in discovery order (see "HimitsuBako.Ordered").
+scanWidth :: Int
+scanWidth = 4
+
+decryptAt :: Store -> Identity -> FilePath -> IO (FilePath, Either AgeError RecordRead)
+decryptAt store identity path = (path,) <$> decryptRecord (storeAge store) identity path
+
 -- | Decrypt every record for its name. Unreadable records are reported
--- through the callback; an infrastructure failure stops the scan.
+-- through the callback in discovery order; an infrastructure failure stops
+-- the scan.
 scanRecords :: Store -> Identity -> (FilePath -> IO ()) -> [FilePath] -> IO (Either Failure [Scanned])
-scanRecords store identity onUnreadable = go []
-  where
-    go acc [] = pure (Right (reverse acc))
-    go acc (path : rest) = do
-      r <- decryptRecord (storeAge store) identity path
-      case r of
-        Left e -> pure (Left (ageFailure e))
-        Right RecordChanged -> pure (Left StoreChanged)
-        Right RecordSkipped -> onUnreadable path >> go (Scanned path Nothing B.empty : acc) rest
+scanRecords store identity onUnreadable paths = do
+  found <- newIORef []
+  failure <- newIORef Nothing
+  let unreadable path = do
+        onUnreadable path
+        modifyIORef' found (Scanned path Nothing B.empty :)
+        pure Continue
+      consume (path, r) = case r of
+        Left e -> writeIORef failure (Just (ageFailure e)) >> pure Stop
+        Right RecordChanged -> writeIORef failure (Just StoreChanged) >> pure Stop
+        Right RecordSkipped -> unreadable path
         Right (RecordPlaintext plaintext ciphertext) -> case decodePayload plaintext of
-          Nothing -> onUnreadable path >> go (Scanned path Nothing B.empty : acc) rest
-          Just payload -> go (Scanned path (Just (payloadName payload)) ciphertext : acc) rest
+          Nothing -> unreadable path
+          Just payload -> do
+            modifyIORef' found (Scanned path (Just (payloadName payload)) ciphertext :)
+            pure Continue
+  forOrdered scanWidth (decryptAt store identity) paths consume
+  failed <- readIORef failure
+  case failed of
+    Just e -> pure (Left e)
+    Nothing -> Right . reverse <$> readIORef found
 
 ageFailure :: AgeError -> Failure
 ageFailure = \case
@@ -158,20 +178,20 @@ ageFailure = \case
   IdentityRejected -> AgeFailure "age rejected the identity"
 
 -- | Exact lookup: the first matching record in discovery order, skipping
--- unreadable records quietly. Later records are not decrypted.
+-- unreadable records quietly. An infrastructure failure before the first
+-- match stops the lookup; results after the match are never consulted.
 findFirstMatch :: Store -> Identity -> SecretName -> [FilePath] -> IO (Either Failure (Maybe Payload))
-findFirstMatch store identity name = go
-  where
-    go [] = pure (Right Nothing)
-    go (path : rest) = do
-      r <- decryptRecord (storeAge store) identity path
-      case r of
-        Left e -> pure (Left (ageFailure e))
-        Right RecordChanged -> pure (Left StoreChanged)
-        Right RecordSkipped -> go rest
+findFirstMatch store identity name paths = do
+  outcome <- newIORef (Right Nothing)
+  let consume (_, r) = case r of
+        Left e -> writeIORef outcome (Left (ageFailure e)) >> pure Stop
+        Right RecordChanged -> writeIORef outcome (Left StoreChanged) >> pure Stop
+        Right RecordSkipped -> pure Continue
         Right (RecordPlaintext plaintext _) -> case decodePayload plaintext of
-          Just payload | sameName name (payloadName payload) -> pure (Right (Just payload))
-          _ -> go rest
+          Just payload | sameName name (payloadName payload) -> writeIORef outcome (Right (Just payload)) >> pure Stop
+          _ -> pure Continue
+  forOrdered scanWidth (decryptAt store identity) paths consume
+  readIORef outcome
 
 -- | A record offered by the picker.
 data SelectedRecord = SelectedRecord

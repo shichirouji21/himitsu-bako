@@ -804,6 +804,18 @@ def hold(prefix):
         while not os.path.exists(go):
             time.sleep(0.02)
 if '--decrypt' in sys.argv[1:]:
+    target = os.path.basename(sys.argv[-1])
+    if target in os.environ.get('FAKE_AGE_FAIL_PATHS', '').split(','):
+        sys.stdin.buffer.read()
+        sys.stderr.write('age: error: read failure injected by the test\\n')
+        sys.exit(1)
+    if target in os.environ.get('FAKE_AGE_HOLD_PATHS', '').split(','):
+        open(os.environ['FAKE_AGE_HOLD_LOG'], 'a').write(str(os.getpid()) + '\\n')
+        time.sleep(60)
+    tally = os.environ.get('FAKE_AGE_DECRYPT_LOG')
+    if tally:
+        with open(tally, 'a') as f:  # one O_APPEND line per run: safe under concurrency
+            f.write('d\\n')
     counter = os.environ.get('FAKE_AGE_DECRYPT_COUNT')
     if counter:
         n = int(open(counter).read() or '0') if os.path.exists(counter) else 0
@@ -1587,6 +1599,48 @@ def _(env):
 
 
 # --------------------------------------------------------------------------
+# Scenarios: ordered results of the bounded parallel scan
+
+@scenario("parallel scan keeps sequential decisions, order and teardown")
+def _(env):
+    if env.impl == "go":
+        return
+    env.init_store()
+    for i in range(12):
+        env.put_record(f"r{i:02d}.age", f"name{i:02d}\nvalue{i:02d}".encode())
+    env.use_fake_age()
+    # An earlier infrastructure failure defeats a later match.
+    r = env.run(["--timeout=0", "name05"], extra={"FAKE_AGE_FAIL_PATHS": "r02.age"})
+    check(r.code == 1 and b"could not complete a decryption" in r.err, r)
+    # A later failure never changes an earlier match.
+    later = ",".join(f"r{i:02d}.age" for i in range(3, 12))
+    r = env.run(["--timeout=0", "name01"], extra={"FAKE_AGE_FAIL_PATHS": later})
+    check(r.code == 0 and env.get_clip() == b"value01", r)
+    # Speculative runs still in flight at an early match are settled.
+    hold_log = os.path.join(env.dir, "held.pids")
+    held = ",".join(f"r{i:02d}.age" for i in range(1, 12))
+    start = time.time()
+    r = env.run(["--timeout=0", "name00"], extra={"FAKE_AGE_HOLD_PATHS": held, "FAKE_AGE_HOLD_LOG": hold_log})
+    took = time.time() - start
+    check(r.code == 0 and env.get_clip() == b"value00" and took < 5, (r, took))
+    pids = [l.strip() for l in open(hold_log)] if os.path.exists(hold_log) else []
+    check(pids, "the scan should have started speculative runs")
+    alive = [p for p in pids if os.path.exists(f"/proc/{p}")]
+    check(alive == [], ("speculative age processes left running", alive))
+    # Warnings follow discovery order.
+    for i in (9, 3, 6):
+        open(os.path.join(env.secrets, f"r{i:02d}.age"), "wb").write(b"garbage")
+    r = env.pick(["--timeout=0"], b"name00")
+    warned = [l for l in r.err.split(b"\n") if l.startswith(b"Warning: skipping")]
+    expected = [f'Warning: skipping unreadable secret file "{os.path.join(env.secrets, f"r{i:02d}.age")}"'.encode() for i in (3, 6, 9)]
+    check(r.code == 0 and warned == expected, (r.code, warned))
+    # An infrastructure failure anywhere in a picker scan stops it before fzf.
+    open(env.fzf_log, "w").close()
+    r = env.pick(["--timeout=0"], b"name00", extra={"FAKE_AGE_FAIL_PATHS": "r11.age"})
+    check(r.code == 1 and open(env.fzf_log, "rb").read() == b"", r)
+
+
+# --------------------------------------------------------------------------
 # Scenarios: descriptor isolation of every launched tool and the worker
 
 FD_REPORT = r"""
@@ -1754,7 +1808,8 @@ def measure():
                 env.put_record(f"secret.{i:05d}.age", f"name-{i:05d}\nvalue-{i}".encode())
         last = f"name-{size - 1:05d}"
         for impl, env in envs.items():
-            for label, args, extra in (("exact", ["--timeout=0", last], {}),
+            for label, args, extra in (("exact-last", ["--timeout=0", last], {}),
+                                       ("exact-first", ["--timeout=0", "name-00000"], {}),
                                        ("picker", ["--timeout=0"], {"FAKE_FZF_PICK": b"name-00000".hex()})):
                 times = []
                 env.run(args, extra=extra)  # warm-up
@@ -1765,12 +1820,12 @@ def measure():
                     check(r.code == 0, (impl, label, r))
                 agep = "n/a (library)"
                 if impl == "haskell":
-                    counter = os.path.join(env.dir, "count")
+                    tally = os.path.join(env.dir, "tally")
                     env.use_fake_age()
-                    if os.path.exists(counter):
-                        os.unlink(counter)
-                    env.run(args, extra=dict(extra, FAKE_AGE_DECRYPT_COUNT=counter))
-                    agep = f"{int(open(counter).read())} age decrypt + 1 age-keygen"
+                    if os.path.exists(tally):
+                        os.unlink(tally)
+                    env.run(args, extra=dict(extra, FAKE_AGE_DECRYPT_LOG=tally))
+                    agep = f"{len(open(tally).read().splitlines())} age decrypt + 1 age-keygen"
                     env.remove_tool("age")
                     os.symlink(ARGS.age, os.path.join(env.tools, "age"))
                 print(f"MEASURE size={size} impl={impl} op={label} samples={samples} median_ms={statistics.median(times):.1f} "

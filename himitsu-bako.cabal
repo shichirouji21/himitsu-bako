@@ -45,6 +45,7 @@ library
     HimitsuBako.Location
     HimitsuBako.Messages
     HimitsuBako.Name
+    HimitsuBako.Ordered
     HimitsuBako.Payload
     HimitsuBako.Picker
     HimitsuBako.Platform
