@@ -257,16 +257,36 @@ class CheckFailed(Exception):
     pass
 
 
+# Assertions executed by the current invocation: a scenario passes only if
+# it asserted something.
+CHECKS = [0]
+
+
 def check(cond, detail):
+    CHECKS[0] += 1
     if not cond:
         raise CheckFailed(detail)
 
 
-def scenario(name, only=None):
-    """Decorator: run the function once per implementation."""
+class NotApplicable(Exception):
+    """The invocation does not apply in this mode; reported as N/A with the
+    reason, never as a pass."""
+
+
+class Skipped(Exception):
+    """An applicable invocation that could not run; reported as SKIP."""
+
+
+def not_applicable(reason):
+    raise NotApplicable(reason)
+
+
+def scenario(name, only=None, not_for=None):
+    """Decorator: run the function once per implementation. not_for maps an
+    implementation to the reason the scenario does not apply to it."""
 
     def wrap(fn):
-        SCENARIOS.append((name, fn, only))
+        SCENARIOS.append((name, fn, only, dict(not_for or {})))
         return fn
 
     return wrap
@@ -282,6 +302,13 @@ def per_impl(go, haskell):
 
 def note_difference(name, impl, text):
     RESULTS.append((name, impl, "DIFF", text))
+
+
+def baseline_observation_only():
+    """A Go invocation that only records a difference: N/A for the gate
+    unless it asserted something about the baseline."""
+    if CHECKS[0] == 0:
+        not_applicable("Go 1.1.0 behaviour recorded as DIFF only; nothing asserted for Go")
 
 
 def is_error(r, needle=None):
@@ -325,6 +352,35 @@ def _(env):
                          (["--timeout=99999999999999999999"], b"value out of range")):
         r = env.run(args)
         check(r.code == 1 and r.out == b"" and needle in r.err and b"Usage:" in r.err, (args, r))
+
+
+@scenario("runtime-system-looking arguments are ordinary arguments")
+def _(env):
+    # The Haskell runtime must not take tokens such as +RTS or --RTS from
+    # the command line, nor options from GHCRTS: Go 1.1.0 treats them as
+    # ordinary names and flags (expectations taken from the baseline).
+    values = {b"+RTS": b"plus", b"+RTS -N4 -RTS": b"joined", b"-RTS": b"minus", b"--RTS": b"double"}
+    for name, value in values.items():
+        check(env.save(name, value).code == 0, ("save", name))
+    def reveal(args, extra=None):
+        env.set_clip(b"")
+        r = env.run(args, extra=extra)
+        return r, env.get_clip()
+    for args, want in ((["--timeout=0", "+RTS"], b"plus"),
+                       (["--timeout=0", "+RTS", "-N4", "-RTS"], b"joined"),  # positionals are joined with spaces
+                       (["--timeout=0", "+RTS -N4 -RTS"], b"joined"),
+                       (["--timeout=0", "--", "+RTS"], b"plus"),
+                       (["--timeout=0", "--", "-RTS"], b"minus"),
+                       (["--timeout=0", "--", "--RTS"], b"double")):
+        r, clip = reveal(args)
+        check(r.code == 0 and clip == want and b"fzf" not in r.err, (args, r, clip))
+    for flag in ("-RTS", "--RTS"):
+        r, clip = reveal(["--timeout=0", flag])
+        check(r.code == 1 and b"flag provided but not defined: -RTS" in r.err and clip == b"", (flag, r))
+    r = env.run(["--version", "+RTS"])
+    check(r.code == 0 and r.out == b"himitsu-bako 1.1.0\n", r)
+    r, clip = reveal(["--timeout=0", "+RTS"], extra={"GHCRTS": "-xbogus --nonsense"})
+    check(r.code == 0 and clip == b"plus", ("GHCRTS is not ours", r))
 
 
 @scenario("timeout bound")
@@ -614,10 +670,9 @@ def _(env):
     check(is_error(r, b"no clipboard reader found"), r)
 
 
-@scenario("named Wayland access: explicit, default socket, and both indicators")
+@scenario("named Wayland access: explicit, default socket, and both indicators",
+          not_for={"go": "Go 1.1.0 has no Wayland access classification; checks the approved #100 selection"})
 def _(env):
-    if env.impl == "go":
-        return
     import socket as socketlib
     env.save(b"n", b"value")
     x_writer = FAKE_CLIP_WRITER.replace("open(os.environ['FAKE_CLIP'], 'wb')", "open(os.environ['FAKE_CLIP'] + '.x11', 'wb')")
@@ -745,13 +800,12 @@ def _(env):
     note_difference("legacy delimiters", env.impl, "picker resolves legacy tab names and LF paths")
 
 
-@scenario("identical labels select distinct records")
+@scenario("identical labels select distinct records",
+          not_for={"go": "Go 1.1.0 picker resolves rows by label; checks the Haskell row identity"})
 def _(env):
     env.init_store()
     env.put_record("a.age", b"same\nFIRST")
     env.put_record("b.age", b"same\nSECOND")
-    if env.impl == "go":
-        return
     r = env.pick(["--timeout=0"], b"same", index=1)
     check(r.code == 0, r)
     first = env.get_clip()
@@ -1088,15 +1142,14 @@ def _(env):
         note_difference("partial clipboard writer", env.impl, "baseline reports success for an incomplete transfer")
 
 
-@scenario("failed or partial encryption publishes nothing and keeps prior data")
+@scenario("failed or partial encryption publishes nothing and keeps prior data",
+          not_for={"go": "Go 1.1.0 encrypts in process; faults are injected through the age executable"})
 def _(env):
     env.save(b"keep", b"original value")
     before = {n: open(os.path.join(env.secrets, n), "rb").read() for n in env.records()}
     env.remove_tool("age")
     env.add_tool("age", FAKE_AGE)
     env.env["REAL_AGE"] = ARGS.age
-    if env.impl == "go":
-        return  # the baseline uses its own library, not the age executable
     for mode in ("encrypt-fail", "encrypt-partial-success", "encrypt-garbage-success"):
         for name in (b"keep", b"new"):
             r = env.save(name, b"replacement", extra={"FAKE_AGE_MODE": mode})
@@ -1261,6 +1314,7 @@ def _(env):
     env.put_record("e.age", b"plain\nP")
     if env.impl == "go":
         note_difference("special ciphertext entries", env.impl, "baseline opens matching special files (can block)")
+        baseline_observation_only()
         return
     for name, want in ((b"plain", b"P"), (b"linked", b"L")):
         r, clip = env.reveal(name)
@@ -1301,10 +1355,9 @@ def _(env):
     check(r.code == 0 and clip == b"v", r)
 
 
-@scenario("a held candidate stage is invisible; a leading-dot legacy record is visible")
+@scenario("a held candidate stage is invisible; a leading-dot legacy record is visible",
+          not_for={"go": "Go 1.1.0 has no stage protocol"})
 def _(env):
-    if env.impl == "go":
-        return
     env.save(b"existing", b"E")
     env.put_record(".legacy.age", b"legacy\nG")
     env.use_fake_age()
@@ -1362,6 +1415,7 @@ def _(env):
                 check(os.listdir(target) == [], (which, os.listdir(target)))
     if env.impl == "go":
         note_difference("redirected permissive directory", env.impl, "baseline chmods through the redirect and saves")
+        baseline_observation_only()
 
 
 @scenario("case-distinct entries: a dependent alias blocks deletion, an independent one does not")
@@ -1375,6 +1429,7 @@ def _(env):
     r = env.pick(["-d"], b"upper", index=0)
     if env.impl == "go":
         note_difference("case-distinct dependent", env.impl, f"baseline delete exit {r.code}")
+        baseline_observation_only()
         return
     check(r.code == 1 and b"depends on" in r.err, r)
     check(os.path.isfile(os.path.join(env.secrets, "A.age")) and os.path.islink(os.path.join(env.secrets, "a.age")), "both kept")
@@ -1383,10 +1438,9 @@ def _(env):
     check(env.decrypt(os.path.join(env.secrets, "b.age")) == b"other bee\nB2", "independent case-distinct entry intact")
 
 
-@scenario("managed directory spellings: a redirect is never tightened, an owned directory is")
+@scenario("managed directory spellings: a redirect is never tightened, an owned directory is",
+          not_for={"go": "checks Haskell directory hardening; Go 1.1.0 behaviour is covered as DIFF by the redirected-directory scenario"})
 def _(env):
-    if env.impl == "go":
-        return
     for spelling in ("", "/", "/.", "/./"):
         for perm in (0o755, 0o700):
             tag = f"{oct(perm)}{spelling.replace('/', 's').replace('.', 'd')}"
@@ -1428,9 +1482,7 @@ def _(env):
 @scenario("a directory that cannot be made private is refused with data intact")
 def _(env):
     ro = ARGS.ro_store
-    if not ro:
-        RESULTS.append(("a directory that cannot be made private", env.impl, "SKIP", "no read-only fixture"))
-        return
+    check(bool(ro), "required read-only fixture missing (run through tests/cli/run-isolated.sh)")
     env.env["SECRET_STORE_DIR"] = ro
     env.store = ro
     before = snapshot_store(env)
@@ -1461,6 +1513,7 @@ def _(env):
         if env.impl == "go":
             if open(ident, "rb").read() != key_bytes:
                 note_difference("recipient alias", env.impl, f"baseline truncated the identity through a {kind} recipient alias")
+                baseline_observation_only()
                 return
             continue
         check(open(ident, "rb").read() == key_bytes and os.path.isfile(ident), (kind, "identity changed"))
@@ -1470,6 +1523,7 @@ def _(env):
             check(g in (None, b"recoverable"), ("Go recovers the old record", kind, g))
     if env.impl == "go":
         note_difference("recipient alias", env.impl, "baseline truncates through the alias (identity overwritten)")
+        baseline_observation_only()
         return
     # Reverse: the identity entry depends on the recipient entry.
     os.unlink(rec)
@@ -1505,6 +1559,7 @@ def _(env):
     r = env.pick(["-r"], b"base", stdin=b"renamed\n")
     if env.impl == "go":
         note_difference("symbolic dependents", env.impl, "baseline rewrites the target and changes its dependent")
+        baseline_observation_only()
         return
     check(r.code == 1 and b"depends on" in r.err, r)
     r = env.pick(["-d"], b"base")
@@ -1515,15 +1570,14 @@ def _(env):
     check(env.decrypt(os.path.join(env.secrets, "c-hard.bak")) == b"solo\nD", "independent hard link keeps old bytes")
 
 
-@scenario("incomplete duplicate cleanup keeps the commit and reports it")
+@scenario("incomplete duplicate cleanup keeps the commit and reports it",
+          not_for={"go": "Go 1.1.0 has no duplicate retirement step"})
 def _(env):
     env.init_store()
     env.put_record("a.age", b"dup\nfirst")
     env.put_record("b.age", b"dup\nsecond")
     os.symlink("b.age", os.path.join(env.secrets, "c.age"))
     r = env.save(b"dup", b"new")
-    if env.impl == "go":
-        return
     check(r.code == 0 and b"Saved" in r.err and b"could not be removed" in r.err, r)
     check(env.decrypt(os.path.join(env.secrets, "a.age")) == b"dup\nnew", "committed")
     check(env.decrypt(os.path.join(env.secrets, "b.age")) == b"dup\nsecond", "dependent duplicate kept")
@@ -1531,10 +1585,9 @@ def _(env):
     check(r.code == 0 and clip == b"new", r)
 
 
-@scenario("a tool failure after earlier successful reads blocks publication and cleanup")
+@scenario("a tool failure after earlier successful reads blocks publication and cleanup",
+          not_for={"go": "Go 1.1.0 decrypts in process; faults are injected through the age executable"})
 def _(env):
-    if env.impl == "go":
-        return
     env.init_store()
     env.put_record("a.age", b"dup\none")
     env.put_record("b.age", b"other\nO")
@@ -1579,10 +1632,9 @@ def _(env):
     check(r.code == 0 and clip == b"new", r)
 
 
-@scenario("concurrent saves and renames serialize on the effective directory")
+@scenario("concurrent saves and renames serialize on the effective directory",
+          not_for={"go": "Go 1.1.0 takes no store lock"})
 def _(env):
-    if env.impl == "go":
-        return
     env.save(b"seed", b"S")
     shared = env.secrets
     root2 = os.path.join(env.dir, "root2")
@@ -1614,10 +1666,9 @@ def _(env):
     check(codes == [0, 1] and any(b"already exists" in e for _, e in results), results)
 
 
-@scenario("independent roots cannot create a key for a shared redirected directory")
+@scenario("independent roots cannot create a key for a shared redirected directory",
+          not_for={"go": "Go 1.1.0 has no identity custody across roots"})
 def _(env):
-    if env.impl == "go":
-        return
     shared = os.path.join(env.dir, "shared-secrets")
     os.makedirs(shared, mode=0o700)
     roots = []
@@ -1800,6 +1851,7 @@ def _(env):
     alive = os.path.exists(f"/proc/{owner}") and open(f"/proc/{owner}/stat").read().split(")")[1].split()[0] != "Z"
     if env.impl == "go":
         note_difference("two-lifetime writer", env.impl, f"baseline returned after {took:.1f}s")
+        baseline_observation_only()
         return
     check(p.returncode == 0 and took < 2.0 and alive, (p.returncode, took, alive, err))
     time.sleep(2.0)
@@ -1812,10 +1864,9 @@ time.sleep(60)
 """
 
 
-@scenario("a blocked reader in the cleaner is bounded and leaves the clipboard")
+@scenario("a blocked reader in the cleaner is bounded and leaves the clipboard",
+          not_for={"go": "checks the Haskell pipe-based cleaner; Go 1.1.0 uses a temporary file"})
 def _(env):
-    if env.impl == "go":
-        return
     env.save(b"n", b"v")
     env.add_tool("wl-paste", BLOCKING_READER)
     r = env.run(["--timeout=1", "n"])
@@ -1863,10 +1914,9 @@ def _(env):
     time.sleep(2.2)
 
 
-@scenario("store lock: a holder delays a save; holder death releases it")
+@scenario("store lock: a holder delays a save; holder death releases it",
+          not_for={"go": "Go 1.1.0 takes no store lock"})
 def _(env):
-    if env.impl == "go":
-        return
     import fcntl
     env.save(b"seed", b"S")
     holder = subprocess.Popen(["/proc/self/exe", "-c", (
@@ -1888,10 +1938,11 @@ def _(env):
     check(r.code == 0 and clip == b"while held", r)
 
 
-@scenario("store lock: the wait is bounded")
+@scenario("store lock: the wait is bounded",
+          not_for={"go": "Go 1.1.0 takes no store lock"})
 def _(env):
-    if env.impl == "go" or not ARGS.slow:
-        return
+    if not ARGS.slow:
+        not_applicable("runs only with --slow (it waits for the 30 s lock bound)")
     env.save(b"seed", b"S")
     holder = subprocess.Popen(["/proc/self/exe", "-c", (
         "import fcntl, os, time\n"
@@ -1912,10 +1963,9 @@ def _(env):
 # --------------------------------------------------------------------------
 # Scenarios: ordered results of the bounded parallel scan
 
-@scenario("parallel scan keeps sequential decisions, order and teardown")
+@scenario("parallel scan keeps sequential decisions, order and teardown",
+          not_for={"go": "Go 1.1.0 decrypts in process; there are no age runs to schedule"})
 def _(env):
-    if env.impl == "go":
-        return
     env.init_store()
     for i in range(12):
         env.put_record(f"r{i:02d}.age", f"name{i:02d}\nvalue{i:02d}".encode())
@@ -2483,18 +2533,30 @@ def main():
     if ARGS.measure:
         measure()
         return
-    for name, fn, only in SCENARIOS:
+    packaged_mode = set(ARGS.impls) == {"packaged"}
+    for name, fn, only, not_for in SCENARIOS:
         if ARGS.only and ARGS.only not in name:
             continue
         if only == "interop":
-            if not {"go", "haskell"} <= set(ARGS.impls):
-                RESULTS.append((name, "both", "SKIP", "needs both implementations"))
+            if packaged_mode:
+                RESULTS.append((name, "both", "N/A", "packaged mode runs only the packaged wrapper; interop needs --haskell and --go"))
                 continue
-            envs = {k: Env(k, v) for k, v in ARGS.impls.items()}
+            missing = {"go", "haskell"} - set(ARGS.impls)
+            if missing:
+                RESULTS.append((name, "both", "SKIP", "needs both implementations; missing " + ", ".join(sorted(missing))))
+                continue
+            envs = {k: Env(k, v) for k, v in ARGS.impls.items() if k in ("go", "haskell")}
             run_one(name, "both", lambda: fn(envs))
+            continue
+        if only == "packaged" and "packaged" not in ARGS.impls:
+            RESULTS.append((name, "packaged", "N/A", "needs --packaged"))
             continue
         for impl, binary in impls():
             if (only == "packaged") != (impl == "packaged"):
+                RESULTS.append((name, impl, "N/A", "scenario runs against --haskell/--go" if impl == "packaged" else "packaged-only scenario"))
+                continue
+            if impl in not_for:
+                RESULTS.append((name, impl, "N/A", not_for[impl]))
                 continue
             env = Env(impl, binary)
             run_one(name, impl, lambda: fn(env))
@@ -2504,19 +2566,26 @@ def main():
         if status != "PASS":
             line += f": {detail}"
         print(line)
-    counts = {s: sum(1 for r in RESULTS if r[2] == s) for s in ("PASS", "FAIL", "DIFF", "SKIP")}
-    print("SUMMARY " + " ".join(f"{k}={v}" for k, v in counts.items()))
+    counts = {s: sum(1 for r in RESULTS if r[2] == s) for s in ("PASS", "FAIL", "DIFF", "SKIP", "N/A")}
+    print("SUMMARY " + " ".join(f"{k.replace('/', '')}={v}" for k, v in counts.items()))
     sys.exit(1 if failed else 0)
 
 
 def run_one(name, impl, thunk):
+    CHECKS[0] = 0
     try:
         thunk()
-        RESULTS.append((name, impl, "PASS", ""))
+    except NotApplicable as e:
+        status, detail = ("N/A", str(e)) if CHECKS[0] == 0 else ("FAIL", "declared not applicable after asserting: " + str(e))
+    except Skipped as e:
+        status, detail = "SKIP", str(e)
     except CheckFailed as e:
-        RESULTS.append((name, impl, "FAIL", repr(e.args[0])[:1500]))
+        status, detail = "FAIL", repr(e.args[0])[:1500]
     except Exception:
-        RESULTS.append((name, impl, "FAIL", traceback.format_exc()[-1500:]))
+        status, detail = "FAIL", traceback.format_exc()[-1500:]
+    else:
+        status, detail = ("PASS", "") if CHECKS[0] > 0 else ("FAIL", "no assertion executed")
+    RESULTS.append((name, impl, status, detail))
 
 
 def preflight():

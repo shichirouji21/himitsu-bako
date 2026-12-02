@@ -80,7 +80,10 @@ executable himitsu-bako
   import:           shared
   hs-source-dirs:   app
   main-is:          Main.hs
-  ghc-options:      -threaded -rtsopts "-with-rtsopts=-N1"
+  -- ignoreAll: the runtime takes no options from the command line or
+  -- GHCRTS, so tokens such as +RTS or --RTS reach the program as ordinary
+  -- arguments, as they do for the Go release.
+  ghc-options:      -threaded -rtsopts=ignoreAll "-with-rtsopts=-N1"
   build-depends:
     , base
     , himitsu-bako
