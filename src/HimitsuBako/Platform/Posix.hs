@@ -38,6 +38,8 @@ module HimitsuBako.Platform.Posix
   , nullDevicePath
   , randomBytes
   , detachProcess
+  , createInputPipe
+  , boundDescriptorLimit
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -88,6 +90,10 @@ import System.Posix.IO
 import System.Posix.Signals (Handler (..), installHandler, raiseSignal, sigHUP, sigINT, sigTERM)
 import System.Posix.Types (Fd (..))
 import System.Posix.Unistd (fileSynchronise)
+import System.Posix.Resource (Resource (..), ResourceLimit (..), ResourceLimits (..), getResourceLimit, setResourceLimit)
+import qualified System.Posix.IO as PIO
+import GHC.IO.FD (mkFD)
+import GHC.IO.Handle.FD (mkHandleFromFD)
 import System.Process (CreateProcess (..))
 import System.Posix.User (getEffectiveUserID)
 
@@ -410,3 +416,38 @@ randomBytes n = do
 -- signals and hangup do not reach it.
 detachProcess :: CreateProcess -> CreateProcess
 detachProcess cp = cp {new_session = True}
+
+-- | A pipe for a child's standard input. The child's read end is an
+-- ordinary blocking descriptor; the parent's write end is non-blocking, so
+-- writes wait in GHC's I/O manager and stay interruptible: cancelling a
+-- feeder never hangs on a child that stops reading.
+createInputPipe :: IO (Handle, Handle)
+createInputPipe = do
+  (r, w) <- PIO.createPipe
+  PIO.setFdOption w PIO.NonBlockingRead True
+  readH <- fdToHandle r
+  (fd, ty) <- mkFD (fromIntegral w) WriteMode Nothing False True
+  writeH <- mkHandleFromFD fd ty "<child input>" WriteMode False Nothing
+  pure (readH, writeH)
+
+-- | The process library closes every descriptor below the soft
+-- RLIMIT_NOFILE in each child before exec (process 1.6.26 loops up to
+-- sysconf(_SC_OPEN_MAX), cached at the first spawn). With the large soft
+-- limits some systems set (524288 observed) that costs about 130 ms per
+-- tool run. Lower the soft limit to 4096 when it is higher, before the
+-- first spawn; it is never raised and the hard limit is untouched, so a
+-- child can still raise its own. Failure leaves the limit as it was.
+boundDescriptorLimit :: IO ()
+boundDescriptorLimit = do
+  r <- try $ do
+    lim <- getResourceLimit ResourceOpenFiles
+    let bounded = lim {softLimit = ResourceLimit descriptorBound}
+    case softLimit lim of
+      ResourceLimit n | n > descriptorBound -> setResourceLimit ResourceOpenFiles bounded
+      ResourceLimitInfinity -> setResourceLimit ResourceOpenFiles bounded
+      _ -> pure ()
+  case r of
+    Left (_ :: IOException) -> pure ()
+    Right () -> pure ()
+  where
+    descriptorBound = 4096

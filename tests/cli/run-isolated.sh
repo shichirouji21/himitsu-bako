@@ -14,15 +14,17 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 haskell=""
 go=""
+packaged=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --haskell) haskell=$(readlink -f "$2"); shift 2 ;;
     --go) go=$(readlink -f "$2"); shift 2 ;;
+    --packaged) packaged="$2"; shift 2 ;;
     *) args+=("$1"); shift ;;
   esac
 done
-[ -n "$haskell" ] || [ -n "$go" ] || { echo "need --haskell and/or --go" >&2; exit 2; }
+[ -n "$haskell" ] || [ -n "$go" ] || [ -n "$packaged" ] || { echo "need --haskell, --go or --packaged" >&2; exit 2; }
 
 resolve() { local p; p=$(command -v "$1") || { echo "missing tool: $1" >&2; exit 2; }; readlink -f "$p"; }
 bwrap=$(resolve bwrap)
@@ -39,6 +41,15 @@ mkdir "$scratch/bin"
 [ -n "$go" ] && cp "$go" "$scratch/bin/go-himitsu-bako"
 cp "$here/harness.py" "$scratch/harness.py"
 
+# Read-only fixture: an existing store whose permissive directories cannot
+# be tightened inside the sandbox (synthetic identity and record).
+fixture="$scratch/ro-store"
+mkdir -p "$fixture/secrets"
+"$keygen" 2>/dev/null | grep '^AGE-SECRET-KEY-1' > "$fixture/identity.txt"
+chmod 600 "$fixture/identity.txt"
+printf 'fixture\nread-only fixture value' | "$age" -e -r "$("$keygen" -y "$fixture/identity.txt")" > "$fixture/secrets/fixture.age"
+chmod 755 "$fixture" "$fixture/secrets"
+
 binds=(--ro-bind /nix /nix)
 for d in /usr /bin /lib /lib64 /etc/alternatives; do
   [ -e "$d" ] && binds+=(--ro-bind "$d" "$d")
@@ -47,11 +58,13 @@ done
 impl_args=()
 [ -n "$haskell" ] && impl_args+=(--impl "haskell=$scratch/bin/haskell-himitsu-bako")
 [ -n "$go" ] && impl_args+=(--impl "go=$scratch/bin/go-himitsu-bako")
+# The packaged wrapper is used in place (it execs its store neighbour).
+[ -n "$packaged" ] && impl_args+=(--impl "packaged=$packaged")
 
 "$bwrap" --unshare-all --die-with-parent "${binds[@]}" \
-  --tmpfs /tmp --tmpfs /run --proc /proc --dev /dev --bind "$scratch" "$scratch" \
+  --tmpfs /tmp --tmpfs /run --proc /proc --dev /dev --bind "$scratch" "$scratch" --ro-bind "$fixture" "$fixture" \
   --chdir "$scratch" --clearenv \
   --setenv PATH /nonexistent --setenv HOME "$scratch/home" --setenv LANG C.UTF-8 \
   "$python" -I "$scratch/harness.py" --scratch "$scratch" \
-  --python "$python" --age "$age" --age-keygen "$keygen" --fzf "$fzf" \
+  --python "$python" --age "$age" --age-keygen "$keygen" --fzf "$fzf" --ro-store "$fixture" \
   "${impl_args[@]}" "${args[@]}"

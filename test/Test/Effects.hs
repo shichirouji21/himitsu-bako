@@ -9,9 +9,10 @@ import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, throwIO, try)
 import Control.Monad (forM_)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import Data.Maybe (fromMaybe, isJust)
 import GHC.Clock (getMonotonicTimeNSec)
-import Control.Concurrent.Async (wait, withAsync)
+import Control.Concurrent.Async (cancel, wait, withAsync)
 import HimitsuBako.Age
 import HimitsuBako.Backend (Backend (..), Session (..))
 import HimitsuBako.Clipboard (ClipboardEnv (..), writeWith)
@@ -112,6 +113,20 @@ processTests =
           Left TimedOut -> pure ()
           _ -> assertFailure "expected a timeout"
         assertBool ("took " ++ show secs) (secs < 5)
+    , testCase "a cancelled run leaves no descriptor and no unreaped child while its caller survives" $ withTemp $ \d -> do
+        sh <- program "sh"
+        sleep <- program "sleep"
+        let pidFile = d </> "pid"
+        fdsBefore <- openDescriptors
+        withAsync
+          (runTool (spec sh ["-c", "echo $$ > " ++ pidFile ++ "; exec " ++ sleep ++ " 30"]) {specInput = FeedBytes (B.replicate 2080000 65), specErrors = CaptureErrors})
+          $ \running -> do
+            waitForFile pidFile
+            cancel running
+        pid <- readPid pidFile
+        fdsAfter <- openDescriptors
+        fdsAfter @?= fdsBefore
+        processState pid >>= (@?= Nothing)
     , testCase "a missing program is a launch failure" $ do
         r <- runTool (spec "/nonexistent/hb-tool" [])
         case r of
@@ -367,8 +382,39 @@ logLines fake = do
   s <- readFile (fakeLog fake)
   length s `seq` pure (lines s)
 
-openDescriptors :: IO [FilePath]
-openDescriptors = listDirectory "/proc/self/fd"
+-- | A worker started through a wrapper that records its pid.
+pidWrapper :: FakeClipboard -> IO FilePath
+pidWrapper fake = do
+  sh <- program "sh"
+  exe <- worker
+  let wrapper = fakeContents fake ++ ".wrapper"
+  writeFile wrapper ("#!" ++ sh ++ "\necho $$ > " ++ fakeContents fake ++ ".pid\nexec " ++ exe ++ " \"$@\"\n")
+  setFileMode wrapper 0o700
+  pure wrapper
+
+workerPid :: FakeClipboard -> IO String
+workerPid fake = readPid (fakeContents fake ++ ".pid")
+
+waitForFile :: FilePath -> IO ()
+waitForFile p = do
+  ok <- doesFileExist p
+  if ok
+    then do
+      contents <- B.readFile p
+      if B.null contents then threadDelay 10000 >> waitForFile p else pure ()
+    else threadDelay 10000 >> waitForFile p
+
+-- | A pid written by a helper script, read strictly.
+readPid :: FilePath -> IO String
+readPid p = filter (`notElem` ("\n" :: String)) . BC.unpack <$> B.readFile p
+
+-- | Open descriptors with their targets, excluding the directory stream
+-- used to list them.
+openDescriptors :: IO [(FilePath, FilePath)]
+openDescriptors = do
+  fds <- listDirectory "/proc/self/fd"
+  targets <- mapM (\f -> fmap (f,) <$> (try (getSymbolicLinkTarget ("/proc/self/fd" </> f)) :: IO (Either IOError FilePath))) fds
+  pure [t | Right t <- targets]
 
 -- | The single-letter state from /proc/PID/stat, or Nothing when gone.
 processState :: String -> IO (Maybe Char)
@@ -421,22 +467,31 @@ cleanerTests =
         threadDelay 2500000
         B.readFile (fakeContents fake) >>= (@?= "")
     , testCase "cancellation after all bytes arrived but before commit: worker never acts" $ withFakeClipboard $ \fake -> do
-        exe <- worker
+        wrapper <- pidWrapper fake
         B.writeFile (fakeContents fake) "secret"
-        r <- try (scheduleClear (hooksFor fake) {afterReady = throwIO Cancel} exe WaylandClipboard 1 "secret")
+        fdsBefore <- openDescriptors
+        r <- try (scheduleClear (hooksFor fake) {afterReady = throwIO Cancel} wrapper WaylandClipboard 1 "secret")
         case r of
           Left Cancel -> pure ()
           Right o -> assertFailure ("expected cancellation, got " ++ show o)
+        openDescriptors >>= (@?= fdsBefore)
+        workerPid fake >>= processState >>= (@?= Nothing)
         threadDelay 2000000
         B.readFile (fakeContents fake) >>= (@?= "secret")
         logLines fake >>= (@?= [])
     , testCase "cancellation immediately after commit: worker stays independent and clears" $ withFakeClipboard $ \fake -> do
-        exe <- worker
+        wrapper <- pidWrapper fake
         B.writeFile (fakeContents fake) "secret"
-        r <- try (scheduleClear (hooksFor fake) {afterCommit = throwIO Cancel} exe WaylandClipboard 1 "secret")
+        fdsBefore <- openDescriptors
+        r <- try (scheduleClear (hooksFor fake) {afterCommit = throwIO Cancel} wrapper WaylandClipboard 1 "secret")
         case r of
           Left Cancel -> pure ()
           Right o -> assertFailure ("expected cancellation, got " ++ show o)
+        -- The confirmation pipe is ours to close even when cancelled.
+        fdsAfter <- openDescriptors
+        assertBool ("descriptors left: " ++ show (length fdsAfter - length fdsBefore)) (length fdsAfter <= length fdsBefore)
+        state <- workerPid fake >>= processState
+        assertBool ("committed worker must keep running, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
         threadDelay 2000000
         B.readFile (fakeContents fake) >>= (@?= "")
     , testCase "a worker that cannot start is reported, not armed" $ withFakeClipboard $ \fake -> do
@@ -478,7 +533,7 @@ cleanerTests =
           other -> assertFailure (show other)
         fdsAfter <- openDescriptors
         fdsAfter @?= fdsBefore
-        pid <- filter (/= '\n') <$> readFile pidFile
+        pid <- readPid pidFile
         gone <- not <$> doesDirectoryExist ("/proc" </> pid)
         assertBool ("worker " ++ pid ++ " must be reaped") gone
     , testCase "a committed worker is left running and our pipe ends are closed" $ withFakeClipboard $ \fake -> do
@@ -493,7 +548,7 @@ cleanerTests =
         scheduleClear (hooksFor fake) wrapper WaylandClipboard 1 "secret" >>= (@?= Armed)
         fdsAfter <- openDescriptors
         fdsAfter @?= fdsBefore
-        pid <- filter (/= '\n') <$> readFile pidFile
+        pid <- readPid pidFile
         state <- processState pid
         assertBool ("worker must still run, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
         threadDelay 2000000
@@ -520,7 +575,7 @@ cleanerTests =
         either (assertFailure . show) pure r
         assertBool ("write waited for the owner: " ++ show secs) (secs < 1.5)
         B.readFile (d </> "selection") >>= (@?= "value")
-        pid <- filter (/= '\n') <$> readFile owner
+        pid <- readPid owner
         state <- processState pid
         assertBool ("owner must still serve the selection, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
     , testCase "the comparison bytes appear in no argument or environment of the worker" $ withFakeClipboard $ \fake -> do

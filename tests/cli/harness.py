@@ -141,6 +141,19 @@ class Env:
             f.write(tool_script(body))
         os.chmod(path, 0o700)
 
+    def use_fake_age(self):
+        self.remove_tool("age")
+        self.add_tool("age", FAKE_AGE)
+        self.env["REAL_AGE"] = ARGS.age
+
+    def spawn(self, args, stdin=b"", extra=None):
+        p = subprocess.Popen([self.binary, *args], env=dict(self.env, **(extra or {})), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.dir)
+        if stdin:
+            p.stdin.write(stdin)
+        p.stdin.close()
+        return p
+
     def remove_tool(self, name):
         os.unlink(os.path.join(self.tools, name))
 
@@ -209,6 +222,9 @@ class Env:
         line = [l for l in key.splitlines() if l.startswith(b"AGE-SECRET-KEY-1")][0]
         fd = os.open(self.identity(), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.write(fd, line + b"\n")
+        os.close(fd)
+        fd = os.open(os.path.join(self.store, "recipient.txt"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, self.recipient().encode() + b"\n")
         os.close(fd)
 
     def put_record(self, filename, payload, armor=False):
@@ -778,9 +794,27 @@ sys.exit(0)
 """
 
 FAKE_AGE = """
+import time
 mode = os.environ.get('FAKE_AGE_MODE', '')
 real = os.environ['REAL_AGE']
+def hold(prefix):
+    ready, go = os.environ.get(prefix + '_READY'), os.environ.get(prefix + '_GO')
+    if ready and go:
+        open(ready, 'a').write(str(os.getpid()) + '\\n')
+        while not os.path.exists(go):
+            time.sleep(0.02)
+if '--decrypt' in sys.argv[1:]:
+    counter = os.environ.get('FAKE_AGE_DECRYPT_COUNT')
+    if counter:
+        n = int(open(counter).read() or '0') if os.path.exists(counter) else 0
+        open(counter, 'w').write(str(n + 1))
+        if n >= int(os.environ.get('FAKE_AGE_FAIL_AFTER', '1000000')):
+            sys.stdin.buffer.read()
+            sys.stderr.write('age: error: read failure injected by the test\\n')
+            sys.exit(1)
+    hold('FAKE_AGE_HOLD_DECRYPT')
 if '--encrypt' in sys.argv[1:] or '-e' in sys.argv[1:]:
+    hold('FAKE_AGE_HOLD_ENCRYPT')
     if mode == 'encrypt-partial-success':
         os.read(0, 1)
         sys.stdout.buffer.write(b'age-encryption.org/v1\\n-> X25519 partial\\n')
@@ -885,6 +919,699 @@ def _(env):
 
 
 # --------------------------------------------------------------------------
+# Scenarios: store safety (H3)
+
+def wait_for(path, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(path):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def mode_of(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def go_reveal(env, name):
+    """Recover a value with the pinned Go baseline, if it is part of the run."""
+    go = ARGS.impls.get("go")
+    if not go:
+        return None
+    env.set_clip(b"")
+    p = subprocess.run([go, "--timeout=0", os.fsdecode(name)], env=env.env, capture_output=True, timeout=30, cwd=env.dir)
+    return env.get_clip() if p.returncode == 0 else ("error", p.returncode, p.stderr)
+
+
+def snapshot_store(env):
+    out = {}
+    for d, dirs, files in os.walk(env.store):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            st = os.lstat(p)
+            if stat.S_ISLNK(st.st_mode):
+                out[p] = ("link", os.readlink(p))
+            elif stat.S_ISREG(st.st_mode):
+                out[p] = ("file", stat.S_IMODE(st.st_mode), open(p, "rb").read())
+            elif stat.S_ISDIR(st.st_mode):
+                out[p] = ("dir", stat.S_IMODE(st.st_mode))
+            else:
+                out[p] = ("other", stat.S_IFMT(st.st_mode))
+    return out
+
+
+@scenario("recipient refresh: missing and stale files are rewritten from the identity")
+def _(env):
+    env.save(b"a", b"1")
+    rec = os.path.join(env.store, "recipient.txt")
+    os.unlink(rec)
+    r, clip = env.reveal(b"a")
+    check(r.code == 0 and clip == b"1" and not os.path.exists(rec), "reveal must not need the recipient")
+    check(env.save(b"b", b"2").code == 0, "save without recipient")
+    check(open(rec).read() == env.recipient() + "\n", "recipient recreated")
+    open(rec, "w").write("age1stale\n")
+    check(env.save(b"c", b"3").code == 0, "save with stale recipient")
+    check(open(rec).read() == env.recipient() + "\n", "stale recipient replaced")
+    check(mode_of(rec) == 0o600, oct(mode_of(rec)))
+
+
+@scenario("special recipient or identity entries fail safely without blocking")
+def _(env):
+    env.save(b"dup", b"one")
+    env.put_record("zz.age", b"dup\nold")
+    before = snapshot_store(env)
+    rec = os.path.join(env.store, "recipient.txt")
+    os.unlink(rec)
+    os.mkfifo(rec, 0o600)
+    r, clip = env.reveal(b"dup")
+    check(r.code == 0 and clip == b"one", ("reveal with FIFO recipient", r))
+    try:
+        r = env.save(b"dup", b"two")
+    except subprocess.TimeoutExpired:
+        if env.impl == "go":
+            note_difference("FIFO recipient", env.impl, "baseline save blocks opening a FIFO recipient")
+            return
+        raise CheckFailed("save blocked on a FIFO recipient")
+    if env.impl == "go":
+        note_difference("FIFO recipient", env.impl, f"baseline save exit {r.code}")
+        return
+    check(r.code == 1 and b"not a regular file" in r.err, r)
+    after = snapshot_store(env)
+    after.pop(rec)
+    before.pop(rec)
+    check(after == before, "nothing published or cleaned up")
+    os.unlink(rec)
+    ident = env.identity()
+    os.rename(ident, ident + ".aside")
+    os.mkfifo(ident, 0o600)
+    for args, stdin in ((["--timeout=0", "dup"], b""), (["-s"], b"x\n")):
+        try:
+            r = env.run(args, stdin=stdin, timeout=10)
+        except subprocess.TimeoutExpired:
+            raise CheckFailed(f"{args} blocked on a FIFO identity")
+        check(r.code == 1 and b"not a regular file" in r.err, (args, r))
+    os.unlink(ident)
+    os.rename(ident + ".aside", ident)
+
+
+@scenario("special ciphertext entries are skipped without blocking; links to records work")
+def _(env):
+    env.init_store()
+    os.mkfifo(os.path.join(env.secrets, "a-fifo.age"), 0o600)
+    os.symlink("a-fifo.age", os.path.join(env.secrets, "b-link-to-fifo.age"))
+    os.mkdir(os.path.join(env.secrets, "c-dir.age"))
+    real = env.put_record("target.bin", b"linked\nL")
+    os.symlink("target.bin", os.path.join(env.secrets, "d-link.age"))
+    env.put_record("e.age", b"plain\nP")
+    if env.impl == "go":
+        note_difference("special ciphertext entries", env.impl, "baseline opens matching special files (can block)")
+        return
+    for name, want in ((b"plain", b"P"), (b"linked", b"L")):
+        r, clip = env.reveal(name)
+        check(r.code == 0 and clip == want, (name, r))
+    r = env.pick(["--timeout=0"], b"plain")
+    check(r.code == 0 and env.get_clip() == b"P", r)
+    for n in ("a-fifo.age", "b-link-to-fifo.age", "c-dir.age"):
+        check(f'skipping unreadable secret file "{os.path.join(env.secrets, n)}"'.encode() in r.err, (n, r.err))
+    r = env.save(b"plain", b"P2")
+    check(r.code == 0, r)
+    r = env.save(b"another", b"A")
+    check(r.code == 0, ("lock released after scan", r))
+    check(open(real, "rb").read() != b"" and env.decrypt(real) == b"linked\nL", "link target untouched")
+
+
+@scenario("permissive owned directories are tightened before the first file")
+def _(env):
+    os.makedirs(env.secrets)
+    os.chmod(env.store, 0o755)
+    os.chmod(env.secrets, 0o755)
+    if env.impl == "haskell":
+        env.use_fake_age()
+        ready, go_on = os.path.join(env.dir, "enc-ready"), os.path.join(env.dir, "enc-go")
+        env.set_clip(b"v")
+        p = env.spawn(["-s"], stdin=b"n\n", extra={"FAKE_AGE_HOLD_ENCRYPT_READY": ready, "FAKE_AGE_HOLD_ENCRYPT_GO": go_on})
+        check(wait_for(ready), "encryption never started")
+        check(mode_of(env.store) == 0o700 and mode_of(env.secrets) == 0o700, "dirs private before publication")
+        stages = [n for n in os.listdir(env.secrets) if n.startswith(".himitsu-bako-")]
+        check(len(stages) == 1 and mode_of(os.path.join(env.secrets, stages[0])) == 0o600, stages)
+        check(mode_of(env.identity()) == 0o600, "identity private")
+        open(go_on, "w").close()
+        out, err = p.communicate(timeout=30)
+        check(p.returncode == 0, err)
+    else:
+        check(env.save(b"n", b"v").code == 0, "go save")
+        check(mode_of(env.store) == 0o700 and mode_of(env.secrets) == 0o700, "go chmods")
+    r, clip = env.reveal(b"n")
+    check(r.code == 0 and clip == b"v", r)
+
+
+@scenario("a held candidate stage is invisible; a leading-dot legacy record is visible")
+def _(env):
+    if env.impl == "go":
+        return
+    env.save(b"existing", b"E")
+    env.put_record(".legacy.age", b"legacy\nG")
+    env.use_fake_age()
+    ready, go_on = os.path.join(env.dir, "enc-ready"), os.path.join(env.dir, "enc-go")
+    env.set_clip(b"held value")
+    p = env.spawn(["-s"], stdin=b"held\n", extra={"FAKE_AGE_HOLD_ENCRYPT_READY": ready, "FAKE_AGE_HOLD_ENCRYPT_GO": go_on})
+    check(wait_for(ready), "encryption never started")
+    stages = [n for n in os.listdir(env.secrets) if n.startswith(".himitsu-bako-")]
+    check(len(stages) == 1, stages)
+    r, clip = env.reveal(b"legacy")
+    check(r.code == 0 and clip == b"G", r)
+    r, _ = env.reveal(b"held")
+    check(is_error(r, b"was not found"), r)
+    r = env.pick(["--timeout=0"], b"legacy")
+    rows = open(env.fzf_log, "rb").read()
+    check(r.code == 0 and b"held" not in rows and stages[0].encode() not in rows and b"legacy" in rows, (r, rows))
+    go_bin = ARGS.impls.get("go")
+    if go_bin:
+        r2 = subprocess.run([go_bin, "--timeout=0", "legacy"], env=env.env, capture_output=True, timeout=30)
+        check(r2.returncode == 0, ("Go reads the legacy dotted record", r2.stderr))
+    open(go_on, "w").close()
+    out, err = p.communicate(timeout=30)
+    check(p.returncode == 0 and not [n for n in os.listdir(env.secrets) if n.startswith(".himitsu-bako-")], err)
+
+
+@scenario("redirected managed directories: private targets used as is, permissive ones refused")
+def _(env):
+    for which in ("root", "secrets"):
+        base = os.path.join(env.dir, which + "-target")
+        for perm in (0o700, 0o755):
+            target = f"{base}-{oct(perm)}"
+            os.makedirs(target)
+            os.chmod(target, perm)
+            store = os.path.join(env.dir, f"store-{which}-{oct(perm)}")
+            if which == "root":
+                os.symlink(target, store)
+            else:
+                os.makedirs(store, mode=0o700)
+                os.symlink(target, os.path.join(store, "secrets"))
+                if perm == 0o700:
+                    # A redirected secrets directory needs an existing private identity.
+                    key = subprocess.run([ARGS.age_keygen], capture_output=True, check=True).stdout
+                    fd = os.open(os.path.join(store, "identity.txt"), os.O_WRONLY | os.O_CREAT, 0o600)
+                    os.write(fd, [l for l in key.splitlines() if l.startswith(b"AGE-SECRET-KEY-1")][0] + b"\n")
+                    os.close(fd)
+            env.set_clip(b"v")
+            r = env.run(["-s"], stdin=b"n\n", extra={"SECRET_STORE_DIR": store})
+            if env.impl == "go":
+                continue
+            check(mode_of(target) == perm, (which, oct(perm), "target mode changed"))
+            if perm == 0o700:
+                check(r.code == 0, (which, r))
+            else:
+                check(r.code == 1 and b"not private" in r.err, (which, r))
+                check(os.listdir(target) == [], (which, os.listdir(target)))
+    if env.impl == "go":
+        note_difference("redirected permissive directory", env.impl, "baseline chmods through the redirect and saves")
+
+
+@scenario("a directory that cannot be made private is refused with data intact")
+def _(env):
+    ro = ARGS.ro_store
+    if not ro:
+        RESULTS.append(("a directory that cannot be made private", env.impl, "SKIP", "no read-only fixture"))
+        return
+    env.env["SECRET_STORE_DIR"] = ro
+    env.store = ro
+    before = snapshot_store(env)
+    r, clip = env.reveal(b"fixture")
+    check(r.code == 0 and clip == b"read-only fixture value", ("read access preserved", r))
+    env.set_clip(b"new")
+    r = env.run(["-s"], stdin=b"fixture\n")
+    if env.impl == "haskell":
+        check(r.code == 1 and b"not private" in r.err, r)
+    else:
+        check(r.code != 0, r)
+    check(snapshot_store(env) == before, "store changed")
+
+
+@scenario("recipient aliases: forward aliases never change the identity; reverse dependencies refused")
+def _(env):
+    env.save(b"old", b"recoverable")
+    ident = env.identity()
+    rec = os.path.join(env.store, "recipient.txt")
+    key_bytes = open(ident, "rb").read()
+    for kind in ("hard", "symbolic"):
+        os.unlink(rec)
+        if kind == "hard":
+            os.link(ident, rec)
+        else:
+            os.symlink("identity.txt", rec)
+        r = env.save(b"new-" + kind.encode(), b"x")
+        if env.impl == "go":
+            if open(ident, "rb").read() != key_bytes:
+                note_difference("recipient alias", env.impl, f"baseline truncated the identity through a {kind} recipient alias")
+                return
+            continue
+        check(open(ident, "rb").read() == key_bytes and os.path.isfile(ident), (kind, "identity changed"))
+        if env.impl == "haskell":
+            check(r.code == 0 and not os.path.islink(rec) and open(rec).read() == env.recipient() + "\n", (kind, r))
+            g = go_reveal(env, b"old")
+            check(g in (None, b"recoverable"), ("Go recovers the old record", kind, g))
+    if env.impl == "go":
+        note_difference("recipient alias", env.impl, "baseline truncates through the alias (identity overwritten)")
+        return
+    # Reverse: the identity entry depends on the recipient entry.
+    os.unlink(rec)
+    os.rename(ident, rec)
+    os.symlink("recipient.txt", ident)
+    rec_bytes = open(rec, "rb").read()
+    r = env.save(b"another", b"y")
+    check(r.code == 1 and b"depends on it through a link" in r.err, r)
+    check(open(rec, "rb").read() == rec_bytes and os.path.islink(ident), "recipient entry preserved")
+    r, clip = env.reveal(b"old")
+    check(r.code == 0 and clip == b"recoverable", r)
+    os.unlink(ident)
+    os.rename(rec, ident)
+    # Reverse: a managed ciphertext entry depends on the recipient entry.
+    path = os.path.join(env.secrets, env.records()[0])
+    payload = open(path, "rb").read()
+    os.unlink(path)
+    open(rec, "wb").write(payload)
+    os.symlink(os.path.join("..", "recipient.txt"), path)
+    r = env.save(b"third", b"z")
+    check(r.code == 1 and b"depends on it through a link" in r.err, r)
+    check(open(rec, "rb").read() == payload, "ciphertext behind the recipient entry preserved")
+
+
+@scenario("symbolic dependents block rename and delete; hard links stay independent")
+def _(env):
+    env.init_store()
+    env.put_record("a.age", b"base\nA")
+    os.symlink("a.age", os.path.join(env.secrets, "b.age"))
+    env.put_record("d.age", b"solo\nD")
+    os.link(os.path.join(env.secrets, "d.age"), os.path.join(env.secrets, "c-hard.bak"))
+    before = open(os.path.join(env.secrets, "a.age"), "rb").read()
+    r = env.pick(["-r"], b"base", stdin=b"renamed\n")
+    if env.impl == "go":
+        note_difference("symbolic dependents", env.impl, "baseline rewrites the target and changes its dependent")
+        return
+    check(r.code == 1 and b"depends on" in r.err, r)
+    r = env.pick(["-d"], b"base")
+    check(r.code == 1 and b"depends on" in r.err, r)
+    check(open(os.path.join(env.secrets, "a.age"), "rb").read() == before and os.path.islink(os.path.join(env.secrets, "b.age")), "both preserved")
+    r = env.pick(["-r"], b"solo", stdin=b"solo-renamed\n")
+    check(r.code == 0, r)
+    check(env.decrypt(os.path.join(env.secrets, "c-hard.bak")) == b"solo\nD", "independent hard link keeps old bytes")
+
+
+@scenario("incomplete duplicate cleanup keeps the commit and reports it")
+def _(env):
+    env.init_store()
+    env.put_record("a.age", b"dup\nfirst")
+    env.put_record("b.age", b"dup\nsecond")
+    os.symlink("b.age", os.path.join(env.secrets, "c.age"))
+    r = env.save(b"dup", b"new")
+    if env.impl == "go":
+        return
+    check(r.code == 0 and b"Saved" in r.err and b"could not be removed" in r.err, r)
+    check(env.decrypt(os.path.join(env.secrets, "a.age")) == b"dup\nnew", "committed")
+    check(env.decrypt(os.path.join(env.secrets, "b.age")) == b"dup\nsecond", "dependent duplicate kept")
+    r, clip = env.reveal(b"dup")
+    check(r.code == 0 and clip == b"new", r)
+
+
+@scenario("a tool failure after earlier successful reads blocks publication and cleanup")
+def _(env):
+    if env.impl == "go":
+        return
+    env.init_store()
+    env.put_record("a.age", b"dup\none")
+    env.put_record("b.age", b"other\nO")
+    env.put_record("c.age", b"dup\ntwo")
+    env.use_fake_age()
+    before = snapshot_store(env)
+    counter = os.path.join(env.dir, "decrypts")
+    # Preparation validates via age-keygen; the commit scan decrypts a, b, c.
+    r = env.save(b"dup", b"new", extra={"FAKE_AGE_DECRYPT_COUNT": counter, "FAKE_AGE_FAIL_AFTER": "1"})
+    check(r.code == 1 and b"Saved" not in r.err, r)
+    check(snapshot_store(env) == before, "store changed after an infrastructure failure")
+    # Control: a record-local unreadable file does not block.
+    open(os.path.join(env.secrets, "0-garbage.age"), "wb").write(b"garbage")
+    r = env.save(b"dup", b"new")
+    check(r.code == 0, r)
+
+
+@scenario("concurrent saves and renames serialize on the effective directory")
+def _(env):
+    if env.impl == "go":
+        return
+    env.save(b"seed", b"S")
+    shared = env.secrets
+    root2 = os.path.join(env.dir, "root2")
+    os.makedirs(root2, mode=0o700)
+    os.symlink(shared, os.path.join(root2, "secrets"))
+    shutil.copy2(env.identity(), os.path.join(root2, "identity.txt"))
+    os.chmod(os.path.join(root2, "identity.txt"), 0o600)
+    env.use_fake_age()
+    ready, go_on = os.path.join(env.dir, "hold-ready"), os.path.join(env.dir, "hold-go")
+    env.set_clip(b"first value")
+    p1 = env.spawn(["-s"], stdin=b"same\n", extra={"FAKE_AGE_HOLD_ENCRYPT_READY": ready, "FAKE_AGE_HOLD_ENCRYPT_GO": go_on})
+    check(wait_for(ready), "first save never reached encryption")
+    env.set_clip(b"second value")
+    p2 = env.spawn(["-s"], stdin=b"same\n", extra={"SECRET_STORE_DIR": root2})
+    time.sleep(1.0)
+    check(p2.poll() is None, "second save must wait for the lock")
+    open(go_on, "w").close()
+    o1, e1 = p1.communicate(timeout=30)
+    o2, e2 = p2.communicate(timeout=60)
+    check(p1.returncode == 0 and p2.returncode == 0, (e1, e2))
+    same = [n for n in env.records() if (env.decrypt(os.path.join(shared, n)) or b"").startswith(b"same\n")]
+    check(len(same) == 1 and env.decrypt(os.path.join(shared, same[0])) == b"same\nsecond value", same)
+    # Competing renames to one new name: exactly one wins.
+    env.save(b"r1", b"1")
+    env.save(b"r2", b"2")
+    procs = [env.spawn(["-r"], stdin=b"target\n", extra={"FAKE_FZF_PICK": n.hex()}) for n in (b"r1", b"r2")]
+    results = [(p.wait(timeout=60), p.stderr.read()) for p in procs]
+    codes = sorted(c for c, _ in results)
+    check(codes == [0, 1] and any(b"already exists" in e for _, e in results), results)
+
+
+@scenario("independent roots cannot create a key for a shared redirected directory")
+def _(env):
+    if env.impl == "go":
+        return
+    shared = os.path.join(env.dir, "shared-secrets")
+    os.makedirs(shared, mode=0o700)
+    roots = []
+    for i in (1, 2):
+        root = os.path.join(env.dir, f"root{i}")
+        os.makedirs(root, mode=0o700)
+        os.symlink(shared, os.path.join(root, "secrets"))
+        roots.append(root)
+    for root in roots:
+        env.set_clip(b"v")
+        r = env.run(["-s"], stdin=b"n\n", extra={"SECRET_STORE_DIR": root})
+        check(r.code == 1 and b"is a redirect" in r.err, r)
+        check(not os.path.exists(os.path.join(root, "identity.txt")), "identity created")
+    check(os.listdir(shared) == [], os.listdir(shared))
+    # Positive control: an existing shared private key works through both.
+    key = subprocess.run([ARGS.age_keygen], capture_output=True, check=True).stdout
+    line = [l for l in key.splitlines() if l.startswith(b"AGE-SECRET-KEY-1")][0] + b"\n"
+    for root in roots:
+        fd = os.open(os.path.join(root, "identity.txt"), os.O_WRONLY | os.O_CREAT, 0o600)
+        os.write(fd, line)
+        os.close(fd)
+    env.set_clip(b"from one")
+    check(env.run(["-s"], stdin=b"shared\n", extra={"SECRET_STORE_DIR": roots[0]}).code == 0, "root1 save")
+    env.set_clip(b"")
+    r = env.run(["--timeout=0", "shared"], extra={"SECRET_STORE_DIR": roots[1]})
+    check(r.code == 0 and env.get_clip() == b"from one", r)
+
+
+@scenario("cancelling a first save at the prompt keeps one complete key")
+def _(env):
+    p = subprocess.Popen([env.binary, "-s"], env=env.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=env.dir)
+    check(wait_for(env.identity()), "identity not created before the prompt")
+    time.sleep(0.3)
+    p.send_signal(signal.SIGINT)
+    p.wait(timeout=10)
+    key = open(env.identity(), "rb").read()
+    check(key.startswith(b"AGE-SECRET-KEY-1") and key.endswith(b"\n"), "complete key")
+    check(env.save(b"n", b"v").code == 0, "next save")
+    check(open(env.identity(), "rb").read() == key, "same key used")
+
+
+def make_passphrase_record(out_path, plain_path):
+    """A genuine binary scrypt record made by the official age CLI, which
+    reads the passphrase from its terminal."""
+    import pty, select
+    open(plain_path, "wb").write(b"incompatible\nscrypt fixture")
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(ARGS.age, [ARGS.age, "-p", "-o", out_path, plain_path])
+    buf, sent = b"", 0
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        try:
+            rl, _, _ = select.select([fd], [], [], 0.1)
+            if rl:
+                buf += os.read(fd, 1024)
+        except OSError:
+            break
+        if buf.count(b":") > sent and sent < 2:
+            os.write(fd, b"synthetic disposable passphrase\r")
+            sent += 1
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+    else:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    data = open(out_path, "rb").read() if os.path.exists(out_path) else b""
+    check(data.startswith(b"age-encryption.org/v1\n-> scrypt "), ("scrypt fixture", buf[-200:]))
+
+
+@scenario("a passphrase-encrypted record is skipped without any prompt")
+def _(env):
+    import pty, select
+    env.init_store()
+    make_passphrase_record(os.path.join(env.secrets, "0-passphrase.age"), os.path.join(env.dir, "plain"))
+    env.put_record("1-readable.age", b"readable\nexact \x00 bytes\n")
+    before = open(os.path.join(env.secrets, "0-passphrase.age"), "rb").read()
+
+    def in_pty(args, stdin_text=b""):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(env.dir)
+            os.execve(env.binary, [env.binary, *args], env.env)
+        out = b""
+        if stdin_text:
+            time.sleep(0.5)
+            os.write(fd, stdin_text)
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            try:
+                rl, _, _ = select.select([fd], [], [], 0.1)
+                if rl:
+                    out += os.read(fd, 4096)
+            except OSError:
+                _, status = os.waitpid(pid, 0)
+                return os.waitstatus_to_exitcode(status), out
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                return os.waitstatus_to_exitcode(status), out
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return None, out
+
+    env.set_clip(b"")
+    code, out = in_pty(["--timeout=0", "readable"])
+    check(code == 0 and env.get_clip() == b"exact \x00 bytes\n" and b"passphrase" not in out.lower(), (code, out))
+    env.set_clip(b"overwritten")
+    code, out = in_pty(["-s"], b"readable\n")
+    check(code == 0 and b"passphrase" not in out.lower(), (code, out))
+    check(open(os.path.join(env.secrets, "0-passphrase.age"), "rb").read() == before, "incompatible record preserved")
+    g = go_reveal(env, b"readable")
+    check(g in (None, b"overwritten"), ("Go reads the overwrite", g))
+
+
+@scenario("non-UTF-8 names through every input path")
+def _(env):
+    name = b"bad-\xff-\xc3(-name"
+    check(env.save(name, b"value \xfe").code == 0, "prompt save")
+    r, clip = env.reveal(name)
+    check(r.code == 0 and clip == b"value \xfe", r)
+    env.save(b"plain", b"P")
+    r = env.pick(["--timeout=0"], name)
+    check(r.code == 0 and env.get_clip() == b"value \xfe", r)
+    r = env.pick(["-r"], name, stdin=b"renamed-\xfe\n")
+    check(r.code == 0 and b'"renamed-\\xfe"' in r.err, r)
+    r, clip = env.reveal(b"renamed-\xfe")
+    check(r.code == 0 and clip == b"value \xfe", r)
+    r = env.pick(["-d"], b"renamed-\xfe")
+    check(r.code == 0 and len(env.records()) == 1, r)
+
+
+# --------------------------------------------------------------------------
+# Scenarios: cleaner details (H4)
+
+@scenario("timeout zero spawns no cleaner; empty value without a reader writes once")
+def _(env):
+    env.save(b"n", b"v")
+    open(env.log, "w").close()
+    r = env.run(["--timeout=0", "n"])
+    time.sleep(0.5)
+    check(r.code == 0 and r.err == b"" and env.tool_log() == ["wl-copy "], (r, env.tool_log()))
+    env.put_record("e.age", b"empty\n")
+    env.remove_tool("wl-paste")
+    open(env.log, "w").close()
+    r = env.run(["--timeout=3", "empty"])
+    time.sleep(0.5)
+    if env.impl == "haskell":
+        check(r.code == 0 and r.err == b"" and env.tool_log() == ["wl-copy "], (r, env.tool_log()))
+    r = env.run(["--timeout=3", "n"])
+    if env.impl == "haskell":
+        check(r.code == 0 and b"will not be cleared automatically" in r.err, r)
+        note_difference("no matching reader", env.impl, "nonempty reveal warns instead of scheduling")
+
+
+TWO_LIFETIME_WRITER = r"""
+data = sys.stdin.buffer.read()
+with open(os.environ['FAKE_CLIP'], 'wb') as f:
+    f.write(data)
+pid = os.fork()
+if pid == 0:
+    os.setsid()
+    open(os.environ['FAKE_CLIP'] + '.owner', 'w').write(str(os.getpid()))
+    import time
+    time.sleep(4)
+    os._exit(0)
+sys.exit(0)
+"""
+
+
+@scenario("two-lifetime writer: the caller sees EOF while the owner keeps serving")
+def _(env):
+    env.save(b"n", b"v")
+    env.add_tool("wl-copy", TWO_LIFETIME_WRITER)
+    start = time.time()
+    p = subprocess.Popen([env.binary, "--timeout=1", "n"], env=env.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=env.dir)
+    out, err = p.communicate(timeout=10)
+    took = time.time() - start
+    owner = int(open(env.clip + ".owner").read())
+    alive = os.path.exists(f"/proc/{owner}") and open(f"/proc/{owner}/stat").read().split(")")[1].split()[0] != "Z"
+    if env.impl == "go":
+        note_difference("two-lifetime writer", env.impl, f"baseline returned after {took:.1f}s")
+        return
+    check(p.returncode == 0 and took < 2.0 and alive, (p.returncode, took, alive, err))
+    time.sleep(2.0)
+    check(env.get_clip() == b"", "cleaner cleared through the matching reader")
+
+
+BLOCKING_READER = r"""
+import time
+time.sleep(60)
+"""
+
+
+@scenario("a blocked reader in the cleaner is bounded and leaves the clipboard")
+def _(env):
+    if env.impl == "go":
+        return
+    env.save(b"n", b"v")
+    env.add_tool("wl-paste", BLOCKING_READER)
+    r = env.run(["--timeout=1", "n"])
+    check(r.code == 0 and b"Clipboard will be cleared in 1s." in r.err, r)
+    time.sleep(24)
+    check(env.get_clip() == b"v", "clipboard must stay")
+    leftovers = []
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            except OSError:
+                continue
+            if b"wl-paste" in cmd or b"internal-clipboard-cleaner" in cmd:
+                leftovers.append(cmd)
+    check(leftovers == [], leftovers)
+
+
+@scenario("the revealed value appears in no process argument or environment")
+def _(env):
+    marker = b"proc-marker-5d0e"
+    env.save(b"n", marker)
+    r = env.run(["--timeout=2", "n"])
+    check(r.code == 0, r)
+    found, scanned = [], 0
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        for f in ("cmdline", "environ"):
+            try:
+                data = open(f"/proc/{pid}/{f}", "rb").read()
+            except OSError:
+                continue
+            scanned += 1
+            if marker in data:
+                found.append((pid, f))
+    check(scanned > 0 and found == [], (scanned, found))
+    # Positive control for the detector.
+    p = subprocess.Popen(["/proc/self/exe", "-c", "import time; time.sleep(2)", marker.decode()], env={"M": marker.decode()})
+    time.sleep(0.2)
+    hit = marker in open(f"/proc/{p.pid}/cmdline", "rb").read()
+    p.kill()
+    p.wait()
+    check(hit, "detector control")
+    time.sleep(2.2)
+
+
+@scenario("store lock: a holder delays a save; holder death releases it")
+def _(env):
+    if env.impl == "go":
+        return
+    import fcntl
+    env.save(b"seed", b"S")
+    holder = subprocess.Popen(["/proc/self/exe", "-c", (
+        "import fcntl, os, sys, time\n"
+        f"fd = os.open({env.secrets!r}, os.O_RDONLY | os.O_DIRECTORY)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(120)\n")], stdout=subprocess.PIPE)
+    check(holder.stdout.readline().strip() == b"held", "holder")
+    env.set_clip(b"while held")
+    p = env.spawn(["-s"], stdin=b"waiting\n")
+    time.sleep(1.5)
+    check(p.poll() is None, "save must wait while the lock is held")
+    holder.kill()
+    holder.wait()
+    out, err = p.communicate(timeout=30)
+    check(p.returncode == 0, err)
+    r, clip = env.reveal(b"waiting")
+    check(r.code == 0 and clip == b"while held", r)
+
+
+@scenario("store lock: the wait is bounded")
+def _(env):
+    if env.impl == "go" or not ARGS.slow:
+        return
+    env.save(b"seed", b"S")
+    holder = subprocess.Popen(["/proc/self/exe", "-c", (
+        "import fcntl, os, time\n"
+        f"fd = os.open({env.secrets!r}, os.O_RDONLY | os.O_DIRECTORY)\n"
+        "fcntl.flock(fd, fcntl.LOCK_EX)\n"
+        "print('held', flush=True)\n"
+        "time.sleep(120)\n")], stdout=subprocess.PIPE)
+    holder.stdout.readline()
+    env.set_clip(b"x")
+    start = time.time()
+    r = env.run(["-s"], stdin=b"y\n", timeout=60)
+    took = time.time() - start
+    holder.kill()
+    holder.wait()
+    check(r.code == 1 and b"busy" in r.err and 29 < took < 40, (r, took))
+
+
+# --------------------------------------------------------------------------
+# Scenarios: the packaged wrapper over a controlled closure (H5)
+
+@scenario("packaged wrapper: parent and cleaner use the closure's controlled tools", only="packaged")
+def _(env):
+    r = env.run(["--version"])
+    check(r.code == 0 and r.out == b"himitsu-bako 1.1.0\n", r)
+    value = b"packaged\nmultiline value\n"
+    check(env.save(b"pkg", value).code == 0, "packaged save")
+    check(env.tool_log() == ["packaged-wl-paste --no-newline"], env.tool_log())
+    open(env.log, "w").close()
+    env.set_clip(b"")
+    r = env.run(["--timeout=1", "pkg"])
+    check(r.code == 0 and b"Clipboard will be cleared in 1s." in r.err and env.get_clip() == value, r)
+    time.sleep(2.5)
+    check(env.get_clip() == b"", "cleaner cleared after the parent exited")
+    check(env.tool_log() == ["packaged-wl-copy", "packaged-wl-paste --no-newline", "packaged-wl-copy"], env.tool_log())
+    open(env.log, "w").close()
+    env.run(["--timeout=1", "pkg"])
+    env.set_clip(b"changed by the user")
+    time.sleep(2.5)
+    check(env.get_clip() == b"changed by the user", "a changed selection is kept")
+    check(all(l.startswith("packaged-") for l in env.tool_log()), env.tool_log())
+
+
+# --------------------------------------------------------------------------
 # Scenarios: interoperability (both implementations required)
 
 @scenario("Go and Haskell read and update each other's stores", only="interop")
@@ -921,6 +1648,44 @@ def _(envs):
 
 # --------------------------------------------------------------------------
 
+def measure():
+    """Responsiveness: exact reveal (match last in discovery order) and
+    picker (full scan, substitute fzf choosing the first row) on synthetic
+    stores of several sizes, sequential, warm, median of N samples."""
+    import statistics
+    sizes = [int(x) for x in ARGS.measure.split(",")]
+    samples = 7
+    for size in sizes:
+        envs = {k: Env(k, v) for k, v in ARGS.impls.items() if k in ("go", "haskell")}
+        for env in envs.values():
+            env.init_store()
+            for i in range(size):
+                env.put_record(f"secret.{i:05d}.age", f"name-{i:05d}\nvalue-{i}".encode())
+        last = f"name-{size - 1:05d}"
+        for impl, env in envs.items():
+            for label, args, extra in (("exact", ["--timeout=0", last], {}),
+                                       ("picker", ["--timeout=0"], {"FAKE_FZF_PICK": b"name-00000".hex()})):
+                times = []
+                env.run(args, extra=extra)  # warm-up
+                for _ in range(samples):
+                    t0 = time.perf_counter()
+                    r = env.run(args, extra=extra)
+                    times.append((time.perf_counter() - t0) * 1000)
+                    check(r.code == 0, (impl, label, r))
+                agep = "n/a (library)"
+                if impl == "haskell":
+                    counter = os.path.join(env.dir, "count")
+                    env.use_fake_age()
+                    if os.path.exists(counter):
+                        os.unlink(counter)
+                    env.run(args, extra=dict(extra, FAKE_AGE_DECRYPT_COUNT=counter))
+                    agep = f"{int(open(counter).read())} age decrypt + 1 age-keygen"
+                    env.remove_tool("age")
+                    os.symlink(ARGS.age, os.path.join(env.tools, "age"))
+                print(f"MEASURE size={size} impl={impl} op={label} samples={samples} median_ms={statistics.median(times):.1f} "
+                      f"min_ms={min(times):.1f} max_ms={max(times):.1f} processes={agep}", flush=True)
+
+
 def main():
     global ARGS
     ap = argparse.ArgumentParser()
@@ -931,9 +1696,16 @@ def main():
     ap.add_argument("--fzf", required=True)
     ap.add_argument("--impl", action="append", default=[])
     ap.add_argument("-k", "--only", default="")
+    ap.add_argument("--ro-store", default="")
+    ap.add_argument("--scrypt-fixture", default="")
+    ap.add_argument("--slow", action="store_true")
+    ap.add_argument("--measure", default="")
     ARGS = ap.parse_args()
     ARGS.impls = dict(i.split("=", 1) for i in ARGS.impl)
     preflight()
+    if ARGS.measure:
+        measure()
+        return
     for name, fn, only in SCENARIOS:
         if ARGS.only and ARGS.only not in name:
             continue
@@ -945,6 +1717,8 @@ def main():
             run_one(name, "both", lambda: fn(envs))
             continue
         for impl, binary in impls():
+            if (only == "packaged") != (impl == "packaged"):
+                continue
             env = Env(impl, binary)
             run_one(name, impl, lambda: fn(env))
     failed = [r for r in RESULTS if r[2] == "FAIL"]

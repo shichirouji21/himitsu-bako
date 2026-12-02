@@ -26,7 +26,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Maybe (isNothing)
 import GHC.IO.Exception (IOErrorType (..), IOException (..))
-import HimitsuBako.Platform (forceKill, nullDevicePath)
+import HimitsuBako.Platform (forceKill, inputPipe, nullDevicePath)
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
 import GHC.IO.Handle (hDuplicate)
@@ -37,7 +37,6 @@ import System.Process
   , StdStream (..)
   , createProcess
   , getProcessExitCode
-  , createPipe
   , proc
   , terminateProcess
   , waitForProcess
@@ -134,7 +133,7 @@ runTool s0 =
       started <- try (createProcess cp)
       case started of
         Left e -> pure (Left (LaunchFailed e))
-        Right (_, mOut, mErr, ph) -> (`onException` reap ph) . restore $ do
+        Right (_, mOut, mErr, ph) -> (`onException` (closeAll [mOut, mErr] >> reap ph)) . restore $ do
           let bytesToFeed = case specInput s of
                 FeedBytes bytes -> bytes
                 NoInput -> B.empty
@@ -178,7 +177,7 @@ runTool s0 =
     withInput (FeedBytes _) act =
       bracket
         ( do
-            (readEnd, writeEnd) <- createPipe
+            (readEnd, writeEnd) <- inputPipe
             keep <- hDuplicate readEnd
             mapM_ (`hSetBinaryMode` True) [readEnd, writeEnd, keep]
             pure (readEnd, writeEnd, keep)
