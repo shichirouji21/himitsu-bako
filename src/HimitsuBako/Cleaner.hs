@@ -33,7 +33,7 @@ module HimitsuBako.Cleaner
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Exception (IOException, SomeException, mask, onException, try, uninterruptibleMask_)
-import Control.Monad (unless, void, when)
+import Control.Monad (void, when)
 import qualified Data.ByteString as B
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Maybe (isNothing)
@@ -98,16 +98,17 @@ scheduleClear hooks exe backend seconds value =
           Left why -> pure (NotArmed why)
           Right (Just toWorker, Just fromWorker, _, ph) -> do
             committed <- newIORef False
-            let abandon = do
+            -- After the commit the worker is independent: it is reaped in
+            -- the background whenever it exits, on the normal path and when
+            -- the caller is cancelled, and never signalled.
+            let reapLater = void (forkIO (void (tryIO (waitForProcess ph))))
+                abandon = do
                   isCommitted <- readIORef committed
                   closeQuietly toWorker
                   closeQuietly fromWorker
-                  unless isCommitted (stopWorker ph)
+                  if isCommitted then reapLater else stopWorker ph
             outcome <- restore (handshake toWorker fromWorker committed) `onException` abandon
-            let release = do
-                  closeQuietly fromWorker
-                  _ <- forkIO (void (tryIO (waitForProcess ph)))
-                  pure ()
+            let release = closeQuietly fromWorker >> reapLater
             case outcome of
               Armed -> release >> pure Armed
               Unconfirmed -> release >> pure Unconfirmed

@@ -393,13 +393,26 @@ planTests =
         dependencyConflicts [ReplaceEntry (k 9)] [Dependent (k 0) [k 0, k 9, k 5]] @?= [k 0]
     , testCase "dangling link into a new name blocks creation" $
         dependencyConflicts [CreateEntry (k 7)] [Dependent (k 3) [k 3, k 7]] @?= [k 3]
+    , testCase "case-distinct existing entries stay distinct (A.age deleted, a.age links to it)" $
+        dependencyConflicts [RemoveEntry (named True "A.age")] [Dependent (named True "a.age") [named True "a.age", named True "A.age"]]
+          @?= [named True "a.age"]
+    , testCase "an independent case-distinct entry does not block" $
+        dependencyConflicts [RemoveEntry (named True "A.age")] [Dependent (named True "a.age") [named True "a.age"]] @?= []
+    , testCase "a link spelled in other case to a not-yet-existing name blocks (conservative)" $
+        dependencyConflicts [CreateEntry (named False "New.age")] [Dependent (named True "x.age") [named True "x.age", named False "NEW.AGE"]]
+          @?= [named True "x.age"]
+    , testCase "sameEntry: exact for existing entries, folded otherwise" $ do
+        sameEntry (named True "A.age") (named True "a.age") @?= False
+        sameEntry (named True "A.age") (named False "a.age") @?= True
+        sameEntry (named True "A.age") (EntryKey (ParentId 9 9) "A.age" True) @?= False
     ]
   where
     sn raw = either (error "fixture") id (validateSecretName raw)
     st raw = maybe (error "fixture") id (storedName raw)
     readable = Readable . st
     k :: Int -> EntryKey
-    k n = EntryKey (ParentId 1 2) ("secret." ++ show n ++ ".age")
+    k n = EntryKey (ParentId 1 2) ("secret." ++ show n ++ ".age") True
+    named exists n = EntryKey (ParentId 1 2) n exists
     e n state = Entry ("/s/secret." ++ show n ++ ".age") (k n) state
 
 isolationTests :: TestTree

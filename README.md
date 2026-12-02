@@ -219,7 +219,7 @@ It is designed for local personal use. It does not sync secrets between machines
 
 Changes are refused when a secret file, `identity.txt`, or `recipient.txt` depends on another entry through a symbolic link in a way the change would break; reading still works. Secret files that are not regular files (for example named pipes) are skipped with a warning. Editing the store with other programs while `himitsu-bako` runs is not supported.
 
-An interrupted save (power loss, `kill -9`) can leave a file named `.himitsu-bako-*.stage` in the store. Such files are never treated as secrets; they can be deleted when no `himitsu-bako` is running.
+An interrupted save (power loss, `kill -9`) can leave a file named `.himitsu-bako-*.stage` in the store. `himitsu-bako` never treats such a file as a secret by itself and never deletes one it did not just create. Do not delete files by that name alone either: a name says nothing about what a file holds (a `secrets/*.age` link may point to it, in which case it is a readable secret). Check first that no file in `secrets` links to it, and keep it if in doubt; a leftover from an interrupted first save can hold a copy of the identity.
 
 ### Platform verification
 
@@ -249,7 +249,7 @@ scripts/go-rollback-check ~/.config/himitsu-bako --copy-to ~/himitsu-bako-go
 SECRET_STORE_DIR=~/himitsu-bako-go go_bako --timeout=0 some-secret
 ```
 
-Confirm with the Go release that it lists and reveals the expected secrets in the copy before saving anything there. Do not delete or replace `recipient.txt` by hand while `identity.txt` or a secret file is a link to it; make the copy first. The Go release's picker also cannot select secrets whose names contain a tab (names saved by this version cannot contain one); reveal those by exact name or keep using this version. Do not run the Go release and this version on the same store at the same time (the Go release does not take the lock). Note that the Go release writes each revealed secret to a temporary file for its clipboard cleaner; use `--timeout=0` with it to avoid that.
+Confirm with the Go release that it lists and reveals the expected secrets in the copy before saving anything there. Do not delete or replace `recipient.txt` by hand while `identity.txt` or a secret file is a link to it; make the copy first. The Go release cannot reveal, rename, or delete secrets whose names contain a tab (only older stores can have them; this version does not create them): its picker cannot select them and it rejects such names given on the command line. Keep using this version for those secrets. Do not run the Go release and this version on the same store at the same time (the Go release does not take the lock). Note that the Go release writes each revealed secret to a temporary file for its clipboard cleaner; use `--timeout=0` with it to avoid that.
 
 ## Development
 

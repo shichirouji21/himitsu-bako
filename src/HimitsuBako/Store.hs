@@ -43,8 +43,8 @@ import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import HimitsuBako.Payload
 import HimitsuBako.Plan
 import HimitsuBako.Platform
-import System.Directory (getSymbolicLinkTarget, listDirectory)
-import System.FilePath (isAbsolute, takeDirectory, takeFileName, (</>))
+import System.Directory (canonicalizePath, getSymbolicLinkTarget, listDirectory)
+import System.FilePath (dropTrailingPathSeparator, hasTrailingPathSeparator, isAbsolute, pathSeparator, takeDirectory, takeFileName, (</>))
 import System.IO (hClose, hPutStr, stderr)
 
 data Store = Store
@@ -225,8 +225,9 @@ data DirState = OrdinaryDir | RedirectedDir
 -- user owns are created or tightened; a redirect (symbolic link) is used
 -- only when its target is already private and is never modified.
 ensureManagedDir :: Bool -> FilePath -> IO (Either Failure DirState)
-ensureManagedDir allowCreate path = do
-  raw <- rawPath path
+ensureManagedDir allowCreate spelled = do
+  raw <- rawPath spelled
+  path <- managedEntryPath spelled
   kind <- entryKind path
   case kind of
     Left e -> pure (Left (DirectoryCreateFailed raw (ioe_description e)))
@@ -254,6 +255,23 @@ ensureManagedDir allowCreate path = do
             PrivacyUnverifiable why -> Left (DirectoryNotPrivate raw why)
         _ -> pure (Left (DirectoryUnsuitable raw))
     Right _ -> pure (Left (DirectoryUnsuitable raw))
+
+-- | The path of the directory entry itself, whatever the spelling: a
+-- trailing separator or "/." would make the system follow a symbolic link
+-- at the entry (so "link/" is the link's target, not the link). Those are
+-- removed; a path ending in ".." (or "." alone) is resolved completely,
+-- since it does not name an entry of its own.
+managedEntryPath :: FilePath -> IO FilePath
+managedEntryPath p0 = case strip p0 of
+  stripped
+    | null stripped || takeFileName stripped `elem` [".", ".."] || stripped == [pathSeparator] ->
+        canonicalizePath (if null stripped then "." else stripped)
+    | otherwise -> pure stripped
+  where
+    strip p
+      | length p > 1 && hasTrailingPathSeparator p = strip (dropTrailingPathSeparator p)
+      | takeFileName p == "." && takeDirectory p /= p && p /= "." = strip (takeDirectory p)
+      | otherwise = p
 
 -- | Create a directory and any missing ancestors with private permissions,
 -- as the baseline's MkdirAll(..., 0700) did.
@@ -351,11 +369,30 @@ safely act = do
 
 -- * Dependencies
 
+-- | The key of the directory entry a path names: its parent directory's
+-- identity and, when the entry exists, its spelling as listed on disk (a
+-- case-insensitive file system may resolve a differently cased name).
 entryKeyFor :: FilePath -> IO EntryKey
 entryKeyFor path = do
   let dir = takeDirectory path
+      name = takeFileName path
   parent <- parentIdentity dir
-  pure (EntryKey (maybe (ParentText dir) (uncurry ParentId) parent) (map toLower (takeFileName path)))
+  kind <- entryKind path
+  let exists = case kind of
+        Right KindMissing -> False
+        Left _ -> False
+        Right _ -> True
+  spelled <-
+    if not exists
+      then pure name
+      else do
+        listed <- try (listDirectory dir) :: IO (Either IOException [FilePath])
+        pure $ case listed of
+          Right names
+            | name `elem` names -> name
+            | [onDisk] <- [n | n <- names, map toLower n == map toLower name] -> onDisk
+          _ -> name
+  pure (EntryKey (maybe (ParentText dir) (uncurry ParentId) parent) spelled exists)
 
 -- | Every entry traversed while resolving a path through symbolic links,
 -- starting with the entry itself.
@@ -379,7 +416,7 @@ dependentsOf paths = forM paths $ \p -> do
   pure (Dependent (head' chain) chain)
   where
     head' (k : _) = k
-    head' [] = EntryKey (ParentText "") ""
+    head' [] = EntryKey (ParentText "") "" False
 
 -- | Protected entries: the identity and every discovered ciphertext entry.
 storeDependents :: Store -> IO (Either Failure [Dependent])
@@ -425,6 +462,7 @@ establishIdentity store secretsState = do
 
 createIdentity :: Store -> FilePath -> IO (Either Failure Identity)
 createIdentity store path = do
+  raw <- rawPath path
   hPutStr stderr (creatingIdentityNotice path)
   generated <- generateIdentityLine (storeAge store)
   case generated of
@@ -435,7 +473,10 @@ createIdentity store path = do
         Left e -> pure (Left (ageFailure e))
         Right identity -> do
           let dir = takeDirectory path
-          published <-
+          key <- entryKeyFor path
+          dependents <- storeDependents store
+          let blocked = either (const False) (not . null . dependencyConflicts [CreateEntry key]) dependents
+          published <- if blocked then pure (Left (RecordDependency raw)) else
             withStage
               dir
               (\st -> Right <$> B.hPut (stageHandle st) (candidateBytes candidate <> "\n"))

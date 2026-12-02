@@ -566,9 +566,13 @@ cleanerTests =
         -- The confirmation pipe is ours to close even when cancelled.
         fdsAfter <- openDescriptors
         assertBool ("descriptors left: " ++ show (length fdsAfter - length fdsBefore)) (length fdsAfter <= length fdsBefore)
-        state <- workerPid fake >>= processState
+        pid <- workerPid fake
+        state <- processState pid
         assertBool ("committed worker must keep running, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
         eventually 15 ((== "") <$> B.readFile (fakeContents fake)) >>= assertBool "committed worker clears"
+        -- The caller survived the cancellation and keeps running: the
+        -- worker must still be reaped once it exits (no zombie left).
+        eventually 10 ((== Nothing) <$> processState pid) >>= assertBool "committed worker reaped after the caller's cancellation"
     , testCase "a worker that cannot start is reported, not armed" $ withFakeClipboard $ \fake -> do
         outcome <- scheduleClear (hooksFor fake) "/nonexistent/himitsu-bako" WaylandClipboard 1 "secret"
         case outcome of

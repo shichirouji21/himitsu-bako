@@ -95,7 +95,9 @@ check_store() {
     check_file "$s/recipient.txt" "recipient"
   fi
   if [ -d "$s/secrets" ]; then
-    for entry in "$s"/secrets/*.age "$s"/secrets/.*.age; do
+    # Go matches secrets/*.age where * also matches a leading dot and the
+    # empty string: these three shell patterns cover exactly that set.
+    for entry in "$s"/secrets/*.age "$s"/secrets/.*.age "$s/secrets/.age"; do
       if [ -e "$entry" ] || [ -L "$entry" ]; then
         check_file "$entry" "secret file"
         case $entry in
@@ -118,31 +120,48 @@ if [ -z "$copy_to" ]; then
 fi
 
 # --copy-to: an independent private copy of the identity and of every
-# readable regular record, for use by the Go release.
+# regular record, under the same file names (so the Go release still finds
+# the same first match for duplicate names), for use by the Go release.
 glob_safe "$copy_to" || { echo "FAIL: $copy_to contains a glob character" >&2; exit 1; }
-if [ -e "$copy_to" ] || [ -L "$copy_to" ]; then
-  echo "FAIL: $copy_to already exists" >&2
-  exit 1
-fi
 identity=$store/identity.txt
 if [ ! -f "$identity" ]; then
   echo "FAIL: $identity does not resolve to a regular file" >&2
   exit 1
 fi
+for entry in "$store"/secrets/*.age "$store"/secrets/.*.age "$store/secrets/.age"; do
+  case $entry in
+    *'
+'*) if [ -e "$entry" ] || [ -L "$entry" ]; then
+      echo "FAIL: $entry has a line break in its name; the Go release cannot use it (keep using the Haskell version)" >&2
+      exit 1
+    fi ;;
+  esac
+done
 umask 077
-mkdir -p "$copy_to/secrets" || exit 1
-chmod 700 "$copy_to" "$copy_to/secrets"
-cat "$identity" > "$copy_to/identity.txt" || exit 1
-chmod 600 "$copy_to/identity.txt"
+# mkdir without -p claims the destination: it fails if anything exists there.
+if ! mkdir "$copy_to" 2>/dev/null; then
+  echo "FAIL: cannot create $copy_to (it exists, or its parent does not)" >&2
+  exit 1
+fi
+abandon() {
+  echo "FAIL: $*; nothing was kept at $copy_to" >&2
+  rm -rf "$copy_to"
+  exit 1
+}
+mkdir "$copy_to/secrets" || abandon "cannot create $copy_to/secrets"
+chmod 700 "$copy_to" "$copy_to/secrets" || abandon "cannot set permissions"
+# Copy one regular file and prove the copy has the same bytes.
+copy_file() {
+  cat "$1" > "$2" 2>/dev/null && chmod 600 "$2" && cmp -s "$1" "$2"
+}
+copy_file "$identity" "$copy_to/identity.txt" || abandon "cannot copy $identity"
 copied=0
 skipped=0
-for entry in "$store"/secrets/*.age "$store"/secrets/.*.age; do
+for entry in "$store"/secrets/*.age "$store"/secrets/.*.age "$store/secrets/.age"; do
   if [ -e "$entry" ] || [ -L "$entry" ]; then
-    # File names carry no meaning (the secret's name is inside the
-    # encrypted file), so copies get plain sequential names.
-    name="secret.copy$((copied + 1)).age"
     if [ -f "$entry" ]; then
-      cat "$entry" > "$copy_to/secrets/$name" && chmod 600 "$copy_to/secrets/$name" && copied=$((copied + 1))
+      copy_file "$entry" "$copy_to/secrets/$(basename "$entry")" || abandon "cannot copy $entry"
+      copied=$((copied + 1))
     else
       echo "skipped $entry: not a regular file"
       skipped=$((skipped + 1))
@@ -152,8 +171,7 @@ done
 echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
 check_store "$copy_to"
 if [ "$failures" -ne 0 ]; then
-  echo "the copy did not pass the checks" >&2
-  exit 1
+  abandon "the copy did not pass the checks"
 fi
 echo "OK: $copy_to can be used by himitsu-bako 1.1.0 (Go). Before saving with Go, confirm that it lists and reveals the expected secrets there:"
 echo "  SECRET_STORE_DIR='$copy_to' himitsu-bako --timeout=0 <name>"

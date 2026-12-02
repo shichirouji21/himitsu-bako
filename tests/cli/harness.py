@@ -806,6 +806,108 @@ def _(env):
         check(created == [] and leaked == [], (created, leaked))
 
 
+class CreationWatch:
+    """Record every file created or moved into the watched trees (inotify),
+    including files that are removed again before anyone could look."""
+
+    IN_CREATE, IN_MOVED_TO, IN_ISDIR = 0x100, 0x80, 0x40000000
+
+    def __init__(self, *roots):
+        import ctypes
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        check(self.fd >= 0, "inotify unavailable")
+        self.wds = {}
+        for root in roots:
+            for d, dirs, _ in os.walk(root):
+                if (d + "/").startswith(ARGS.scratch.rstrip("/") + "/") and root == "/tmp":
+                    continue
+                self.add(d)
+        self.events = []
+
+    def add(self, d):
+        wd = self.libc.inotify_add_watch(self.fd, d.encode(), self.IN_CREATE | self.IN_MOVED_TO)
+        if wd >= 0:
+            self.wds[wd] = d
+
+    def collect(self):
+        import struct
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                return self.events
+            i = 0
+            while i < len(data):
+                wd, mask, _, length = struct.unpack_from("iIII", data, i)
+                name = data[i + 16:i + 16 + length].rstrip(b"\0").decode(errors="replace")
+                i += 16 + length
+                path = os.path.join(self.wds.get(wd, "?"), name)
+                self.events.append(path)
+                if mask & self.IN_ISDIR:
+                    self.add(path)
+
+    def close(self):
+        os.close(self.fd)
+
+
+@scenario("no file is created during a reveal, its handoff, a fault or a cancellation")
+def _(env):
+    env.save(b"n", b"handoff-marker-4c2f")
+    for f in (env.log, env.fzf_log):
+        open(f, "a").close()
+    allowed = set()  # every fake-tool output file exists before watching
+
+    def watched(action):
+        w = CreationWatch(env.dir, "/tmp")
+        try:
+            action()
+            return w.collect()
+        finally:
+            w.close()
+
+    # Positive control: a file created and removed before return is seen.
+    def transient():
+        subprocess.run([ARGS.python, "-c", (
+            "import os\n"
+            f"p = os.path.join({env.dir!r}, 'transient-marker')\n"
+            "open(p, 'w').write('handoff-marker-4c2f')\n"
+            "os.unlink(p)\n")], check=True)
+    seen = watched(transient)
+    check(any(p.endswith("transient-marker") for p in seen), ("detector control", seen))
+    # Successful reveal through the cleaner's handoff and clear.
+    def success():
+        r = env.run(["--timeout=1", "n"])
+        check(r.code == 0 and b"Clipboard will be cleared in 1s." in r.err, r)
+        deadline = time.time() + 10
+        while time.time() < deadline and env.get_clip() != b"":
+            time.sleep(0.05)
+        check(env.get_clip() == b"", "cleared")
+    created = [p for p in watched(success) if p not in allowed]
+    if env.impl == "go":
+        check(any("himitsu-bako-clear-" in p for p in created), created)
+        note_difference("plaintext staging (inotify)", env.impl, "baseline creates a temporary file for its cleaner")
+        return
+    check(created == [], ("files created during a successful reveal", created))
+    # Fault: the writer fails after reading the value.
+    def fault():
+        r = env.run(["--timeout=5", "n"], extra={"FAKE_FAIL_wl_copy": "1"})
+        check(r.code == 1, r)
+    created = watched(fault)
+    check(created == [], ("files created during a failed write", created))
+    # Cancellation: the CLI is terminated while the value is in flight.
+    env.add_tool("wl-copy", "import time\ntime.sleep(3)\n" + FAKE_CLIP_WRITER)
+    def cancel():
+        p = env.spawn(["--timeout=5", "n"])
+        time.sleep(0.5)
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=10)
+        check(p.returncode == -signal.SIGTERM, p.returncode)
+        time.sleep(3)
+    created = watched(cancel)
+    check(created == [], ("files created around a cancellation", created))
+
+
 def snapshot_files(*roots):
     out = set()
     for root in roots:
@@ -1187,6 +1289,52 @@ def _(env):
                 check(os.listdir(target) == [], (which, os.listdir(target)))
     if env.impl == "go":
         note_difference("redirected permissive directory", env.impl, "baseline chmods through the redirect and saves")
+
+
+@scenario("case-distinct entries: a dependent alias blocks deletion, an independent one does not")
+def _(env):
+    env.init_store()
+    env.put_record("A.age", b"upper\nU")
+    os.symlink("A.age", os.path.join(env.secrets, "a.age"))
+    env.put_record("B.age", b"bee\nB1")
+    env.put_record("b.age", b"other bee\nB2")
+    # Picker rows sort by name, then path: "A.age" comes before "a.age".
+    r = env.pick(["-d"], b"upper", index=0)
+    if env.impl == "go":
+        note_difference("case-distinct dependent", env.impl, f"baseline delete exit {r.code}")
+        return
+    check(r.code == 1 and b"depends on" in r.err, r)
+    check(os.path.isfile(os.path.join(env.secrets, "A.age")) and os.path.islink(os.path.join(env.secrets, "a.age")), "both kept")
+    r = env.pick(["-d"], b"bee")
+    check(r.code == 0 and not os.path.exists(os.path.join(env.secrets, "B.age")), r)
+    check(env.decrypt(os.path.join(env.secrets, "b.age")) == b"other bee\nB2", "independent case-distinct entry intact")
+
+
+@scenario("managed directory spellings: a redirect is never tightened, an owned directory is")
+def _(env):
+    if env.impl == "go":
+        return
+    for spelling in ("", "/", "/.", "/./"):
+        for perm in (0o755, 0o700):
+            tag = f"{oct(perm)}{spelling.replace('/', 's').replace('.', 'd')}"
+            target = os.path.join(env.dir, f"target-{tag}")
+            os.makedirs(target)
+            os.chmod(target, perm)
+            link = os.path.join(env.dir, f"link-{tag}")
+            os.symlink(target, link)
+            env.set_clip(b"v")
+            r = env.run(["-s"], stdin=b"n\n", extra={"SECRET_STORE_DIR": link + spelling})
+            check(mode_of(target) == perm, ("redirect target mode changed", spelling, oct(perm), oct(mode_of(target))))
+            if perm == 0o755:
+                check(r.code == 1 and b"not private" in r.err and os.listdir(target) == [], (spelling, r))
+            else:
+                check(r.code == 0, ("private redirect", spelling, r))
+        ordinary = os.path.join(env.dir, f"ordinary-{len(spelling)}")
+        os.makedirs(ordinary)
+        os.chmod(ordinary, 0o755)
+        env.set_clip(b"v")
+        r = env.run(["-s"], stdin=b"n\n", extra={"SECRET_STORE_DIR": ordinary + spelling})
+        check(r.code == 0 and mode_of(ordinary) == 0o700, ("ordinary directory hardened", spelling, r))
 
 
 @scenario("a directory that cannot be made private is refused with data intact")
@@ -1957,16 +2105,66 @@ def _(envs):
     rec = [n for n in os.listdir(os.path.join(odd, "secrets")) if n.endswith(".age")][0]
     os.mkfifo(os.path.join(odd, "secrets", "0-fifo.age"), 0o600)
     os.symlink(rec, os.path.join(odd, "secrets", "1-link.age"))
-    shutil.copy2(os.path.join(odd, "secrets", rec), os.path.join(odd, "secrets", "2-line\nbreak.age"))
+    lf = os.path.join(odd, "secrets", "2-line\nbreak.age")
+    shutil.copy2(os.path.join(odd, "secrets", rec), lf)
     r = rollback_check(odd)
     check(r.code == 1 and b"0-fifo.age is not a regular file" in r.out and b"1-link.age is a symbolic link" in r.out
           and b"contains a line break" in r.out, r)
+    r = rollback_check(odd, "--copy-to", os.path.join(base, "refused-copy"))
+    check(r.code == 1 and b"line break" in r.err and not os.path.exists(os.path.join(base, "refused-copy")), r)
+    os.unlink(lf)
     copy2 = os.path.join(base, "copy-of-odd")
     r = rollback_check(odd, "--copy-to", copy2)
     check(r.code == 0 and b"skipped" in r.out, r)
     use(copy2)
     r, clip = go.reveal(b"plain")
     check(r.code == 0 and clip == b"P", r)
+    # 3b. The literal name ".age" is in Go's matching set: a FIFO there is
+    # refused, a valid record there is kept by the copy.
+    dot = os.path.join(base, "dot")
+    use(dot)
+    check(hs.save(b"seed", b"S").code == 0, "dot store")
+    os.mkfifo(os.path.join(dot, "secrets", ".age"), 0o600)
+    r = rollback_check(dot)
+    check(r.code == 1 and b"/secrets/.age is not a regular file" in r.out, r)
+    os.unlink(os.path.join(dot, "secrets", ".age"))
+    hs.put_record(".age", b"dotted\nDOT")
+    check(rollback_check(dot).code == 0, "valid .age record")
+    copy3 = os.path.join(base, "copy-of-dot")
+    r = rollback_check(dot, "--copy-to", copy3)
+    check(r.code == 0 and os.path.exists(os.path.join(copy3, "secrets", ".age")), r)
+    use(copy3)
+    r, clip = go.reveal(b"dotted")
+    check(r.code == 0 and clip == b"DOT", r)
+    # 3c. Duplicates keep Go's first-match order in the copy.
+    dup = os.path.join(base, "dup")
+    use(dup)
+    check(hs.save(b"seed", b"S").code == 0, "dup store")
+    hs.put_record(".hidden.age", b"twin\nFROM HIDDEN")
+    hs.put_record("visible.age", b"twin\nFROM VISIBLE")
+    r, before = go.reveal(b"twin")
+    check(before == b"FROM HIDDEN", ("control: Go picks the dotted record first", before))
+    copy4 = os.path.join(base, "copy-of-dup")
+    check(rollback_check(dup, "--copy-to", copy4).code == 0, "dup copy")
+    use(copy4)
+    r, after = go.reveal(b"twin")
+    check(after == before, ("same first match after copying", before, after))
+    # 3d. A copy failure after the output was opened is a failure, and
+    # leaves nothing behind; an existing destination is never written.
+    bad = os.path.join(base, "unreadable")
+    use(bad)
+    check(hs.save(b"one", b"1").code == 0, "unreadable store")
+    victim = os.path.join(bad, "secrets", [n for n in os.listdir(os.path.join(bad, "secrets")) if n.endswith(".age")][0])
+    os.chmod(victim, 0)
+    copy5 = os.path.join(base, "copy-of-unreadable")
+    r = rollback_check(bad, "--copy-to", copy5)
+    check(r.code == 1 and b"cannot copy" in r.err and not os.path.exists(copy5), r)
+    os.chmod(victim, 0o600)
+    existing = os.path.join(base, "existing")
+    os.makedirs(existing)
+    open(os.path.join(existing, "keep"), "w").write("keep")
+    r = rollback_check(bad, "--copy-to", existing)
+    check(r.code == 1 and os.listdir(existing) == ["keep"], r)
     # 4. Recipient and identity aliases, and permissive directories.
     for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
         d = os.path.join(base, case)

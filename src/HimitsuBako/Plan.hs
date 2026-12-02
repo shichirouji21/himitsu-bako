@@ -3,6 +3,7 @@
 -- another recoverable record through a symbolic dependency.
 module HimitsuBako.Plan
   ( EntryKey (..)
+  , sameEntry
   , ParentRef (..)
   , Entry (..)
   , EntryState (..)
@@ -17,14 +18,32 @@ module HimitsuBako.Plan
   , planRename
   ) where
 
+import Data.Char (toLower)
 import Data.List (nub)
 import HimitsuBako.Name
 
--- | A directory entry: the identity of the directory holding it and its
--- case-folded name. Keys are only used to block a change, so folding can
--- only make the check stricter on case-sensitive file systems.
-data EntryKey = EntryKey ParentRef String
+-- | A directory entry: the identity of the directory holding it, its name
+-- as spelled on disk (or as written, when no such entry exists), and
+-- whether it exists. Compare keys with 'sameEntry', not '=='.
+data EntryKey = EntryKey
+  { keyParent :: ParentRef
+  , keyName :: String
+  , keyExists :: Bool
+  }
   deriving stock (Eq, Show)
+
+-- | Whether two keys can denote the same directory entry. Two existing
+-- entries are the same only under the same on-disk spelling, so
+-- case-distinct entries of a case-sensitive file system stay distinct
+-- (and hard links, being separate entries, are never the same). A name
+-- that does not exist could still come to denote an entry spelled with
+-- different letter case, so it is matched case-insensitively; this only
+-- ever blocks a change.
+sameEntry :: EntryKey -> EntryKey -> Bool
+sameEntry a b
+  | keyParent a /= keyParent b = False
+  | keyExists a && keyExists b = keyName a == keyName b
+  | otherwise = map toLower (keyName a) == map toLower (keyName b)
 
 -- | The containing directory by device and inode, or by its path text when
 -- it does not exist (a dangling link).
@@ -106,8 +125,8 @@ dependencyConflicts changes dependents =
   nub
     [ dependentKey d
     | d <- dependents
-    , dependentKey d `notElem` changed
-    , any (`elem` changed) (drop 1 (dependentChain d))
+    , not (isChanged (dependentKey d))
+    , any isChanged (drop 1 (dependentChain d))
     ]
   where
-    changed = map changedKey changes
+    isChanged k = any (sameEntry k . changedKey) changes
