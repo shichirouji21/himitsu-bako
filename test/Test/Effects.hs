@@ -53,6 +53,15 @@ withTemp act = withSystemTempDirectory "hb-test" $ \d -> setFileMode d 0o700 >> 
 program :: String -> IO FilePath
 program name = fromMaybe (error ("test needs " ++ name)) <$> findExecutable name
 
+-- | Poll until a condition holds, for at most the given seconds (load can
+-- delay an expected later state; it must never make a refusal pass).
+eventually :: Double -> IO Bool -> IO Bool
+eventually seconds cond = go (ceiling (seconds * 50) :: Int)
+  where
+    go n = do
+      ok <- cond
+      if ok || n <= 0 then pure ok else threadDelay 20000 >> go (n - 1)
+
 elapsedSeconds :: IO a -> IO (a, Double)
 elapsedSeconds act = do
   t0 <- getMonotonicTimeNSec
@@ -71,7 +80,7 @@ orderedTests =
         let act i = do
               n <- atomicModifyIORef' running (\x -> (x + 1, x + 1))
               atomicModifyIORef' peak (\p -> (max p n, ()))
-              threadDelay (((i * 7919) `mod` 13) * 3000)
+              threadDelay ((((i * 7919) `mod` 13) + 1) * 3000)
               atomicModifyIORef' running (\x -> (x - 1, ()))
               pure i
         forOrdered 4 act [1 .. 40 :: Int] (\i -> modifyIORef' seen (i :) >> pure Continue)
@@ -81,14 +90,14 @@ orderedTests =
         finished <- newIORef (0 :: Int)
         cancelled <- newIORef (0 :: Int)
         consumed <- newIORef []
-        let act i = (do threadDelay (if i == 1 then 1000 else 200000); atomicModifyIORef' finished (\x -> (x + 1, ())); pure i)
+        let act i = (do threadDelay (if i == 1 then 1000 else 3000000); atomicModifyIORef' finished (\x -> (x + 1, ())); pure i)
                       `onException` atomicModifyIORef' cancelled (\x -> (x + 1, ()))
         (_, secs) <- elapsedSeconds (forOrdered 8 act [1 .. 20 :: Int] (\i -> modifyIORef' consumed (i :) >> pure (if i == 1 then Stop else Continue)))
         readIORef consumed >>= (@?= [1])
         f <- readIORef finished
         c <- readIORef cancelled
         (f, c) @?= (1, 7)
-        assertBool ("returned after " ++ show secs) (secs < 0.15)
+        assertBool ("returned after " ++ show secs) (secs < 1.5)
     , testCase "an earlier failure is seen before a later success; a later failure never reaches an earlier stop" $ do
         let act i = if i == 2 then throwIO (userError "infrastructure") else threadDelay 1000 >> pure i
         consumed <- newIORef []
@@ -493,19 +502,19 @@ cleanerTests =
     [ testCase "armed worker clears an unchanged clipboard after the parent returns" $ withFakeClipboard $ \fake -> do
         exe <- worker
         B.writeFile (fakeContents fake) "secret\n"
-        (outcome, secs) <- elapsedSeconds (scheduleClear (hooksFor fake) exe WaylandClipboard 1 "secret\n")
+        (outcome, secs) <- elapsedSeconds (scheduleClear (hooksFor fake) exe WaylandClipboard 3 "secret\n")
         outcome @?= Armed
-        assertBool ("scheduling must not wait for the deadline: " ++ show secs) (secs < 0.9)
+        assertBool ("scheduling must not wait for the deadline: " ++ show secs) (secs < 2.5)
         B.readFile (fakeContents fake) >>= (@?= "secret\n")
-        threadDelay 2000000
-        B.readFile (fakeContents fake) >>= (@?= "")
-        logLines fake >>= (@?= ["read", "write"])
+        eventually 15 ((== "") <$> B.readFile (fakeContents fake)) >>= assertBool "cleared after the deadline"
+        eventually 5 ((== ["read", "write"]) <$> logLines fake) >>= assertBool "one read, one write"
     , testCase "a changed clipboard is left alone" $ withFakeClipboard $ \fake -> do
         exe <- worker
         B.writeFile (fakeContents fake) "secret"
         scheduleClear (hooksFor fake) exe WaylandClipboard 1 "secret" >>= (@?= Armed)
         B.writeFile (fakeContents fake) "something else"
-        threadDelay 2000000
+        eventually 15 ((== ["read"]) <$> logLines fake) >>= assertBool "the worker reads once"
+        threadDelay 500000
         B.readFile (fakeContents fake) >>= (@?= "something else")
         logLines fake >>= (@?= ["read"])
     , testCase "overlapping reveals never clear the newer value early" $ withFakeClipboard $ \fake -> do
@@ -516,8 +525,7 @@ cleanerTests =
         scheduleClear (hooksFor fake) exe WaylandClipboard 3 "second" >>= (@?= Armed)
         threadDelay 2000000
         B.readFile (fakeContents fake) >>= (@?= "second")
-        threadDelay 2500000
-        B.readFile (fakeContents fake) >>= (@?= "")
+        eventually 15 ((== "") <$> B.readFile (fakeContents fake)) >>= assertBool "the newer value is cleared at its own deadline"
     , testCase "cancellation after all bytes arrived but before commit: worker never acts" $ withFakeClipboard $ \fake -> do
         wrapper <- pidWrapper fake
         B.writeFile (fakeContents fake) "secret"
@@ -544,8 +552,7 @@ cleanerTests =
         assertBool ("descriptors left: " ++ show (length fdsAfter - length fdsBefore)) (length fdsAfter <= length fdsBefore)
         state <- workerPid fake >>= processState
         assertBool ("committed worker must keep running, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
-        threadDelay 2000000
-        B.readFile (fakeContents fake) >>= (@?= "")
+        eventually 15 ((== "") <$> B.readFile (fakeContents fake)) >>= assertBool "committed worker clears"
     , testCase "a worker that cannot start is reported, not armed" $ withFakeClipboard $ \fake -> do
         outcome <- scheduleClear (hooksFor fake) "/nonexistent/himitsu-bako" WaylandClipboard 1 "secret"
         case outcome of
@@ -603,10 +610,8 @@ cleanerTests =
         pid <- readPid pidFile
         state <- processState pid
         assertBool ("worker must still run, state " ++ show state) (state `notElem` [Nothing, Just 'Z'])
-        threadDelay 2000000
-        B.readFile (fakeContents fake) >>= (@?= "")
-        threadDelay 300000
-        processState pid >>= (@?= Nothing)
+        eventually 15 ((== "") <$> B.readFile (fakeContents fake)) >>= assertBool "worker clears"
+        eventually 10 ((== Nothing) <$> processState pid) >>= assertBool "worker reaped after it exits"
     , testCase "a forked clipboard owner outlives the write and is not waited for" $ withTemp $ \d -> do
         sh <- program "sh"
         cat <- program "cat"
@@ -617,7 +622,7 @@ cleanerTests =
           unlines
             [ "#!" ++ sh
             , cat ++ " > " ++ (d </> "selection")
-            , "( echo $$ > /dev/null; " ++ sleep ++ " 3 ) > /dev/null 2>&1 &"
+            , "( echo $$ > /dev/null; " ++ sleep ++ " 6 ) > /dev/null 2>&1 &"
             , "echo $! > " ++ owner
             , "exit 0"
             ]
@@ -625,7 +630,7 @@ cleanerTests =
         let env = ClipboardEnv (Session True False) (Map.fromList [("wl-copy", fake)])
         (r, secs) <- elapsedSeconds (writeWith env WaylandClipboard "value")
         either (assertFailure . show) pure r
-        assertBool ("write waited for the owner: " ++ show secs) (secs < 1.5)
+        assertBool ("write waited for the owner: " ++ show secs) (secs < 4)
         B.readFile (d </> "selection") >>= (@?= "value")
         pid <- readPid owner
         state <- processState pid
