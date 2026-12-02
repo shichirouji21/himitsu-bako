@@ -41,6 +41,7 @@ module HimitsuBako.Platform.Posix
   , createInputPipe
   , openNullDevice
   , sealDescriptors
+  , isolateDescriptors
   , detachStandardStreams
   , duplicateForChild
   ) where
@@ -51,8 +52,9 @@ import Control.Monad (unless, when)
 import Data.Bits ((.&.))
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
-import Foreign.C.Error (Errno (..), eACCES, eEXIST, eINTR, eLOOP, eNOENT, eNOTDIR, eWOULDBLOCK, getErrno, throwErrno)
-import Foreign.C.Types (CInt (..))
+import Foreign.C.Error (Errno (..), eACCES, eBADF, eEXIST, eINTR, eLOOP, eNOENT, eNOTDIR, eWOULDBLOCK, getErrno, throwErrno)
+import Foreign.C.Types (CInt (..), CUInt (..))
+import HimitsuBako.Isolation
 #if defined(darwin_HOST_OS)
 import Foreign.C.Types (CChar)
 import Foreign.Ptr (Ptr)
@@ -433,50 +435,90 @@ detachProcess cp = cp {new_session = True}
 -- Children are started with posix_spawn (process's close_fds = False path)
 -- instead of fork plus a loop that closes every descriptor below the soft
 -- RLIMIT_NOFILE, which costs tens of milliseconds per tool on hosts with
--- large limits. Isolation is kept by the invariant that every descriptor
--- of this process other than 0, 1 and 2 is close-on-exec whenever a child
--- can be started: descriptors created for children are made close-on-exec
--- while holding process's own spawn lock (no spawn can happen in between),
--- other opens use O_CLOEXEC, and 'sealDescriptors' marks anything else
--- (inherited or created by libraries) before every spawn. A child receives
--- only the standard streams that process installs for it.
+-- large limits and misses descriptors above a lowered soft limit anyway.
+-- Before every spawn 'isolateDescriptors' establishes that every
+-- descriptor other than 0, 1 and 2 is close-on-exec: on Linux with one
+-- close_range(3, ~0, CLOSE_RANGE_CLOEXEC) call, which needs no listing and
+-- covers any descriptor number; otherwise by listing and marking each
+-- descriptor. If neither can be established the launch is refused
+-- ("HimitsuBako.Isolation"). Descriptors this program creates for or around
+-- children are close-on-exec from creation (O_CLOEXEC, or marked while
+-- holding process's spawn lock), so concurrent creation cannot slip a
+-- descriptor in between. A child receives only what the spawn installs on
+-- its standard streams.
 
--- | Mark every open descriptor above 2 close-on-exec. Also make sure the
--- standard descriptors 0-2 are open (on the null device if the caller
--- closed them), so that no later descriptor takes a standard slot: a child
--- set up with dup2(fd, fd) would otherwise keep close-on-exec on it.
+-- | Establish close-on-exec closure for a spawn, or say why it cannot be.
+isolateDescriptors :: IO (Either String ())
+isolateDescriptors = do
+  slots <- fillStandardSlots
+  range <- markRange
+  enumeration <- case range of
+    RangeMarked -> pure Nothing
+    RangeUnavailable _ -> Just <$> listAndMark
+  pure (decideIsolation slots range enumeration)
+
+-- | Compatibility name used at startup.
 sealDescriptors :: IO ()
-sealDescriptors = do
-  mapM_ ensureOpen [0, 1, 2]
+sealDescriptors = () <$ isolateDescriptors
+
+fillStandardSlots :: IO StandardSlots
+fillStandardSlots = do
+  results <- mapM ensureOpen [0, 1, 2]
+  pure $ case [why | Left why <- results] of
+    [] -> SlotsOpen
+    why : _ -> SlotsUnfillable why
+
+ensureOpen :: Fd -> IO (Either String ())
+ensureOpen fd = do
+  r <- try (queryFdOption fd CloseOnExec) :: IO (Either IOException Bool)
+  case r of
+    Right _ -> pure (Right ())
+    Left _ -> do
+      -- open returns the lowest free descriptor, which is this one.
+      opened <- try (openFd "/dev/null" (if fd == 0 then ReadOnly else WriteOnly) defaultFileFlags {noctty = True}) :: IO (Either IOException Fd)
+      case opened of
+        Right got
+          | got == fd -> pure (Right ())
+          | otherwise -> closeFd got >> pure (Left ("descriptor " ++ show fd ++ " could not be filled"))
+        Left e -> pure (Left (ioe_description e))
+
+#if defined(linux_HOST_OS)
+foreign import ccall unsafe "close_range" c_close_range :: CUInt -> CUInt -> CInt -> IO CInt
+
+markRange :: IO RangeMarking
+markRange = do
+  rc <- c_close_range 3 maxBound closeRangeCloexec
+  if rc == 0
+    then pure RangeMarked
+    else do
+      Errno e <- getErrno
+      pure (RangeUnavailable ("close_range failed with errno " ++ show e))
+  where
+    closeRangeCloexec = 4
+#else
+markRange :: IO RangeMarking
+markRange = pure (RangeUnavailable "close_range is not available on this system")
+#endif
+
+listAndMark :: IO Enumeration
+listAndMark = do
   listed <- try (listDirectory descriptorDirectory) :: IO (Either IOException [FilePath])
   case listed of
-    Left _ -> pure ()
-    Right names ->
-      mapM_
-        (\n -> case reads n of
-            [(fd, "")] | fd > (2 :: Int) -> do
-              _ <- try (setFdOption (Fd (fromIntegral fd)) CloseOnExec True) :: IO (Either IOException ())
-              pure ()
-            _ -> pure ())
-        names
+    Left e -> pure (ListingFailed (ioe_description e))
+    Right names -> Listed <$> mapM mark [fd | n <- names, [(fd, "")] <- [reads n], fd > (2 :: Int)]
   where
+    mark fd = do
+      r <- try (setFdOption (Fd (fromIntegral fd)) CloseOnExec True)
+      pure $ case r of
+        Right () -> Marked
+        Left e
+          | errnoOf e == Just eBADF -> Vanished
+          | otherwise -> MarkFailed fd (ioe_description e)
 #if defined(darwin_HOST_OS)
     descriptorDirectory = "/dev/fd"
 #else
     descriptorDirectory = "/proc/self/fd"
 #endif
-
-ensureOpen :: Fd -> IO ()
-ensureOpen fd = do
-  r <- try (queryFdOption fd CloseOnExec) :: IO (Either IOException Bool)
-  case r of
-    Right _ -> pure ()
-    Left _ -> do
-      -- open returns the lowest free descriptor, which is this one.
-      opened <- try (openFd "/dev/null" (if fd == 0 then ReadOnly else WriteOnly) defaultFileFlags {noctty = True}) :: IO (Either IOException Fd)
-      case opened of
-        Right got | got /= fd -> closeFd got
-        _ -> pure ()
 
 -- | Point the standard descriptors at the null device (used by the
 -- detached cleaner once it no longer talks to its parent).

@@ -13,6 +13,7 @@ import HimitsuBako.CleanerProtocol
 import HimitsuBako.Cli
 import HimitsuBako.GoText
 import HimitsuBako.Identity
+import HimitsuBako.Isolation
 import HimitsuBako.Location
 import HimitsuBako.Name
 import HimitsuBako.Payload
@@ -41,6 +42,7 @@ coreTests =
     , ageFailureTests
     , selectionTests
     , planTests
+    , isolationTests
     ]
 
 goTextTests :: TestTree
@@ -399,3 +401,27 @@ planTests =
     k :: Int -> EntryKey
     k n = EntryKey (ParentId 1 2) ("secret." ++ show n ++ ".age")
     e n state = Entry ("/s/secret." ++ show n ++ ".age") (k n) state
+
+isolationTests :: TestTree
+isolationTests =
+  testGroup
+    "descriptor isolation decision"
+    [ testCase "range marking establishes closure without a listing" $
+        decideIsolation SlotsOpen RangeMarked Nothing @?= Right ()
+    , testCase "fallback listing with every descriptor marked or vanished" $
+        decideIsolation SlotsOpen (RangeUnavailable "ENOSYS") (Just (Listed [Marked, Vanished, Marked])) @?= Right ()
+    , testCase "an empty listing (only 0-2 open) is closure" $
+        decideIsolation SlotsOpen (RangeUnavailable "ENOSYS") (Just (Listed [])) @?= Right ()
+    , testCase "no range marking and no listing refuses" $
+        assertLeft (decideIsolation SlotsOpen (RangeUnavailable "ENOSYS") (Just (ListingFailed "no /proc")))
+    , testCase "no range marking and no listing attempted refuses" $
+        assertLeft (decideIsolation SlotsOpen (RangeUnavailable "ENOSYS") Nothing)
+    , testCase "any failed mark refuses" $
+        assertLeft (decideIsolation SlotsOpen (RangeUnavailable "ENOSYS") (Just (Listed [Marked, MarkFailed 6144 "EPERM"])))
+    , testCase "unfillable standard slots refuse even with range marking" $
+        assertLeft (decideIsolation (SlotsUnfillable "no /dev/null") RangeMarked Nothing)
+    ]
+  where
+    assertLeft r = case r of
+      Left _ -> pure ()
+      Right () -> assertFailure "expected a refusal"

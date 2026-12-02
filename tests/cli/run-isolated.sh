@@ -15,12 +15,18 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 haskell=""
 go=""
 packaged=""
+proc_mount=(--proc /proc)
+shim=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --haskell) haskell=$(readlink -f "$2"); shift 2 ;;
     --go) go=$(readlink -f "$2"); shift 2 ;;
     --packaged) packaged="$2"; shift 2 ;;
+    # Run without /proc (descriptor-isolation witness).
+    --no-proc) proc_mount=(); args+=(--no-proc); shift ;;
+    # Build an LD_PRELOAD shim whose close_range always fails with ENOSYS.
+    --close-range-shim) shim=yes; shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -50,6 +56,15 @@ chmod 600 "$fixture/identity.txt"
 printf 'fixture\nread-only fixture value' | "$age" -e -r "$("$keygen" -y "$fixture/identity.txt")" > "$fixture/secrets/fixture.age"
 chmod 755 "$fixture" "$fixture/secrets"
 
+if [ -n "$shim" ]; then
+  cc=$(resolve cc)
+  printf '%s\n' '#include <errno.h>' \
+    'int close_range(unsigned int first, unsigned int last, int flags)' \
+    '{ (void)first; (void)last; (void)flags; errno = ENOSYS; return -1; }' > "$scratch/shim.c"
+  "$cc" -shared -fPIC -o "$scratch/close-range-enosys.so" "$scratch/shim.c"
+  args+=(--close-range-shim "$scratch/close-range-enosys.so")
+fi
+
 binds=(--ro-bind /nix /nix)
 for d in /usr /bin /lib /lib64 /etc/alternatives; do
   [ -e "$d" ] && binds+=(--ro-bind "$d" "$d")
@@ -62,7 +77,7 @@ impl_args=()
 [ -n "$packaged" ] && impl_args+=(--impl "packaged=$packaged")
 
 "$bwrap" --unshare-all --die-with-parent "${binds[@]}" \
-  --tmpfs /tmp --tmpfs /run --proc /proc --dev /dev --bind "$scratch" "$scratch" --ro-bind "$fixture" "$fixture" \
+  --tmpfs /tmp --tmpfs /run "${proc_mount[@]}" --dev /dev --bind "$scratch" "$scratch" --ro-bind "$fixture" "$fixture" \
   --chdir "$scratch" --clearenv \
   --setenv PATH /nonexistent --setenv HOME "$scratch/home" --setenv LANG C.UTF-8 \
   "$python" -I "$scratch/harness.py" --scratch "$scratch" \

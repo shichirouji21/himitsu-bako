@@ -42,6 +42,7 @@ library
     HimitsuBako.Clipboard
     HimitsuBako.GoText
     HimitsuBako.Identity
+    HimitsuBako.Isolation
     HimitsuBako.Location
     HimitsuBako.Messages
     HimitsuBako.Name

@@ -26,7 +26,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
 import Data.Maybe (isNothing)
 import GHC.IO.Exception (IOErrorType (..), IOException (..))
-import HimitsuBako.Platform (closeFdsOnSpawn, duplicateForChild, forceKill, inputPipe, openNullDevice, sealDescriptors)
+import HimitsuBako.Platform (closeFdsOnSpawn, duplicateForChild, forceKill, inputPipe, isolateDescriptors, openNullDevice)
 import System.Directory (findExecutable)
 import System.Exit (ExitCode (..))
 import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hSetBinaryMode, hSetBuffering)
@@ -88,6 +88,8 @@ data RunFailure
   | StreamFailed IOException
   | -- | Exited successfully without consuming all of its input.
     InputNotConsumed
+  | -- | Not started: descriptor isolation could not be established.
+    IsolationUnavailable String
 
 instance Show RunFailure where
   show = \case
@@ -95,6 +97,7 @@ instance Show RunFailure where
     TimedOut -> "timed out"
     StreamFailed e -> "stream failure: " ++ ioe_description e
     InputNotConsumed -> "exited without reading all of its input"
+    IsolationUnavailable why -> "not started: " ++ why
 
 findProgram :: String -> IO (Maybe FilePath)
 findProgram = findExecutable
@@ -129,10 +132,13 @@ runTool s0 =
             , new_session = specDetachTerminal s
             }
     mask $ \restore -> do
-      sealDescriptors
-      started <- try (createProcess cp)
+      isolation <- if closeFdsOnSpawn then pure (Right ()) else isolateDescriptors
+      started <- case isolation of
+        Left why -> pure (Left (Left why))
+        Right () -> either (Left . Right) Right <$> try (createProcess cp)
       case started of
-        Left e -> pure (Left (LaunchFailed e))
+        Left (Left why) -> pure (Left (IsolationUnavailable why))
+        Left (Right e) -> pure (Left (LaunchFailed e))
         Right (_, mOut, mErr, ph) -> (`onException` (closeAll [mOut, mErr] >> reap ph)) . restore $ do
           let bytesToFeed = case specInput s of
                 FeedBytes bytes -> bytes

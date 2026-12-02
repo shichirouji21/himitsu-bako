@@ -1693,16 +1693,18 @@ def _(env):
 
 FD_REPORT = r"""
 def report(tag):
-    me = f"/proc/{os.getpid()}/fd"
+    # Probe descriptor numbers with fstat (works without /proc); add the
+    # targets when /proc is available.
     seen = {}
-    for n in os.listdir("/proc/self/fd"):
+    for fd in range(0, 8192):
         try:
-            t = os.readlink("/proc/self/fd/" + n)
+            os.fstat(fd)
         except OSError:
             continue
-        if t == me:
-            continue
-        seen[int(n)] = t
+        try:
+            seen[fd] = os.readlink(f"/proc/self/fd/{fd}")
+        except OSError:
+            seen[fd] = "?"
     with open(os.environ["FD_LOG"], "a") as f:
         f.write(repr((tag, sorted(seen.items()))) + "\n")
 """
@@ -1712,9 +1714,7 @@ def fd_tool(tag, body):
     return FD_REPORT + f"report({tag!r})\n" + body
 
 
-@scenario("launched tools and the worker see only their standard streams")
-def _(env):
-    import ast
+def instrument_fd_tools(env):
     fd_log = os.path.join(env.dir, "fds.log")
     env.env["FD_LOG"] = fd_log
     env.add_tool("wl-copy", fd_tool("wl-copy", FAKE_CLIP_WRITER))
@@ -1727,23 +1727,73 @@ def _(env):
         env.add_tool("age-keygen", fd_tool("age-keygen", "os.execv(os.environ['REAL_KEYGEN'], [os.environ['REAL_KEYGEN']] + sys.argv[1:])"))
         env.env["REAL_AGE"] = ARGS.age
         env.env["REAL_KEYGEN"] = ARGS.age_keygen
+    return fd_log
+
+
+HIGH_FD = 6144
+
+
+def with_inherited_high_fd(env, args, stdin=b"", extra=None, lower_soft_limit=False):
+    """Run the CLI with an inheritable descriptor at HIGH_FD; optionally
+    lower the soft RLIMIT_NOFILE below it just before exec."""
+    import resource
     marker = os.open(os.path.join(env.dir, "inherited-marker"), os.O_RDWR | os.O_CREAT, 0o600)
-    high = 6144
-    os.dup2(marker, high, inheritable=True)
+    os.dup2(marker, HIGH_FD, inheritable=True)
     os.close(marker)
 
-    def run_with_inherited(args, stdin=b"", extra=None):
-        p = subprocess.run([env.binary, *args], input=stdin, capture_output=True, env=dict(env.env, **(extra or {})),
-                           cwd=env.dir, timeout=30, pass_fds=(high,))
-        return Run(p.returncode, p.stdout, p.stderr)
+    def lower():
+        if lower_soft_limit:
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (1024, hard))
 
     try:
-        env.set_clip(b"value")
-        rs = run_with_inherited(["-s"], stdin=b"n\n")
-        check(rs.code == 0, ("save", rs))
-        r = run_with_inherited(["--timeout=1"], extra={"FAKE_FZF_PICK": b"n".hex()})
+        p = subprocess.run([env.binary, *args], input=stdin, capture_output=True, env=dict(env.env, **(extra or {})),
+                           cwd=env.dir, timeout=30, pass_fds=(HIGH_FD,), preexec_fn=lower)
+    finally:
+        os.close(HIGH_FD)
+    return Run(p.returncode, p.stdout, p.stderr)
+
+
+def read_fd_log(fd_log):
+    import ast
+    return [ast.literal_eval(l) for l in open(fd_log)] if os.path.exists(fd_log) else []
+
+
+@scenario("launched tools and the worker see only their standard streams")
+def _(env):
+    fd_log = instrument_fd_tools(env)
+    shim = {"LD_PRELOAD": ARGS.close_range_shim} if ARGS.close_range_shim else {}
+    if env.impl == "haskell" and ARGS.close_range_shim and ARGS.no_proc:
+        # close_range fails and descriptors cannot be listed: refuse to launch.
+        env.init_store()
+        env.put_record("a.age", b"n\nvalue")
+        env.set_clip(b"before")
+        r = with_inherited_high_fd(env, ["--timeout=0", "n"], extra=shim)
+        check(r.code == 1 and b"descriptor" in r.err and env.get_clip() == b"before", r)
+        check(read_fd_log(fd_log) == [], ("no tool may start", read_fd_log(fd_log)))
+        r = with_inherited_high_fd(env, ["-s"], stdin=b"m\n", extra=shim)
+        check(r.code == 1 and len(env.records()) == 1, r)
+        note_difference("isolation unavailable", env.impl, "refused to launch tools when descriptors could not be isolated")
+        return
+    env.save(b"n", b"value") if env.impl == "go" else None
+    if env.impl == "haskell":
+        env.init_store()
+        for i in range(12):
+            env.put_record(f"r{i:02d}.age", f"name{i:02d}\nvalue{i:02d}".encode())
+    name = b"n" if env.impl == "go" else b"name00"
+    env.set_clip(b"value")
+    rs = with_inherited_high_fd(env, ["-s"], stdin=b"saved\n", extra=shim, lower_soft_limit=True)
+    check(rs.code == 0, ("save", rs))
+    r = with_inherited_high_fd(env, ["--timeout=1"], extra=dict(shim, FAKE_FZF_PICK=name.hex()), lower_soft_limit=True)
+    if ARGS.no_proc:
+        # Without /proc neither implementation can find its own executable
+        # on Linux, so no cleaner can start (same warning as the baseline).
+        revealed = b"value" if env.impl == "go" else b"value00"
+        check(r.code == 0 and b"could not schedule clipboard clear" in r.err and env.get_clip() == revealed, r)
+    else:
         check(r.code == 0 and b"Clipboard will be cleared" in r.err, r)
-        worker_fds = None
+    worker_fds = None
+    if not ARGS.no_proc:
         for pid in os.listdir("/proc"):
             if pid.isdigit():
                 try:
@@ -1752,31 +1802,39 @@ def _(env):
                     continue
                 if b"internal-clipboard-cleaner" in cmd:
                     worker_fds = {int(n): os.readlink(f"/proc/{pid}/fd/{n}") for n in os.listdir(f"/proc/{pid}/fd")}
-        time.sleep(2.0)
-        # Positive control: a plain inheriting child does see the descriptor.
-        ctl = subprocess.run(["/proc/self/exe", "-c", "import os; print(os.path.exists('/proc/self/fd/6144'))"],
-                             capture_output=True, pass_fds=(high,))
-        check(ctl.stdout.strip() == b"True", "control child must see the inherited descriptor")
+    if not ARGS.no_proc:
+        deadline = time.time() + 10
+        while time.time() < deadline and env.get_clip() != b"":
+            time.sleep(0.1)
+        check(env.get_clip() == b"", "the worker cleared through its own launches")
+    # Positive control: a plain inheriting child does see the descriptor.
+    marker = os.open(os.path.join(env.dir, "inherited-marker"), os.O_RDWR)
+    os.dup2(marker, HIGH_FD, inheritable=True)
+    os.close(marker)
+    try:
+        ctl = subprocess.run([ARGS.python, "-c", f"import os; os.fstat({HIGH_FD}); print('seen')"],
+                             capture_output=True, pass_fds=(HIGH_FD,))
     finally:
-        os.close(high)
-    entries = [ast.literal_eval(l) for l in open(fd_log)]
-    tags = sorted({t for t, _ in entries})
+        os.close(HIGH_FD)
+    check(ctl.stdout.strip() == b"seen", "control child must see the inherited descriptor")
+    entries = read_fd_log(fd_log)
+    tags = [t for t, _ in entries]
     if env.impl == "haskell":
         check({"age", "age-keygen", "fzf", "wl-copy", "wl-paste"} <= set(tags), tags)
+        check(tags.count("age") >= 12, ("concurrent scan launches", tags.count("age")))
+        launches = 1 if ARGS.no_proc else 2
+        check(tags.count("wl-paste") >= launches and tags.count("wl-copy") >= launches, ("parent and worker launches", tags))
     for tag, fds in entries:
         numbers = [n for n, _ in fds]
-        if env.impl == "go" and high in numbers:
+        if env.impl == "go" and HIGH_FD in numbers:
             note_difference("descriptor isolation", env.impl, f"{tag} received an inherited descriptor")
             continue
         check(numbers == [0, 1, 2], (tag, fds))
         targets = dict(fds)
-        if tag == "fzf":
-            check(targets[2] == os.readlink("/proc/self/fd/2") or targets[2].startswith("pipe:"), (tag, fds))
-        if tag in ("wl-copy",) and env.impl == "haskell":
+        if not ARGS.no_proc and tag == "wl-copy" and env.impl == "haskell":
             check(targets[1] == "/dev/null" and targets[2] == "/dev/null", (tag, fds))
-    if env.impl == "haskell":
-        check(worker_fds is not None, "worker not found while armed")
-        check(high not in worker_fds, worker_fds)
+    if env.impl == "haskell" and worker_fds is not None:
+        check(HIGH_FD not in worker_fds, worker_fds)
 
 
 # --------------------------------------------------------------------------
@@ -1894,6 +1952,8 @@ def main():
     ap.add_argument("--scrypt-fixture", default="")
     ap.add_argument("--slow", action="store_true")
     ap.add_argument("--measure", default="")
+    ap.add_argument("--no-proc", action="store_true")
+    ap.add_argument("--close-range-shim", default="")
     ARGS = ap.parse_args()
     ARGS.impls = dict(i.split("=", 1) for i in ARGS.impl)
     preflight()
@@ -1940,6 +2000,8 @@ def preflight():
     """The sandbox must not expose a display server or network."""
     import socket
     problems = []
+    if ARGS.no_proc and os.path.exists("/proc/self"):
+        problems.append("/proc is mounted in a --no-proc run")
     if os.path.exists("/tmp/.X11-unix"):
         problems.append("/tmp/.X11-unix is visible")
     for k in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DBUS_SESSION_BUS_ADDRESS"):

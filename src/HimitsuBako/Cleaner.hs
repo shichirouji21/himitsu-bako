@@ -42,7 +42,7 @@ import HimitsuBako.Backend (Backend, matchingReader)
 import HimitsuBako.CleanerPolicy
 import HimitsuBako.CleanerProtocol
 import HimitsuBako.Clipboard
-import HimitsuBako.Platform (closeFdsOnSpawn, detachProcess, detachStandardStreams, forceKill, openNullDevice, sealDescriptors)
+import HimitsuBako.Platform (closeFdsOnSpawn, detachProcess, detachStandardStreams, forceKill, isolateDescriptors, openNullDevice)
 import Numeric.Natural (Natural)
 import System.Exit (ExitCode (..))
 import System.IO (Handle, IOMode (..), hClose, hFlush, hSetBinaryMode, stdin, stdout)
@@ -89,11 +89,13 @@ scheduleClear hooks exe backend seconds value =
                   , close_fds = closeFdsOnSpawn
                   , env = workerEnvironment hooks
                   }
-        sealDescriptors
-        started <- try (createProcess cp)
+        isolation <- if closeFdsOnSpawn then pure (Right ()) else isolateDescriptors
+        started <- case isolation of
+          Left why -> pure (Left ("could not start the cleaner: " ++ why))
+          Right () -> either (\(e :: IOException) -> Left ("could not start the cleaner: " ++ show e)) Right <$> try (createProcess cp)
         hClose errSink
         case started of
-          Left (e :: IOException) -> pure (NotArmed ("could not start the cleaner: " ++ show e))
+          Left why -> pure (NotArmed why)
           Right (Just toWorker, Just fromWorker, _, ph) -> do
             committed <- newIORef False
             let abandon = do
