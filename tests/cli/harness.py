@@ -578,7 +578,7 @@ def _(env):
     check(is_error(r, b"no secret selected") and env.get_clip() == b"untouched", r)
     r = env.run(["-d"], extra={"FAKE_FZF_CANCEL": "1"})
     check(is_error(r, b"no secret selected") and len(env.records()) == 2, r)
-    for raw in (b"", b"garbage", b"99\tzzz\n"):
+    for raw in (b"", b"garbage", b"99\tzzz\n", b"1\tnot-a-label\n"):
         r = env.run(["-d"], extra={"FAKE_FZF_RAW": raw.hex()})
         check(r.code == 1 and len(env.records()) == 2, (raw, r))
 
