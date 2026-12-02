@@ -390,9 +390,13 @@ def _(env):
 @scenario("tools found through a relative or empty PATH entry never run")
 def _(env):
     # Inert tools in the working directory record any start and any input
-    # they receive. With "." or an empty entry first on PATH they would be
-    # found first; Go's exec.LookPath refuses such a result, and so does
-    # this version, before any process receives input.
+    # they receive. Each arm puts the tools a run needs earlier in an
+    # absolute directory and "." (or an empty entry) before the tool under
+    # test, so the run actually reaches that tool's lookup: age itself,
+    # fzf, the clipboard writer, and the clipboard reader. Go's
+    # exec.LookPath refuses such a result, and so does this version, before
+    # any process receives input. (The cleaner worker uses the same lookup;
+    # its behaviour is covered by the shared resolver and the cleaner tests.)
     env.save(b"name", b"value")
     log = os.path.join(env.dir, "local-tools.log")
     for tool in ("age", "age-keygen", "fzf", "wl-copy", "wl-paste", "xclip"):
@@ -401,19 +405,47 @@ def _(env):
                     "data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b''\n"
                     "open(" + repr(log) + ", 'a').write(os.path.basename(sys.argv[0]) + ' input=%d\\n' % len(data))\n")
         os.chmod(os.path.join(env.dir, tool), 0o700)
-    absolute = env.env["PATH"]
+    tools = env.env["PATH"]
+    def earlier(*names):
+        d = os.path.join(env.dir, "abs-" + "-".join(names))
+        os.makedirs(d, exist_ok=True)
+        for n in names:
+            if not os.path.lexists(os.path.join(d, n)):
+                os.symlink(os.path.realpath(os.path.join(tools, n)), os.path.join(d, n))
+        return d
+    def no_local_start(what):
+        check(not os.path.exists(log), (what, "a current-directory tool was started", open(log).read() if os.path.exists(log) else ""))
+    # age: "." or an empty entry first.
     for first in (".", ""):
-        for args, extra in ((["--timeout=0", "name"], {}), (["--timeout=0"], {"FAKE_FZF_PICK": b"name".hex()})):
-            env.set_clip(b"")
-            r = env.run(args, extra=dict(extra, PATH=first + ":" + absolute))
-            check(not os.path.exists(log), ("a current-directory tool was started", first, args, open(log).read() if os.path.exists(log) else ""))
-            if env.impl == "haskell":
-                check(r.code == 1 and b"age is not installed" in r.err, ("refused like a missing tool", first, args, r))
+        env.set_clip(b"")
+        r = env.run(["--timeout=0", "name"], extra={"PATH": first + ":" + tools})
+        no_local_start(("age arm", first))
+        if env.impl == "haskell":
+            check(r.code == 1 and b"age is not installed" in r.err, ("age refused like a missing tool", first, r))
+    # fzf: age and age-keygen come from an absolute directory first.
+    for first in (".", ""):
+        r = env.run(["--timeout=0"], extra={"PATH": earlier("age", "age-keygen") + ":" + first + ":" + tools, "FAKE_FZF_PICK": b"name".hex()})
+        no_local_start(("fzf arm", first))
+        check(r.code == 1 and b"fzf is not installed" in r.err, ("fzf refused like a missing tool", first, r))
+    # Clipboard writer: the only Wayland writer is behind ".".
+    env.set_clip(b"")
+    r = env.run(["--timeout=0", "name"], extra={"PATH": earlier("age", "age-keygen") + ":.:" + tools})
+    no_local_start("writer arm")
+    check(r.code == 1 and env.get_clip() == b"", ("no writer is used", r))
+    # Clipboard reader: the writer is absolute, the matching reader is
+    # behind "."; the value is written and the clear is not scheduled.
+    env.set_clip(b"")
+    r = env.run(["--timeout=5", "name"], extra={"PATH": earlier("age", "age-keygen", "wl-copy") + ":.:" + tools})
+    no_local_start("reader arm")
+    check(r.code == 0 and env.get_clip() == b"value", ("writer still works", r))
+    if env.impl == "haskell":
+        check(b"will not be cleared automatically" in r.err, ("no matching reader: no clear scheduled", r))
     # Positive control: absolute directories only; the real tools run.
     r, clip = env.reveal(b"name")
-    check(r.code == 0 and clip == b"value" and not os.path.exists(log), ("absolute PATH", r))
+    check(r.code == 0 and clip == b"value", ("absolute PATH", r))
     r = env.pick(["--timeout=0"], b"name")
-    check(r.code == 0 and env.get_clip() == b"value" and not os.path.exists(log), ("absolute PATH picker", r))
+    check(r.code == 0 and env.get_clip() == b"value", ("absolute PATH picker", r))
+    no_local_start("controls")
 
 
 @scenario("timeout bound")
@@ -2765,6 +2797,30 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     use(dest)
     r, clip = go.reveal(b"behind link")
     check(r.code == 0 and clip == b"BEHIND", ("Go recovers the linked record from the copy", r, clip))
+    # 3o. Destination names that collide (a model of a case-insensitive
+    # destination: basename folds case). Each destination file is created
+    # exclusively, so the second name stops the copy before any of its
+    # bytes are written, and the source is untouched.
+    cased = os.path.join(base, "cased-source")
+    use(cased)
+    check(hs.save(b"seed", b"S").code == 0, "cased source")
+    hs.put_record("A.age", b"upper\nUPPER")
+    hs.put_record("a.age", b"lower\nLOWER")
+    before_cased = {n: open(os.path.join(cased, "secrets", n), "rb").read() for n in os.listdir(os.path.join(cased, "secrets"))}
+    folding = os.path.join(base, "folding-shims")
+    os.makedirs(folding)
+    with open(os.path.join(folding, "basename"), "w") as f:
+        f.write("#!" + ARGS.python + "\nimport os, sys\nsys.stdout.write(os.path.basename(sys.argv[1].rstrip('/')).lower() + '\\n')\n")
+    os.chmod(os.path.join(folding, "basename"), 0o700)
+    dest = os.path.join(base, "copy-colliding")
+    r = rollback_check(cased, "--copy-to", dest, path_prefix=folding)
+    check(r.code == 1 and b"cannot copy" in r.err and b"the copy holds" not in r.err and not os.path.lexists(dest),
+          ("a colliding destination name stops the copy at creation", r))
+    check({n: open(os.path.join(cased, "secrets", n), "rb").read() for n in os.listdir(os.path.join(cased, "secrets"))} == before_cased,
+          "the source is unchanged")
+    dest = os.path.join(base, "copy-cased")
+    r = rollback_check(cased, "--copy-to", dest)
+    check(r.code == 0 and sorted(os.listdir(os.path.join(dest, "secrets"))) == sorted(before_cased), ("control: distinct names copy", r))
     # 3j. What a pass certifies: exact-name use only. The helper cannot see
     # decrypted names; in Go's picker row "name TAB path" a legacy name
     # with a tab moves the split, so the picker would act on another path.

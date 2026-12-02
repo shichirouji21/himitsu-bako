@@ -4,6 +4,7 @@
 module HimitsuBako.Plan
   ( EntryKey (..)
   , sameEntry
+  , resolveSpelling
   , ParentRef (..)
   , Entry (..)
   , EntryState (..)
@@ -21,6 +22,21 @@ module HimitsuBako.Plan
 import Data.Char (toLower)
 import Data.List (nub)
 import HimitsuBako.Name
+
+-- | The spelling under which an existing entry is listed in its directory:
+-- the requested name when it is listed, otherwise the one listed name
+-- equal to it ignoring ASCII case. 'Nothing' when the listing failed or
+-- does not identify the entry (no such name, several case variants, or a
+-- spelling the system resolves by other rules, such as a different
+-- Unicode normalization); then the entry's dependencies cannot be
+-- established and a change to it is refused.
+resolveSpelling :: String -> Maybe [String] -> Maybe String
+resolveSpelling name listing = case listing of
+  Nothing -> Nothing
+  Just names
+    | name `elem` names -> Just name
+    | [onDisk] <- [n | n <- names, map toLower n == map toLower name] -> Just onDisk
+    | otherwise -> Nothing
 
 -- | A directory entry: the identity of the directory holding it, its name
 -- as spelled on disk (or as written, when no such entry exists), and

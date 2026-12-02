@@ -374,7 +374,10 @@ check_directory "$copy_to/secrets" "new secrets directory"
 copy_file() {
   # Every query must answer favourably (status 0); a failed query stops
   # the copy before any byte is written.
-  { : > "$2" && chmod 600 "$2" && private_mode "$2" && owned "$2" && single_link "$2"; } || return 1
+  # The destination entry is created exclusively (set -C refuses an
+  # existing name), so two source names that the destination file system
+  # treats as one (for example A.age and a.age) stop the copy.
+  { (set -C; : > "$2") 2>/dev/null && chmod 600 "$2" && private_mode "$2" && owned "$2" && single_link "$2"; } || return 1
   cat "$1" > "$2" 2>/dev/null &
   child=$!
   wait "$child" || { child=""; return 1; }

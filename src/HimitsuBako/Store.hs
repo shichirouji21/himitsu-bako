@@ -29,7 +29,6 @@ import Control.Exception (IOException, bracketOnError, finally, try)
 import Control.Monad (forM, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
-import Data.Char (toLower)
 import Data.Either (isRight)
 import Data.List (isSuffixOf, sortOn)
 import GHC.IO.Exception (IOException (..))
@@ -365,7 +364,7 @@ safely act = do
 -- | The key of the directory entry a path names: its parent directory's
 -- identity and, when the entry exists, its spelling as listed on disk (a
 -- case-insensitive file system may resolve a differently cased name).
-entryKeyFor :: FilePath -> IO EntryKey
+entryKeyFor :: FilePath -> IO (Either Failure EntryKey)
 entryKeyFor path = do
   let dir = takeDirectory path
       name = takeFileName path
@@ -375,38 +374,40 @@ entryKeyFor path = do
         Right KindMissing -> False
         Left _ -> False
         Right _ -> True
-  spelled <-
-    if not exists
-      then pure name
-      else do
-        listed <- try (listDirectory dir) :: IO (Either IOException [FilePath])
-        pure $ case listed of
-          Right names
-            | name `elem` names -> name
-            | [onDisk] <- [n | n <- names, map toLower n == map toLower name] -> onDisk
-          _ -> name
-  pure (EntryKey (maybe (ParentText dir) (uncurry ParentId) parent) spelled exists)
+  let key spelled = EntryKey (maybe (ParentText dir) (uncurry ParentId) parent) spelled exists
+  if not exists
+    then pure (Right (key name))
+    else do
+      listed <- try (listDirectory dir) :: IO (Either IOException [FilePath])
+      case resolveSpelling name (either (const Nothing) Just listed) of
+        Just spelled -> pure (Right (key spelled))
+        Nothing -> Left . EntryUnresolved <$> rawPath path
 
 -- | Every entry traversed while resolving a path through symbolic links,
 -- starting with the entry itself.
-chainOf :: FilePath -> IO [EntryKey]
+-- An entry whose identity cannot be established makes the whole chain,
+-- and so the dependency scan, fail.
+chainOf :: FilePath -> IO (Either Failure [EntryKey])
 chainOf = go (40 :: Int)
   where
     go n path = do
-      key <- entryKeyFor path
-      kind <- entryKind path
-      case kind of
-        Right KindSymlink | n > 0 -> do
-          target <- try (getSymbolicLinkTarget path) :: IO (Either IOException FilePath)
-          case target of
-            Right t -> (key :) <$> go (n - 1) (if isAbsolute t then t else takeDirectory path </> t)
-            Left _ -> pure [key]
-        _ -> pure [key]
+      resolved <- entryKeyFor path
+      case resolved of
+        Left e -> pure (Left e)
+        Right key -> do
+          kind <- entryKind path
+          case kind of
+            Right KindSymlink | n > 0 -> do
+              target <- try (getSymbolicLinkTarget path) :: IO (Either IOException FilePath)
+              case target of
+                Right t -> fmap (key :) <$> go (n - 1) (if isAbsolute t then t else takeDirectory path </> t)
+                Left _ -> pure (Right [key])
+            _ -> pure (Right [key])
 
-dependentsOf :: [FilePath] -> IO [Dependent]
-dependentsOf paths = forM paths $ \p -> do
+dependentsOf :: [FilePath] -> IO (Either Failure [Dependent])
+dependentsOf paths = fmap sequence . forM paths $ \p -> do
   chain <- chainOf p
-  pure (Dependent (head' chain) chain)
+  pure (fmap (\c -> Dependent (head' c) c) chain)
   where
     head' (k : _) = k
     head' [] = EntryKey (ParentText "") "" False
@@ -416,9 +417,9 @@ storeDependents :: Store -> IO (Either Failure [Dependent])
 storeDependents store = do
   listed <- listCiphertexts (storePaths store)
   case listed of
-    Left NoSecretsYet -> Right <$> dependentsOf [storeIdentityFile (storePaths store)]
+    Left NoSecretsYet -> dependentsOf [storeIdentityFile (storePaths store)]
     Left e -> pure (Left e)
-    Right paths -> Right <$> dependentsOf (storeIdentityFile (storePaths store) : paths)
+    Right paths -> dependentsOf (storeIdentityFile (storePaths store) : paths)
 
 -- * Save
 
@@ -466,12 +467,14 @@ createIdentity store path = do
         Left e -> pure (Left (ageFailure e))
         Right identity -> do
           let dir = takeDirectory path
-          key <- entryKeyFor path
+          resolved <- entryKeyFor path
           dependents <- storeDependents store
-          -- A failed dependency scan is not permission to publish.
-          let refusal = case dependents of
-                Left e -> Just e
-                Right ds
+          -- A failed dependency scan, or an entry that cannot be
+          -- identified, is not permission to publish.
+          let refusal = case (resolved, dependents) of
+                (Left e, _) -> Just e
+                (_, Left e) -> Just e
+                (Right key, Right ds)
                   | not (null (dependencyConflicts [CreateEntry key] ds)) -> Just (RecordDependency raw)
                   | otherwise -> Nothing
           published <- case refusal of
@@ -515,11 +518,11 @@ refreshRecipient store identity = do
     Left e -> pure (Left e)
     Right (Just bytes) | bytes == expected -> pure (Right ())
     Right _ -> do
-      key <- entryKeyFor path
+      resolved <- entryKeyFor path
       dependents <- storeDependents store
-      case dependents of
+      case (,) <$> resolved <*> dependents of
         Left e -> pure (Left e)
-        Right ds
+        Right (key, ds)
           | not (null (dependencyConflicts [ReplaceEntry key] ds)) -> pure (Left (RecipientDependency raw))
           | otherwise -> do
               let dir = takeDirectory path
@@ -565,11 +568,14 @@ commitSave store prepared name secret = withMutationLock store False $ \_ -> do
               case scanned of
                 Left e -> pure (Left e)
                 Right records -> do
-                  entries <- toEntries records
-                  let payload = encodePayload (storedFromSecret name) secret
-                  case planSave name entries of
-                    CreateNew -> createRecord identity payload
-                    Overwrite target duplicates -> overwriteRecord identity payload target duplicates
+                  resolvedEntries <- toEntries records
+                  case resolvedEntries of
+                   Left e -> pure (Left e)
+                   Right entries -> do
+                    let payload = encodePayload (storedFromSecret name) secret
+                    case planSave name entries of
+                      CreateNew -> createRecord identity payload
+                      Overwrite target duplicates -> overwriteRecord identity payload target duplicates
   where
     paths0 = storePaths store
     listOrEmpty = do
@@ -594,8 +600,11 @@ commitSave store prepared name secret = withMutationLock store False $ \_ -> do
       | otherwise = do
           token <- randomToken
           let final = storeSecretsDir paths0 </> ("secret." ++ token ++ ".age")
-          key <- entryKeyFor final
-          if not (null (dependencyConflicts [CreateEntry key] ds))
+          resolved <- entryKeyFor final
+          case resolved of
+           Left e -> pure (Left e)
+           Right key ->
+            if not (null (dependencyConflicts [CreateEntry key] ds))
             then publishNew ds (attempts - 1) stage
             else do
               r <- try (publishNoClobber stage final)
@@ -659,10 +668,10 @@ verifyStage store identity payload st = do
 noVerification :: StageFile -> IO (Either Failure ())
 noVerification _ = pure (Right ())
 
-toEntries :: [Scanned] -> IO [Entry]
-toEntries records = forM records $ \s -> do
-  key <- entryKeyFor (scannedPath s)
-  pure (Entry (scannedPath s) key (maybe Unreadable Readable (scannedName s)))
+toEntries :: [Scanned] -> IO (Either Failure [Entry])
+toEntries records = fmap sequence . forM records $ \s -> do
+  resolved <- entryKeyFor (scannedPath s)
+  pure (fmap (\key -> Entry (scannedPath s) key (maybe Unreadable Readable (scannedName s))) resolved)
 
 -- * Rename and delete
 
@@ -687,8 +696,10 @@ renameRecord store sel newName
               case scanned of
                 Left e -> pure (Left e)
                 Right records -> do
-                  entries <- toEntries records
-                  case planRename (selectedName sel) newName entries of
+                  resolvedEntries <- toEntries records
+                  case resolvedEntries of
+                   Left e -> pure (Left e)
+                   Right entries -> case planRename (selectedName sel) newName entries of
                     AlreadyNamed -> pure (Right WasAlreadyNamed)
                     NameTaken -> pure (Left (SecretAlreadyExists (secretNameBytes newName)))
                     RenameTo _ -> do
@@ -699,11 +710,11 @@ renameRecord store sel newName
   where
     replaceSelected identity bytes = do
       rawSel <- rawPath (selectedPath sel)
-      key <- entryKeyFor (selectedPath sel)
+      resolved <- entryKeyFor (selectedPath sel)
       dependents <- storeDependents store
-      case dependents of
+      case (,) <$> resolved <*> dependents of
         Left e -> pure (Left e)
-        Right ds
+        Right (key, ds)
           | not (null (dependencyConflicts [ReplaceEntry key] ds)) -> pure (Left (RecordDependency rawSel))
           | otherwise -> do
               let dir = storeSecretsDir (storePaths store)
@@ -733,11 +744,11 @@ deleteRecord store sel = withMutationLock store False $ \_ -> do
         Right _ -> do
           let nameBytes = storedNameBytes (selectedName sel)
           rawSel <- rawPath (selectedPath sel)
-          key <- entryKeyFor (selectedPath sel)
+          resolved <- entryKeyFor (selectedPath sel)
           dependents <- storeDependents store
-          case dependents of
+          case (,) <$> resolved <*> dependents of
             Left e -> pure (Left e)
-            Right ds
+            Right (key, ds)
               | not (null (dependencyConflicts [RemoveEntry key] ds)) -> pure (Left (RecordDependency rawSel))
               | otherwise -> do
                   r <- try (removeEntry (selectedPath sel))

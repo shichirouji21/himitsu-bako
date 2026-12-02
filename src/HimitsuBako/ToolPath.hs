@@ -7,6 +7,7 @@
 module HimitsuBako.ToolPath
   ( Candidate (..)
   , searchCandidates
+  , splitListWindows
   , nativeFamily
   ) where
 
@@ -33,7 +34,7 @@ nativeFamily = case System.Info.os of
 searchCandidates :: OsFamily -> Maybe String -> Maybe String -> Bool -> String -> [Candidate]
 searchCandidates family path pathext noDefaultCwd name = case family of
   Windows ->
-    let dirs = (if noDefaultCwd then [] else ["."]) ++ filter (not . null) (entries ';')
+    let dirs = (if noDefaultCwd then [] else ["."]) ++ filter (not . null) (splitListWindows (maybe "" id path))
      in [Candidate c (not (Win.isAbsolute c)) | d <- dirs, c <- withExts (d Win.</> name)]
   _ ->
     -- An empty entry means the current directory; an empty PATH has no
@@ -49,6 +50,19 @@ searchCandidates family path pathext noDefaultCwd name = case family of
       [] -> [".com", ".exe", ".bat", ".cmd"]
       es -> [if take 1 e == "." then e else '.' : e | e <- es]
     withExts base = (if Win.hasExtension name then [base] else []) ++ [base ++ e | e <- exts]
+
+-- | Go's filepath.SplitList on Windows (path/filepath/path_windows.go):
+-- split at semicolons outside double quotes, then remove the quotes, so
+-- a quoted directory may contain spaces or semicolons.
+splitListWindows :: String -> [String]
+splitListWindows "" = []
+splitListWindows p = map (filter (/= '"')) (go p False "")
+  where
+    go [] _ acc = [reverse acc]
+    go (c : cs) quoted acc
+      | c == '"' = go cs (not quoted) (c : acc)
+      | c == ';' && not quoted = reverse acc : go cs quoted ""
+      | otherwise = go cs quoted (c : acc)
 
 splitOn :: Char -> String -> [String]
 splitOn sep s = case break (== sep) s of

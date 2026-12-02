@@ -57,6 +57,7 @@ data Failure
   | AgeMissing
   | AgeFailure String
   | RecordDependency ByteString
+  | EntryUnresolved ByteString
   | SecretNotFound ByteString
   | SecretAlreadyExists ByteString
   | SecretChanged ByteString
@@ -124,6 +125,8 @@ renderFailure = \case
   AgeFailure why -> why
   RecordDependency path ->
     "refusing to modify the store: another entry depends on " ++ q path ++ " through a symbolic link"
+  EntryUnresolved path ->
+    "refusing to modify the store: cannot tell which directory entry " ++ q path ++ " is (its name is not listed as such in its directory)"
   SecretNotFound name -> "secret " ++ q name ++ " was not found"
   SecretAlreadyExists name -> "secret " ++ q name ++ " already exists"
   SecretChanged name -> "secret " ++ q name ++ " changed after it was selected; nothing was modified"

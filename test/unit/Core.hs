@@ -485,6 +485,14 @@ toolPathTests =
               , Candidate "C:\\bin\\age.com" False, Candidate "C:\\bin\\age.exe" False, Candidate "C:\\bin\\age.bat" False, Candidate "C:\\bin\\age.cmd" False
               , Candidate "rel\\age.com" True, Candidate "rel\\age.exe" True, Candidate "rel\\age.bat" True, Candidate "rel\\age.cmd" True
               ]
+    , testCase "Windows: PATH elements may be quoted (Go splitList)" $ do
+        splitListWindows "\"C:\\Program Files\\Age\";C:\\bin" @?= ["C:\\Program Files\\Age", "C:\\bin"]
+        splitListWindows "\"C:\\a;b\";D:\\x" @?= ["C:\\a;b", "D:\\x"]
+        splitListWindows "C:\\bin;;rel" @?= ["C:\\bin", "", "rel"]
+        splitListWindows "" @?= []
+        map candidatePath (searchCandidates Windows (Just "\"C:\\Program Files\\Age\";C:\\bin") (Just ".exe") True "age")
+          @?= ["C:\\Program Files\\Age\\age.exe", "C:\\bin\\age.exe"]
+        map candidateRelative (searchCandidates Windows (Just "\"rel dir\";C:rel") (Just ".exe") True "age") @?= [True, True]
     , testCase "Windows: NoDefaultCurrentDirectoryInExePath, a name with an extension, PATHEXT" $
         searchCandidates Windows (Just "D:\\t;C:rel") (Just ".EXE") True "clip.exe"
           @?= [Candidate "D:\\t\\clip.exe" False, Candidate "D:\\t\\clip.exe.exe" False, Candidate "C:rel\\clip.exe" True, Candidate "C:rel\\clip.exe.exe" True]
@@ -550,7 +558,24 @@ planTests :: TestTree
 planTests =
   testGroup
     "store decisions"
-    [ testCase "save overwrites the first match and retires later duplicates" $
+    [ -- Bounded model of a resolver that finds an entry under another
+      -- spelling than the one listed (here: Unicode normalization).
+      testCase "entry spelling: listed, ASCII case variant, unresolved" $ do
+        resolveSpelling "a.age" (Just ["a.age", "b.age"]) @?= Just "a.age"
+        resolveSpelling "A.AGE" (Just ["a.age", "b.age"]) @?= Just "a.age"
+        resolveSpelling "A.AGE" (Just ["a.age", "A.age"]) @?= Nothing
+        resolveSpelling "e\x301.age" (Just ["\xe9.age"]) @?= Nothing
+        resolveSpelling "x.age" Nothing @?= Nothing
+    , testCase "an unresolved spelling would have hidden a dependency" $ do
+        -- With the listed spelling the dependency is found; with the
+        -- requested spelling it is not, which is why such a key is refused.
+        let parent = ParentId 1 2
+            listed = EntryKey parent "\xe9.age" True
+            requested = EntryKey parent "e\x301.age" True
+            dependent = Dependent (EntryKey parent "link.age" True) [EntryKey parent "link.age" True, listed]
+        null (dependencyConflicts [RemoveEntry listed] [dependent]) @?= False
+        null (dependencyConflicts [RemoveEntry requested] [dependent]) @?= True
+    , testCase "save overwrites the first match and retires later duplicates" $
         planSave (sn "a") [e 1 Unreadable, e 2 (readable "b"), e 3 (readable "a"), e 4 (readable "a")]
           @?= Overwrite (e 3 (readable "a")) [e 4 (readable "a")]
     , testCase "save creates when no readable match" $ planSave (sn "a") [e 1 Unreadable] @?= CreateNew
