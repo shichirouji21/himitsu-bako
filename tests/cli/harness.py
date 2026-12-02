@@ -1898,6 +1898,102 @@ def _(envs):
 
 
 # --------------------------------------------------------------------------
+# Scenarios: Go rollback preflight (scripts/go-rollback-check)
+
+def rollback_check(*args):
+    p = subprocess.run(["sh", ARGS.rollback_check, *args], capture_output=True, timeout=60,
+                       env={"PATH": ARGS.posix_path, "LANG": "C.UTF-8"})
+    return Run(p.returncode, p.stdout, p.stderr)
+
+
+@scenario("Go rollback preflight accepts a Haskell store and refuses unsafe layouts", only="interop")
+def _(envs):
+    go, hs = envs["go"], envs["haskell"]
+    base = os.path.join(ARGS.scratch, "rollback")
+    os.makedirs(base)
+
+    def use(store):
+        for e in (go, hs):
+            e.env["SECRET_STORE_DIR"] = store
+            e.store = store
+
+    # 1. A store made by the Haskell version passes and Go uses it.
+    good = os.path.join(base, "good")
+    use(good)
+    check(hs.save(b"one", b"1\n").code == 0 and hs.save(b"two", b"2").code == 0, "haskell saves")
+    r = rollback_check(good)
+    check(r.code == 0 and b"OK:" in r.out, r)
+    r, clip = go.reveal(b"one")
+    check(r.code == 0 and clip == b"1\n", r)
+    check(go.save(b"three", b"3").code == 0, "go save on a checked store")
+    r, clip = hs.reveal(b"three")
+    check(r.code == 0 and clip == b"3", r)
+    # 2. A glob character in the path: Go would read a sibling's record.
+    pattern = os.path.join(base, "store[1]")
+    sibling = os.path.join(base, "store1")
+    use(pattern)
+    check(hs.save(b"shared-name", b"INTENDED VALUE").code == 0, "intended")
+    # The sibling uses the same identity, so Go can decrypt what it finds there.
+    os.makedirs(os.path.join(sibling, "secrets"), mode=0o700)
+    os.chmod(sibling, 0o700)
+    shutil.copy2(os.path.join(pattern, "identity.txt"), os.path.join(sibling, "identity.txt"))
+    use(sibling)
+    check(hs.save(b"shared-name", b"SIBLING VALUE").code == 0, "sibling")
+    use(pattern)
+    r = rollback_check(pattern)
+    check(r.code == 1 and b"glob character" in r.out, r)
+    r, clip = go.reveal(b"shared-name")
+    check(clip == b"SIBLING VALUE", ("control: Go really reads the sibling", r, clip))
+    copy = os.path.join(base, "copy-of-pattern")
+    r = rollback_check(pattern, "--copy-to", copy)
+    check(r.code == 0 and b"copied the identity and 1 record" in r.out, r)
+    use(copy)
+    r, clip = go.reveal(b"shared-name")
+    check(r.code == 0 and clip == b"INTENDED VALUE", ("Go reads the intended record from the copy", r, clip))
+    # 3. A FIFO and a dependent link are refused; the copy keeps the regular data.
+    odd = os.path.join(base, "odd")
+    use(odd)
+    check(hs.save(b"plain", b"P").code == 0, "plain")
+    rec = [n for n in os.listdir(os.path.join(odd, "secrets")) if n.endswith(".age")][0]
+    os.mkfifo(os.path.join(odd, "secrets", "0-fifo.age"), 0o600)
+    os.symlink(rec, os.path.join(odd, "secrets", "1-link.age"))
+    shutil.copy2(os.path.join(odd, "secrets", rec), os.path.join(odd, "secrets", "2-line\nbreak.age"))
+    r = rollback_check(odd)
+    check(r.code == 1 and b"0-fifo.age is not a regular file" in r.out and b"1-link.age is a symbolic link" in r.out
+          and b"contains a line break" in r.out, r)
+    copy2 = os.path.join(base, "copy-of-odd")
+    r = rollback_check(odd, "--copy-to", copy2)
+    check(r.code == 0 and b"skipped" in r.out, r)
+    use(copy2)
+    r, clip = go.reveal(b"plain")
+    check(r.code == 0 and clip == b"P", r)
+    # 4. Recipient and identity aliases, and permissive directories.
+    for case in ("hard-recipient", "symlink-recipient", "identity-to-recipient", "permissive"):
+        d = os.path.join(base, case)
+        use(d)
+        check(hs.save(b"k", b"v").code == 0, case)
+        ident, recip = os.path.join(d, "identity.txt"), os.path.join(d, "recipient.txt")
+        if case == "hard-recipient":
+            os.unlink(recip)
+            os.link(ident, recip)
+            want = b"has other hard links"
+        elif case == "symlink-recipient":
+            os.unlink(recip)
+            os.symlink("identity.txt", recip)
+            want = b"recipient " + recip.encode() + b" is a symbolic link"
+        elif case == "identity-to-recipient":
+            os.unlink(recip)
+            os.rename(ident, recip)
+            os.symlink("recipient.txt", ident)
+            want = b"identity " + ident.encode() + b" is a symbolic link"
+        else:
+            os.chmod(d, 0o755)
+            want = b"accessible by group or others"
+        r = rollback_check(d)
+        check(r.code == 1 and want in r.out, (case, r))
+
+
+# --------------------------------------------------------------------------
 
 def measure():
     """Responsiveness: exact reveal (match last in discovery order) and
@@ -1953,6 +2049,8 @@ def main():
     ap.add_argument("--slow", action="store_true")
     ap.add_argument("--measure", default="")
     ap.add_argument("--no-proc", action="store_true")
+    ap.add_argument("--posix-path", default="")
+    ap.add_argument("--rollback-check", default="")
     ap.add_argument("--close-range-shim", default="")
     ARGS = ap.parse_args()
     ARGS.impls = dict(i.split("=", 1) for i in ARGS.impl)

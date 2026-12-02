@@ -1,0 +1,160 @@
+#!/bin/sh
+# Check whether a himitsu-bako store can safely be used by the Go 1.1.0
+# release again, or build an independent copy that can.
+#
+#   scripts/go-rollback-check STORE_DIR
+#   scripts/go-rollback-check STORE_DIR --copy-to NEW_DIR
+#
+# The Go release (1) treats glob characters in the store path as a
+# pattern, so it can read or modify a sibling directory's records;
+# (2) opens every secrets/*.age entry, so a FIFO or device can block it;
+# (3) truncates recipient.txt in place on every save, so a recipient that
+# is a link to (or shares an inode with) the identity destroys the key;
+# and (4) rewrites or deletes entries without regard to links that depend
+# on them. This script refuses any store where one of those can happen.
+# It only reads the store; --copy-to writes only below NEW_DIR.
+#
+# Exit status: 0 when the store (or the new copy) passes every check,
+# 1 when a check fails, 2 on usage errors.
+set -u
+
+usage() {
+  echo "usage: $0 STORE_DIR [--copy-to NEW_DIR]" >&2
+  exit 2
+}
+
+[ $# -eq 1 ] || [ $# -eq 3 ] || usage
+store=$1
+copy_to=""
+if [ $# -eq 3 ]; then
+  [ "$2" = "--copy-to" ] || usage
+  copy_to=$3
+fi
+
+uid=$(id -u)
+failures=0
+
+fail() {
+  echo "FAIL: $*"
+  failures=$((failures + 1))
+}
+
+# Glob characters that Go's filepath.Glob interprets on Unix.
+glob_safe() {
+  case "$1" in
+    *'*'* | *'?'* | *'['* | *'\'*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+private_mode() {
+  ! find "$1" -prune \( -perm -0010 -o -perm -0020 -o -perm -0040 -o \
+    -perm -0001 -o -perm -0002 -o -perm -0004 \) 2>/dev/null | grep -q .
+}
+
+owned() {
+  find "$1" -prune -user "$uid" 2>/dev/null | grep -q .
+}
+
+single_link() {
+  find "$1" -prune -links 1 2>/dev/null | grep -q .
+}
+
+check_directory() {
+  # $1 path, $2 label
+  if [ -L "$1" ]; then
+    fail "$2 $1 is a symbolic link (Go would change permissions through it)"
+  elif [ ! -d "$1" ]; then
+    fail "$2 $1 is not a directory"
+  else
+    owned "$1" || fail "$2 $1 is not owned by you"
+    private_mode "$1" || fail "$2 $1 is accessible by group or others (expected mode 700)"
+  fi
+}
+
+check_file() {
+  # $1 path, $2 label; an ordinary, independent, private file
+  if [ -L "$1" ]; then
+    fail "$2 $1 is a symbolic link"
+  elif [ ! -f "$1" ]; then
+    fail "$2 $1 is not a regular file"
+  else
+    single_link "$1" || fail "$2 $1 has other hard links"
+    owned "$1" || fail "$2 $1 is not owned by you"
+    private_mode "$1" || fail "$2 $1 is accessible by group or others (expected mode 600)"
+  fi
+}
+
+check_store() {
+  s=$1
+  glob_safe "$s" || fail "store path $s contains a glob character (* ? [ or \\); Go would treat it as a pattern"
+  check_directory "$s" "store directory"
+  check_directory "$s/secrets" "secrets directory"
+  check_file "$s/identity.txt" "identity"
+  if [ -e "$s/recipient.txt" ] || [ -L "$s/recipient.txt" ]; then
+    check_file "$s/recipient.txt" "recipient"
+  fi
+  if [ -d "$s/secrets" ]; then
+    for entry in "$s"/secrets/*.age "$s"/secrets/.*.age; do
+      if [ -e "$entry" ] || [ -L "$entry" ]; then
+        check_file "$entry" "secret file"
+        case $entry in
+          *'
+'*) fail "secret file name $entry contains a line break (the Go picker cannot select it)" ;;
+        esac
+      fi
+    done
+  fi
+}
+
+if [ -z "$copy_to" ]; then
+  check_store "$store"
+  if [ "$failures" -eq 0 ]; then
+    echo "OK: $store can be used by himitsu-bako 1.1.0 (Go)."
+    exit 0
+  fi
+  echo "$failures check(s) failed. Keep using the Haskell version for this store, or make an independent copy with --copy-to." >&2
+  exit 1
+fi
+
+# --copy-to: an independent private copy of the identity and of every
+# readable regular record, for use by the Go release.
+glob_safe "$copy_to" || { echo "FAIL: $copy_to contains a glob character" >&2; exit 1; }
+if [ -e "$copy_to" ] || [ -L "$copy_to" ]; then
+  echo "FAIL: $copy_to already exists" >&2
+  exit 1
+fi
+identity=$store/identity.txt
+if [ ! -f "$identity" ]; then
+  echo "FAIL: $identity does not resolve to a regular file" >&2
+  exit 1
+fi
+umask 077
+mkdir -p "$copy_to/secrets" || exit 1
+chmod 700 "$copy_to" "$copy_to/secrets"
+cat "$identity" > "$copy_to/identity.txt" || exit 1
+chmod 600 "$copy_to/identity.txt"
+copied=0
+skipped=0
+for entry in "$store"/secrets/*.age "$store"/secrets/.*.age; do
+  if [ -e "$entry" ] || [ -L "$entry" ]; then
+    # File names carry no meaning (the secret's name is inside the
+    # encrypted file), so copies get plain sequential names.
+    name="secret.copy$((copied + 1)).age"
+    if [ -f "$entry" ]; then
+      cat "$entry" > "$copy_to/secrets/$name" && chmod 600 "$copy_to/secrets/$name" && copied=$((copied + 1))
+    else
+      echo "skipped $entry: not a regular file"
+      skipped=$((skipped + 1))
+    fi
+  fi
+done
+echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
+check_store "$copy_to"
+if [ "$failures" -ne 0 ]; then
+  echo "the copy did not pass the checks" >&2
+  exit 1
+fi
+echo "OK: $copy_to can be used by himitsu-bako 1.1.0 (Go). Before saving with Go, confirm that it lists and reveals the expected secrets there:"
+echo "  SECRET_STORE_DIR='$copy_to' himitsu-bako --timeout=0 <name>"
+exit 0

@@ -8,25 +8,9 @@ Encrypted clipboard-backed secret storage using [`age`](https://age-encryption.o
 
 `himitsu-bako` is a small terminal helper for saving and retrieving text secrets quickly. It reads text from your clipboard, stores it encrypted on disk, and copies revealed secrets back to your clipboard.
 
+The program is written in Haskell (it was previously written in Go; the Go 1.1.0 release is still what the published packages below install). Stores created by either version work with the other; see [Upgrading and returning to the Go release](#upgrading-and-returning-to-the-go-release).
+
 ## Install
-
-### Arch Linux
-
-```bash
-paru -S himitsu-bako-bin
-```
-
-or with another AUR helper:
-
-```bash
-yay -S himitsu-bako-bin
-```
-
-To build from source instead of using the prebuilt release binary:
-
-```bash
-paru -S himitsu-bako
-```
 
 ### Nix (any supported system)
 
@@ -35,7 +19,7 @@ nix run github:shichirouji21/himitsu-bako
 nix profile install github:shichirouji21/himitsu-bako
 ```
 
-The Nix package wraps `himitsu-bako` so `fzf`, `wl-clipboard`, and `xclip` are available without separate installation.
+The Nix package wraps `himitsu-bako` so `age`, `fzf`, `wl-clipboard`, and `xclip` are available without separate installation.
 
 For NixOS, nix-darwin, or Home Manager flakes, add `himitsu-bako` as an input:
 
@@ -71,105 +55,110 @@ environment.systemPackages = with pkgs; [
 ];
 ```
 
-### Go
+### Arch Linux
+
+The AUR packages currently install the **Go 1.1.0 release**, not this Haskell version:
 
 ```bash
-go install github.com/shichirouji21/himitsu-bako@latest
+paru -S himitsu-bako-bin   # prebuilt Go 1.1.0 binary
+paru -S himitsu-bako       # Go 1.1.0 built from source
 ```
 
-`himitsu-bako` will be placed in `$(go env GOBIN)` (or `$(go env GOPATH)/bin`). Make sure that directory is on your `PATH`.
+Until those packages are updated, install the Haskell version with Nix or from source (below).
 
 ### From source
 
-Clone the repository and build the binary:
+You need GHC 9.10 and `cabal` (for example from [GHCup](https://www.haskell.org/ghcup/)), plus the [runtime tools](#dependencies).
 
 ```bash
 git clone https://github.com/shichirouji21/himitsu-bako.git
 cd himitsu-bako
-go build -o himitsu-bako .
-./himitsu-bako --help
+cabal update
+cabal install exe:himitsu-bako --installdir="$HOME/.local/bin" --install-method=copy
+himitsu-bako --help
 ```
 
-Or add an alias:
+With Nix you can use the pinned development shell instead, which provides GHC, `cabal`, and the runtime tools:
 
 ```bash
-alias hm="$HOME/repos/himitsu-bako/himitsu-bako"
+nix develop
+cabal build exe:himitsu-bako
+cabal run himitsu-bako -- --help
 ```
 
-For regular use, put the alias in `~/.zshrc` or `~/.bashrc`.
-
-On Windows, build `himitsu-bako.exe` and run it directly from PowerShell:
+On Windows, build the same way from PowerShell and put `himitsu-bako.exe`, `age.exe`, `age-keygen.exe`, and `fzf.exe` on your `PATH`:
 
 ```powershell
-go build -o himitsu-bako.exe .
-.\himitsu-bako.exe --help
+cabal install exe:himitsu-bako --installdir="$env:USERPROFILE\bin" --install-method=copy
+himitsu-bako.exe --help
 ```
 
 ## Dependencies
 
 | Tool | Purpose |
 | --- | --- |
-| Go | Builds the `himitsu-bako` binary. |
+| `age` and `age-keygen` | Encrypt and decrypt secrets; create and check the identity. Required at runtime. Tested with age 1.3.1. |
 | `fzf` | Interactive secret selection for reveal, delete, and rename. Exact-name reveal does not need `fzf`. |
 | Clipboard tool | Reads and writes clipboard text. |
-
-`himitsu-bako` uses the Go age library internally. The `age` command-line tool is not required at runtime.
+| GHC 9.10 and `cabal` | Only for building from source. |
 
 Supported clipboard tools:
 
 | Platform/session | Tools |
 | --- | --- |
 | macOS | `pbcopy` and `pbpaste`, already included with macOS. |
-| Linux Wayland | `wl-copy` and `wl-paste` from `wl-clipboard`. |
-| Linux X11 | `xclip` or `xsel`. |
+| Linux Wayland session (`WAYLAND_DISPLAY` set) | `wl-copy` and `wl-paste` from `wl-clipboard`. |
+| Linux X11 session (`DISPLAY` set) | `xclip` or `xsel`. |
 | Windows | PowerShell clipboard APIs, with `clip.exe` as write fallback. |
+
+When both a Wayland and an X11 session are available, the Wayland tools are used. When only `clip.exe` is available, revealed secrets are copied but cannot be cleared automatically (a warning says so).
 
 Example installs:
 
 ```bash
-brew install go fzf
-sudo apt install golang fzf wl-clipboard
-sudo apt install golang fzf xclip
-winget install GoLang.Go junegunn.fzf
+brew install age fzf
+sudo apt install age fzf wl-clipboard
+sudo apt install age fzf xclip
+winget install FiloSottile.age junegunn.fzf
 ```
 
 ## Usage
 
 ```bash
-./himitsu-bako                  # reveal a secret with fzf and copy it to the clipboard
-./himitsu-bako azure-token      # reveal exact secret name without fzf
-./himitsu-bako -s               # save current clipboard as an encrypted secret
-./himitsu-bako -d               # delete a secret with fzf
-./himitsu-bako -r               # rename a secret with fzf
-./himitsu-bako --timeout=0 foo  # reveal without auto-clearing the clipboard
+himitsu-bako                  # reveal a secret with fzf and copy it to the clipboard
+himitsu-bako azure-token      # reveal exact secret name without fzf
+himitsu-bako -s               # save current clipboard as an encrypted secret
+himitsu-bako -d               # delete a secret with fzf
+himitsu-bako -r               # rename a secret with fzf
+himitsu-bako --timeout=0 foo  # reveal without auto-clearing the clipboard
 ```
 
-After a reveal, `himitsu-bako` schedules a background process that clears the clipboard 30 seconds later. The cleaner only clears if the clipboard still contains the revealed secret, so anything you copy in the meantime is preserved. Override the delay with `--timeout=N` (seconds), or pass `--timeout=0` to disable auto-clear.
+After a reveal, `himitsu-bako` starts a small background process that clears the clipboard 30 seconds later, and prints `Clipboard will be cleared in 30s.` once that process has confirmed it is ready. The cleaner only clears if the clipboard still contains exactly the revealed secret, so anything you copy in the meantime is preserved. Override the delay with `--timeout=N` (seconds, at most 9223372036), or pass `--timeout=0` to disable auto-clear. The revealed value is handed to the cleaner through a private pipe; it is never written to disk or passed in arguments or the environment.
 
 Save flow:
 
 ```bash
-./himitsu-bako -s
+himitsu-bako -s
 ```
 
-The tool asks for a secret name, reads the current clipboard text, encrypts it, and saves it. Saving with an existing name overwrites that secret.
+The tool asks for a secret name, reads the current clipboard text, encrypts it, and saves it. Saving with an existing name overwrites that secret. Names must not be empty or contain tabs or line breaks; spaces and letter case are significant.
 
 Reveal flow:
 
 ```bash
-./himitsu-bako
+himitsu-bako
 ```
 
 The tool opens `fzf`, lets you pick a secret by name, and copies the decrypted value to your clipboard. If you already know the name, pass it directly:
 
 ```bash
-./himitsu-bako azure-token
+himitsu-bako azure-token
 ```
 
 Delete flow:
 
 ```bash
-./himitsu-bako -d
+himitsu-bako -d
 ```
 
 The tool opens `fzf`, lets you pick a secret by name, and deletes the encrypted file.
@@ -177,10 +166,12 @@ The tool opens `fzf`, lets you pick a secret by name, and deletes the encrypted 
 Rename flow:
 
 ```bash
-./himitsu-bako -r
+himitsu-bako -r
 ```
 
 The tool opens `fzf`, lets you pick a secret by name, asks for the new name, and rewrites the encrypted file with the same secret value under the new name.
+
+If the chosen secret changed after it was listed (for example another `himitsu-bako` saved it again), delete and rename stop without changing anything; run them again.
 
 ## Storage
 
@@ -188,15 +179,14 @@ By default the tool stores data in:
 
 | Platform | Directory |
 | --- | --- |
-| Linux | `~/.config/himitsu-bako` |
-| macOS | `~/Library/Application Support/himitsu-bako` |
-| Windows | `%AppData%\himitsu-bako` |
-| Any platform with `XDG_CONFIG_HOME` set | `$XDG_CONFIG_HOME/himitsu-bako` |
+| Linux and other Unix systems | `$XDG_CONFIG_HOME/himitsu-bako` if `XDG_CONFIG_HOME` is set (it must be an absolute path), otherwise `~/.config/himitsu-bako` |
+| macOS | `~/Library/Application Support/himitsu-bako` (`XDG_CONFIG_HOME` is not used) |
+| Windows | `%AppData%\himitsu-bako` (`XDG_CONFIG_HOME` is not used) |
 
-Override the location with `SECRET_STORE_DIR`:
+Override the location with `SECRET_STORE_DIR` (used literally; characters such as `*` or `[` have no special meaning):
 
 ```bash
-SECRET_STORE_DIR=/path/to/himitsu-bako ./himitsu-bako
+SECRET_STORE_DIR=/path/to/himitsu-bako himitsu-bako
 ```
 
 ## Encryption Files
@@ -206,18 +196,20 @@ The store contains:
 | Path | Purpose |
 | --- | --- |
 | `identity.txt` | Local private age identity. Required to decrypt secrets. |
-| `recipient.txt` | Public recipient derived from `identity.txt`. Used to encrypt new or updated secrets. |
-| `secrets/*.age` | Encrypted secret files. Each file contains the secret name and value after decryption. |
+| `recipient.txt` | Public recipient derived from `identity.txt`. |
+| `secrets/*.age` | Encrypted secret files (binary age format). Each file contains the secret name and value after decryption. |
 
-The first time you save a secret, `himitsu-bako` creates a local age identity. New secrets are encrypted to the recipient derived from that identity.
+The first time you save a secret, `himitsu-bako` creates a local age identity (X25519). The first non-comment line of `identity.txt` is the identity; later lines are ignored. New secrets are always encrypted to the recipient derived from that identity; `recipient.txt` is only an informational copy that is rewritten when it is missing or stale.
 
 ## Security And Backups
 
 Keep `identity.txt` private. Anyone with `identity.txt` and your encrypted `secrets/*.age` files can decrypt your secrets.
 
-Back up `identity.txt`. If you lose it, your saved secrets cannot be decrypted or recovered.
+Back up `identity.txt`. If you lose it, your saved secrets cannot be decrypted or recovered. `himitsu-bako` never creates a new identity while encrypted secrets exist; restore your backup instead.
 
-`recipient.txt` is not needed for decryption. `himitsu-bako` recreates it from `identity.txt` when needed for saving new or updated secrets.
+Before changing the store, `himitsu-bako` makes sure that the store and `secrets` directories and `identity.txt` are accessible only by you. It tightens directories it created or that you own (mode 700); it does not change permissions through a symbolic link or other redirect, and refuses instead. New files are written privately, checked, and moved into place, so a failed or interrupted save keeps the previous version readable. Saves, renames, and deletes take a lock on the `secrets` directory, so two `himitsu-bako` processes do not overwrite each other.
+
+The clipboard is a shared, unencrypted resource. The automatic clear cannot remove copies kept by clipboard history managers, cannot be atomic (the clipboard can change between the check and the clear), and does not survive logging out on systems that end your processes at logout. Memory holding secrets is released by the garbage collector; it is not guaranteed to be erased.
 
 ## Limitations
 
@@ -225,12 +217,50 @@ Back up `identity.txt`. If you lose it, your saved secrets cannot be decrypted o
 
 It is designed for local personal use. It does not sync secrets between machines or manage remote backups.
 
+Changes are refused when a secret file, `identity.txt`, or `recipient.txt` depends on another entry through a symbolic link in a way the change would break; reading still works. Secret files that are not regular files (for example named pipes) are skipped with a warning. Editing the store with other programs while `himitsu-bako` runs is not supported.
+
+An interrupted save (power loss, `kill -9`) can leave a file named `.himitsu-bako-*.stage` in the store. Such files are never treated as secrets; they can be deleted when no `himitsu-bako` is running.
+
+### Platform verification
+
+This version has been tested on Linux (x86_64). The macOS and Windows code paths are implemented but have **not yet been tested on macOS or Windows** themselves; treat them as unverified until a release says otherwise. On Linux, `himitsu-bako` needs the `close_range` system call (Linux 5.11 or later) or a readable `/proc/self/fd` to keep its file descriptors out of the tools it runs; if neither is available it refuses to run those tools rather than risk leaking them.
+
+## Upgrading and returning to the Go release
+
+**Upgrading** needs no conversion: install this version and keep using the same store. `identity.txt` is used as is, existing `secrets/*.age` files are read as is, and new or updated secrets remain readable by the Go 1.1.0 release.
+
+**Returning to the Go 1.1.0 release** is possible because the file formats are the same. The reviewed Go version is commit `46ffcb6` (the `v1.1.0` release plus the Nix overlay):
+
+```bash
+go_bako() { nix run "github:shichirouji21/himitsu-bako/46ffcb663fe17e85b259850c56b34d0529a7c406" -- "$@"; }
+go_bako --version
+```
+
+The Go release is less careful with unusual layouts, so before letting it change a store, check the store with:
+
+```bash
+scripts/go-rollback-check ~/.config/himitsu-bako
+```
+
+The check passes only if the store path contains no glob characters (the Go release treats `* ? [ \` in the path as a pattern and can then read or change a sibling directory), both directories and `identity.txt` are private and owned by you, and `identity.txt`, `recipient.txt` (if present), and every `secrets/*.age` entry are ordinary files without symbolic or hard links (the Go release writes `recipient.txt` in place, which destroys the identity if they are linked, and it can block on special files). If the check fails, keep using this version for that store, or make an independent copy for the Go release:
+
+```bash
+scripts/go-rollback-check ~/.config/himitsu-bako --copy-to ~/himitsu-bako-go
+SECRET_STORE_DIR=~/himitsu-bako-go go_bako --timeout=0 some-secret
+```
+
+Confirm with the Go release that it lists and reveals the expected secrets in the copy before saving anything there. Do not delete or replace `recipient.txt` by hand while `identity.txt` or a secret file is a link to it; make the copy first. The Go release's picker also cannot select secrets whose names contain a tab (names saved by this version cannot contain one); reveal those by exact name or keep using this version. Do not run the Go release and this version on the same store at the same time (the Go release does not take the lock). Note that the Go release writes each revealed secret to a temporary file for its clipboard cleaner; use `--timeout=0` with it to avoid that.
+
+## Development
+
+See [docs/development.md](docs/development.md) for the design, the tests, and the verification setup.
+
 ## Versioning
 
 Print the current version with:
 
 ```bash
-./himitsu-bako --version
+himitsu-bako --version
 ```
 
 Release notes are tracked in [CHANGELOG.md](CHANGELOG.md).

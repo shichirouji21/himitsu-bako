@@ -2,7 +2,7 @@
 /himitsu-bako
 /himitsu-bako.exe
 
-# Go build cache and module cache (for `go install` overrides)
+# Build output
 /dist/
 /result
 /result-*
@@ -16,3 +16,7 @@
 
 # Haskell build output
 /dist-newstyle/
+
+# Local cabal settings
+cabal.project.local
+cabal.project.local~*

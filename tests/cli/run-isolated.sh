@@ -46,6 +46,13 @@ mkdir "$scratch/bin"
 [ -n "$haskell" ] && cp "$haskell" "$scratch/bin/haskell-himitsu-bako"
 [ -n "$go" ] && cp "$go" "$scratch/bin/go-himitsu-bako"
 cp "$here/harness.py" "$scratch/harness.py"
+cp "$here/../../scripts/go-rollback-check" "$scratch/go-rollback-check"
+# POSIX tools for running shell scripts inside the sandbox.
+posix_path=""
+for tool in sh find grep id basename cat chmod mkdir; do
+  d=$(dirname "$(resolve "$tool")")
+  case ":$posix_path:" in *":$d:"*) ;; *) posix_path="${posix_path:+$posix_path:}$d" ;; esac
+done
 
 # Read-only fixture: an existing store whose permissive directories cannot
 # be tightened inside the sandbox (synthetic identity and record).
@@ -82,4 +89,5 @@ impl_args=()
   --setenv PATH /nonexistent --setenv HOME "$scratch/home" --setenv LANG C.UTF-8 \
   "$python" -I "$scratch/harness.py" --scratch "$scratch" \
   --python "$python" --age "$age" --age-keygen "$keygen" --fzf "$fzf" --ro-store "$fixture" \
+  --posix-path "$posix_path" --rollback-check "$scratch/go-rollback-check" \
   "${impl_args[@]}" "${args[@]}"
