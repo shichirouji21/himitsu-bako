@@ -112,7 +112,10 @@ if [ "$(uname -s)" != Linux ]; then
   exit 2
 fi
 
-uid=$(id -u)
+uid=$(id -u) || uid=""
+case $uid in
+  '' | *[!0-9]*) echo "$0: cannot determine your user id" >&2; exit 2 ;;
+esac
 failures=0
 # Present in a --copy-to destination until the copy is certified.
 marker=.himitsu-bako-incomplete-copy
@@ -130,17 +133,45 @@ glob_safe() {
   esac
 }
 
+# Metadata comes from find. Each query below answers 0 (the entry has the
+# property), 1 (it does not) or 2 (find failed, so nothing is known); a
+# failed query is never read as a favourable answer.
+find_test() {
+  # $1 path, then find tests; 0 match, 1 no match, 2 query failed
+  p=$1
+  shift
+  out=$(find "$p" -prune "$@" -print 2>/dev/null) || return 2
+  [ -n "$out" ]
+}
+
 private_mode() {
-  ! find "$1" -prune \( -perm -0010 -o -perm -0020 -o -perm -0040 -o \
-    -perm -0001 -o -perm -0002 -o -perm -0004 \) 2>/dev/null | grep -q .
+  find_test "$1" \( -perm -0010 -o -perm -0020 -o -perm -0040 -o \
+    -perm -0001 -o -perm -0002 -o -perm -0004 \)
+  case $? in
+    0) return 1 ;;
+    1) return 0 ;;
+    *) return 2 ;;
+  esac
 }
 
 owned() {
-  find "$1" -prune -user "$uid" 2>/dev/null | grep -q .
+  find_test "$1" -user "$uid"
 }
 
 single_link() {
-  find "$1" -prune -links 1 2>/dev/null | grep -q .
+  find_test "$1" -links 1
+}
+
+# Record a failure unless the property holds; a query that could not be
+# answered is a failure of its own.
+require() {
+  # $1 predicate, $2 path, $3 text when the property does not hold
+  "$1" "$2"
+  case $? in
+    0) ;;
+    1) fail "$3" ;;
+    *) fail "cannot inspect $2 (the $1 query failed); it cannot be verified" ;;
+  esac
 }
 
 check_directory() {
@@ -150,8 +181,8 @@ check_directory() {
   elif [ ! -d "$1" ]; then
     fail "$2 $1 is missing or not a directory"
   else
-    owned "$1" || fail "$2 $1 is not owned by you"
-    private_mode "$1" || fail "$2 $1 is accessible by group or others (expected mode 700)"
+    require owned "$1" "$2 $1 is not owned by you"
+    require private_mode "$1" "$2 $1 is accessible by group or others (expected mode 700)"
   fi
 }
 
@@ -162,9 +193,9 @@ check_file() {
   elif [ ! -f "$1" ]; then
     fail "$2 $1 is missing or not a regular file"
   else
-    single_link "$1" || fail "$2 $1 has other hard links"
-    owned "$1" || fail "$2 $1 is not owned by you"
-    private_mode "$1" || fail "$2 $1 is accessible by group or others (expected mode 600)"
+    require single_link "$1" "$2 $1 has other hard links"
+    require owned "$1" "$2 $1 is not owned by you"
+    require private_mode "$1" "$2 $1 is accessible by group or others (expected mode 600)"
     [ -r "$1" ] || fail "$2 $1 is not readable (the Go release would skip it)"
   fi
 }
@@ -326,7 +357,9 @@ check_directory "$copy_to/secrets" "new secrets directory"
 # then copy and prove the copy has the same bytes. Each step runs as a
 # child that the signal handling above can stop.
 copy_file() {
-  { : > "$2" && chmod 600 "$2" && private_mode "$2" && owned "$2"; } || return 1
+  # Every query must answer favourably (status 0); a failed query stops
+  # the copy before any byte is written.
+  { : > "$2" && chmod 600 "$2" && private_mode "$2" && owned "$2" && single_link "$2"; } || return 1
   cat "$1" > "$2" 2>/dev/null &
   child=$!
   wait "$child" || { child=""; return 1; }
@@ -357,10 +390,36 @@ if [ "$failures" -ne 0 ]; then
 fi
 copies=$(count_matches "$copy_to/secrets") || abandon "the copy cannot be listed"
 [ "$copies" -eq "$copied" ] || abandon "the copy holds $copies records, expected $copied"
-rm -f "$copy_to/$marker" || abandon "cannot clear the incomplete-copy marker"
-trap - HUP INT TERM
+# Commit: removing the marker publishes the verified copy. While it is
+# removed, signals are only recorded. Whether the commit happened is read
+# from the directory (the marker is gone), not from rm's status. Before
+# the commit a failure or a recorded signal removes the copy as above;
+# after it nothing removes or changes the copy, and an interruption is
+# reported as such with the copy complete.
+pending=""
+trap 'pending=129' HUP
+trap 'pending=130' INT
+trap 'pending=143' TERM
+rm -f "$copy_to/$marker" 2>/dev/null
+if is_incomplete_copy "$copy_to"; then
+  trap 'settle 129 "interrupted by SIGHUP"' HUP
+  trap 'settle 130 "interrupted by SIGINT"' INT
+  trap 'settle 143 "interrupted by SIGTERM"' TERM
+  [ -z "$pending" ] || settle "$pending" "interrupted before the copy was completed"
+  abandon "cannot clear the incomplete-copy marker"
+fi
+committed_interrupt() {
+  trap '' HUP INT TERM
+  echo "Interrupted after the copy was completed: $copy_to passed every check and is complete; nothing was removed." >&2
+  exit "$1"
+}
+trap 'committed_interrupt 129' HUP
+trap 'committed_interrupt 130' INT
+trap 'committed_interrupt 143' TERM
+[ -z "$pending" ] || committed_interrupt "$pending"
 echo "copied the identity and $copied record(s) to $copy_to ($skipped skipped)."
 echo "OK: the copy at $copy_to passes the checks for himitsu-bako 1.1.0 (Go) by exact name. Confirm with the Go release that it reveals the expected secrets there by name before saving anything:"
 go_command "$copy_to"
 picker_note
+trap - HUP INT TERM
 exit 0

@@ -2495,6 +2495,9 @@ def _(envs):
         f.write("#!" + ARGS.python + """
 import os, sys, time
 src = sys.argv[1] if len(sys.argv) > 1 else ""
+if os.environ.get("CAT_LOG"):
+    with open(os.environ["CAT_LOG"], "a") as log:
+        log.write(src + "\\n")
 if os.environ.get("HOLD_NAME") and src.endswith("/" + os.environ["HOLD_NAME"]):
     open(os.environ["HOLD_READY"], "w").close()
     time.sleep(60)
@@ -2504,19 +2507,45 @@ os.execv(os.environ["REAL_CAT"], ["cat"] + sys.argv[1:])
 """)
     with open(os.path.join(shims, "rm"), "w") as f:
         f.write("#!" + ARGS.python + """
-import os, sys
+import os, signal, subprocess, sys
+args = sys.argv[1:]
+marker = any(a.endswith("/.himitsu-bako-incomplete-copy") for a in args)
 if os.environ.get("RM_FAILS"):
     sys.exit(1)
-os.execv(os.environ["REAL_RM"], ["rm"] + sys.argv[1:])
+if marker and os.environ.get("RM_FAIL_MARKER"):
+    code = 1
+else:
+    if os.environ.get("RM_PARTIAL") and not marker:
+        # The old partial cleanup: the identity stays, one record goes.
+        if any(a.endswith("/identity.txt") for a in args):
+            sys.exit(1)
+        dirs = [a for a in args if a.endswith("/secrets")]
+        if dirs:
+            names = sorted(os.listdir(dirs[0]))
+            if names:
+                os.unlink(os.path.join(dirs[0], names[0]))
+            sys.exit(1)
+    code = subprocess.run([os.environ["REAL_RM"]] + args).returncode
+if marker and os.environ.get("TERM_AT_UNMARK"):
+    os.kill(os.getppid(), signal.SIGTERM)
+if marker and os.environ.get("UNMARK_REPORTS_FAILURE"):
+    code = 1  # the marker is gone, yet rm reports failure
+sys.exit(code)
 """)
     real_find = which_posix("find")
     with open(os.path.join(shims, "find"), "w") as f:
-        # Final validation is the only "-links" check of the destination:
-        # record whether the marker is visible then, and optionally fail.
+        # Record whether the marker is visible during final validation,
+        # and optionally fail it.
         f.write("#!" + ARGS.python + """
 import os, sys
+fail_perm = os.environ.get("FIND_FAIL_PERM_PATH")
+if fail_perm and "-perm" in sys.argv and fail_perm in sys.argv[1:]:
+    sys.exit(1)  # a failed query with no output
 dest = os.environ.get("LATE_DEST")
-if dest and "-links" in sys.argv and any(a.startswith(dest + "/") for a in sys.argv[1:]):
+targets = [a for a in sys.argv[1:] if dest and a.startswith(dest + "/")]
+# Final validation is the only "-links" check of a destination file that
+# already holds data (the pre-write checks see empty files).
+if dest and "-links" in sys.argv and any(os.path.isfile(t) and os.path.getsize(t) > 0 for t in targets):
     with open(os.environ["LATE_LOG"], "a") as log:
         log.write("marker=%s\\n" % ("yes" if os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")) else "no"))
     if os.environ.get("LATE_FAIL"):
@@ -2589,10 +2618,66 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     check(r.code == 0 and not os.path.lexists(os.path.join(dest, ".himitsu-bako-incomplete-copy"))
           and {n: open(os.path.join(dest, "secrets", n), "rb").read() for n in os.listdir(os.path.join(dest, "secrets"))} == before_life,
           ("ordinary copy", r))
+    ok_copy_out = r.out
+    # 3l. The commit boundary: the marker's removal publishes the copy.
+    # A signal while it is removed is recorded; once the marker is gone the
+    # copy is never dismantled (even where cleanup would only partly work);
+    # a failed removal keeps the copy uncommitted, marked and refused.
+    for mode in ("ordinary", "partial-cleanup"):
+        dest = os.path.join(base, "commit-term-" + mode)
+        extra = dict(shim_env, TERM_AT_UNMARK="1")
+        if mode == "partial-cleanup":
+            extra["RM_PARTIAL"] = "1"
+        r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=extra)
+        check(r.code == 143 and b"Interrupted after the copy was completed" in r.err and b"The incomplete copy at" not in r.err
+              and not os.path.lexists(os.path.join(dest, ".himitsu-bako-incomplete-copy"))
+              and os.path.isfile(os.path.join(dest, "identity.txt"))
+              and {n: open(os.path.join(dest, "secrets", n), "rb").read() for n in os.listdir(os.path.join(dest, "secrets"))} == before_life,
+              ("TERM at the commit", mode, r, sorted(os.listdir(dest)) if os.path.isdir(dest) else None,
+               sorted(os.listdir(os.path.join(dest, "secrets"))) if os.path.isdir(os.path.join(dest, "secrets")) else None, sorted(before_life)))
+        r = rollback_check(dest)
+        check(r.code == 0, ("the committed copy is complete", mode, r))
+    for term in (False, True):
+        dest = os.path.join(base, "commit-unmark-fails" + ("-term" if term else ""))
+        extra = dict(shim_env, RM_FAIL_MARKER="1")
+        if term:
+            extra["TERM_AT_UNMARK"] = "1"
+        r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=extra)
+        want = (143, b"interrupted before the copy was completed") if term else (1, b"cannot clear the incomplete-copy marker")
+        check(r.code == want[0] and want[1] in r.err and b"could not remove the incomplete copy" in r.err
+              and os.path.exists(os.path.join(dest, ".himitsu-bako-incomplete-copy")), ("failed unmark", term, r))
+        check(rollback_check(dest).code == 1 and rollback_check(dest, "--copy-to", dest + "-again").code == 1
+              and not os.path.lexists(dest + "-again"), ("uncommitted residue refused", term))
+        shutil.rmtree(dest)
+    # The commit is read from the directory: a removal that happened but
+    # was reported as failed still publishes the verified copy.
+    dest = os.path.join(base, "commit-unmark-misreported")
+    r = rollback_check(life, "--copy-to", dest, path_prefix=shims, extra=dict(shim_env, UNMARK_REPORTS_FAILURE="1"))
+    check(r.code == 0 and b"OK:" in r.out and rollback_check(dest).code == 0, ("misreported unmark", r))
+    # 3m. Metadata queries fail closed: a privacy query that fails without
+    # output is never read as "private", in the direct check or before the
+    # copy writes a key byte.
+    key = os.path.join(life, "identity.txt")
+    r = rollback_check(life, path_prefix=shims, extra=dict(shim_env, FIND_FAIL_PERM_PATH=key))
+    check(r.code == 1 and b"cannot inspect " + key.encode() in r.out and b"OK" not in r.out, ("failed query on a private key", r))
+    os.chmod(key, 0o640)
+    r = rollback_check(life)
+    check(r.code == 1 and b"accessible by group or others" in r.out, ("control: a group-readable key is refused", r))
+    r = rollback_check(life, path_prefix=shims, extra=dict(shim_env, FIND_FAIL_PERM_PATH=key))
+    check(r.code == 1 and b"cannot inspect" in r.out and b"OK" not in r.out, ("failed query on a group-readable key", r))
+    os.chmod(key, 0o600)
+    check(rollback_check(life).code == 0, "control: the private key passes")
+    dest = os.path.join(base, "copy-unverifiable-key")
+    cat_log = os.path.join(base, "cat-log-unverifiable")
+    r = rollback_check(life, "--copy-to", dest, path_prefix=shims,
+                       extra=dict(shim_env, FIND_FAIL_PERM_PATH=os.path.join(dest, "identity.txt"), CAT_LOG=cat_log))
+    catted = open(cat_log).read().splitlines() if os.path.exists(cat_log) else []
+    check(r.code == 1 and b"cannot copy" in r.err and key not in catted and not os.path.lexists(dest),
+          ("an unverifiable destination receives no key byte", r, catted))
     # 3j. What a pass certifies: exact-name use only. The helper cannot see
     # decrypted names; in Go's picker row "name TAB path" a legacy name
     # with a tab moves the split, so the picker would act on another path.
-    check(b"by exact name" in r.out and b"Do not use the Go release's picker" in r.out, ("copy success text", r.out))
+    check(b"by exact name" in ok_copy_out and b"Do not use the Go release's picker" in ok_copy_out, ("copy success text", ok_copy_out))
     legacy = os.path.join(base, "legacy-tab")
     use(legacy)
     check(hs.save(b"plain", b"PLAIN").code == 0, "legacy store")
