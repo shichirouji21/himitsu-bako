@@ -471,11 +471,37 @@ selectionTests =
     "picker framing"
     [ testCase "labels stay on one row" $ pickerLabel (stored "a\tb\rc") @?= "a\\tb\\rc"
     , testCase "rows are index, tab, label" $ pickerInput [stored "x", stored "y z"] @?= "1\tx\n2\ty z\n"
-    , testCase "identical labels resolve to distinct records" $ do
+    , testCase "a tab or CR and its backslash spelling are shown differently" $ do
+        pickerLabel (stored "a\tb") @?= "a\\tb"
+        pickerLabel (stored "a\\tb") @?= "a\\\\tb"
+        pickerLabel (stored "a\rb") @?= "a\\rb"
+        pickerLabel (stored "a\\rb") @?= "a\\\\rb"
         let names = [stored "a\tb", stored "a\\tb"]
-        pickerLabel (names !! 0) @?= pickerLabel (names !! 1)
         resolveSelection names "1\ta\\tb\n" @?= Right 0
-        resolveSelection names "2\ta\\tb\n" @?= Right 1
+        resolveSelection names "2\ta\\\\tb\n" @?= Right 1
+        resolveSelection names "2\ta\\tb\n" @?= Left UnrecognizedSelection
+    , testCase "ordinary names are shown as they are" $
+        mapM_ (\n -> pickerLabel (stored n) @?= n) ["azure-token", "with space", "Ümlaut", "a/b"]
+    , testCase "identical names stay separate rows" $ do
+        let names = [stored "same", stored "same"]
+        pickerLabel (names !! 0) @?= pickerLabel (names !! 1)
+        resolveSelection names "1\tsame\n" @?= Right 0
+        resolveSelection names "2\tsame\n" @?= Right 1
+    , -- Over an alphabet made of the characters the escaping touches, so
+      -- that collisions would be found if the rendering allowed them.
+      testProperty "distinct names have distinct labels" $
+        let gen = BC.pack <$> (choose (1, 6) >>= \k -> vectorOf k (elements "abtr\\\t\r"))
+         in forAll gen $ \x -> forAll gen $ \y ->
+              x /= y ==> pickerLabel (stored x) =/= pickerLabel (stored y)
+    , -- Pairs built to collide if the escape itself were ambiguous: a name
+      -- with a tab or CR against the same name with that character spelled
+      -- as backslash-t or backslash-r.
+      testProperty "a delimiter and its backslash spelling never share a label" $
+        let gen = BC.pack <$> (choose (0, 5) >>= \k -> vectorOf k (elements "abtr\\\t\r"))
+         in forAll gen $ \pre -> forAll gen $ \post -> forAll (elements [('\t', "\\t"), ('\r', "\\r")]) $ \(c, spelled) ->
+              pickerLabel (stored (pre <> BC.singleton c <> post)) =/= pickerLabel (stored (pre <> spelled <> post))
+    , testProperty "distinct names have distinct labels (any stored name)" $
+        \(Stored a) (Stored b) -> storedNameBytes a /= storedNameBytes b ==> pickerLabel a =/= pickerLabel b
     , testCase "malformed and unknown selections rejected" $ do
         let names = [stored "x"]
         resolveSelection names "" @?= Left EmptySelection

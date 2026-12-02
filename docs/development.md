@@ -14,7 +14,7 @@ Pure modules (no I/O; tested directly in `test/unit`):
 | `Location` | The store directory from an environment snapshot (Go `os.UserConfigDir` rules, `filepath.Clean` and `filepath.Join`; on Windows a bare drive such as `C:` stays relative to that drive's current directory, as Go 1.26 defines it), and how a managed directory path names its entry. |
 | `GoText` | Go's `%q` quoting, `TrimSpace` and `Clean`, so messages and paths match the Go release. |
 | `Backend` | Clipboard tool selection by availability and session (Wayland only through a socket a new client can connect to by name: `WAYLAND_DISPLAY` or the default `wayland-0`; a session reachable only through an inherited `WAYLAND_SOCKET` descriptor is excluded, an Operator decision in the migration run); the reader that matches the writer. |
-| `Selection` | fzf rows (`index TAB label`) and resolution of the picked row to an offered record. |
+| `Selection` | fzf rows (`index TAB label`; labels show tab and CR as `\t` and `\r` and double every backslash, so distinct names never share a label) and resolution of the picked row to an offered record. |
 | `Plan` | Which record a save overwrites, rename collisions, and whether a change would alter another entry through a symbolic link. |
 | `AgeFailure` | Which `age --decrypt` diagnostics describe the record itself (skip) versus anything else (stop). |
 | `CleanerPolicy`, `CleanerProtocol` | When to schedule a clear, when to clear, and the pipe framing for the cleaner. |

@@ -1,7 +1,10 @@
 -- | Picker framing (pure). Each offered record is one fzf row,
 -- @index TAB label@, where the label is the stored name with tab and CR made
--- visible so it stays on one row. The selection is resolved through the
--- index and the exact offered row, never through the label or the path.
+-- visible so it stays on one row, and every backslash doubled so that a
+-- name containing a tab and one containing a literal backslash-t (or CR
+-- and backslash-r) are shown differently: distinct names have distinct
+-- labels. The selection is resolved through the index and the exact
+-- offered row, never through the label or the path.
 module HimitsuBako.Selection
   ( pickerLabel
   , pickerInput
@@ -20,6 +23,7 @@ pickerLabel = BC.concatMap escape . storedNameBytes
   where
     escape '\t' = "\\t"
     escape '\r' = "\\r"
+    escape '\\' = "\\\\"
     escape c = BC.singleton c
 
 row :: Int -> StoredName -> ByteString

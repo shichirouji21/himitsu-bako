@@ -314,9 +314,12 @@ fi
 # step or a catchable signal (HUP, INT, TERM) stops the running copy step
 # and removes the destination, the identity copy first and the marker
 # last; if that removal fails, what remains still carries the marker and
-# is reported as an incomplete copy that must not be used. An uncatchable
-# stop (SIGKILL, power loss) also leaves the marker, and this script
-# refuses a directory that has one.
+# is reported as an incomplete copy that must not be used. A stop that
+# cannot be caught (SIGKILL) also leaves the marker, and this script
+# refuses a directory that has one. These guarantees concern this
+# process: the script does not force data or directory entries to disk,
+# so after a power loss or system crash neither the marker's absence nor
+# an earlier OK shows that the copy reached the disk intact.
 child=""
 settle() {
   status=$1

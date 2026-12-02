@@ -800,6 +800,34 @@ def _(env):
     note_difference("legacy delimiters", env.impl, "picker resolves legacy tab names and LF paths")
 
 
+@scenario("delimiter names and their backslash spellings are shown differently",
+          not_for={"go": "Go 1.1.0 picker cannot represent tab-bearing names; checks the Haskell labels"})
+def _(env):
+    # Raw tab / CR names next to names spelled with a literal backslash-t /
+    # backslash-r: each is shown with its own label, can be picked by it,
+    # and a mutation of one leaves its neighbour intact.
+    env.init_store()
+    pairs = [(b"a\tb", b"TAB"), (b"a\\tb", b"BACKSLASH-T"), (b"c\rd", b"CR"), (b"c\\rd", b"BACKSLASH-R")]
+    files = {}
+    for i, (name, value) in enumerate(pairs):
+        files[name] = env.put_record(f"r{i}.age", name + b"\n" + value)
+    labels = {b"a\tb": b"a\\tb", b"a\\tb": b"a\\\\tb", b"c\rd": b"c\\rd", b"c\\rd": b"c\\\\rd"}
+    for name, value in pairs:
+        open(env.fzf_log, "wb").close()
+        r = env.pick(["--timeout=0"], labels[name])
+        check(r.code == 0 and env.get_clip() == value, ("pick by its own label", name, r))
+        shown = [row.split(b"\t", 1)[1] for row in open(env.fzf_log, "rb").read().split(b"\n") if row]
+        check(sorted(shown) == sorted(labels.values()), ("four distinct labels offered", shown))
+    # Delete the backslash-t name: the tab name stays.
+    r = env.pick(["-d"], labels[b"a\\tb"])
+    check(r.code == 0 and not os.path.exists(files[b"a\\tb"]) and env.decrypt(files[b"a\tb"]) == b"a\tb\nTAB", ("delete one of the pair", r))
+    # Rename the CR name: the backslash-r name stays.
+    r = env.pick(["-r"], labels[b"c\rd"], stdin=b"renamed\n")
+    check(r.code == 0 and env.decrypt(files[b"c\\rd"]) == b"c\\rd\nBACKSLASH-R", ("rename one of the pair", r))
+    r, clip = env.reveal(b"renamed")
+    check(r.code == 0 and clip == b"CR", ("renamed record keeps its value", r))
+
+
 @scenario("identical labels select distinct records",
           not_for={"go": "Go 1.1.0 picker resolves rows by label; checks the Haskell row identity"})
 def _(env):
