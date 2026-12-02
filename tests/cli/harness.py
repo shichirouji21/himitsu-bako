@@ -2702,6 +2702,36 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     catted = open(cat_log).read().splitlines() if os.path.exists(cat_log) else []
     check(r.code == 1 and b"cannot copy" in r.err and key not in catted and not os.path.lexists(dest),
           ("an unverifiable destination receives no key byte", r, catted))
+    # 3n. Completeness of the copy: an entry is left out only when it is
+    # positively known not to be a regular file. A record reached through
+    # a directory that cannot be searched stops the copy; once the
+    # directory is searchable again the same source copies completely.
+    linked = os.path.join(base, "linked-source")
+    use(linked)
+    check(hs.save(b"plain", b"P").code == 0, "linked source")
+    hidden = os.path.join(base, "hidden-target")
+    os.makedirs(hidden, mode=0o700)
+    target = hs.put_record("moved.age", b"behind link\nBEHIND")
+    os.rename(target, os.path.join(hidden, "moved.age"))
+    os.symlink(os.path.join(hidden, "moved.age"), os.path.join(linked, "secrets", "via-link.age"))
+    os.symlink(os.path.join(base, "nowhere.age"), os.path.join(linked, "secrets", "dangling.age"))
+    os.chmod(hidden, 0o600)  # no search permission: the link target cannot be inspected
+    try:
+        dest = os.path.join(base, "copy-uninspectable")
+        r = rollback_check(linked, "--copy-to", dest)
+        check(r.code == 1 and b"cannot determine what" in r.err and b"OK" not in r.out and not os.path.lexists(dest),
+              ("an uninspectable entry stops the copy", r))
+    finally:
+        os.chmod(hidden, 0o700)
+    dest = os.path.join(base, "copy-inspectable")
+    r = rollback_check(linked, "--copy-to", dest)
+    check(r.code == 0 and b"copied the identity and 2 record(s)" in r.out and b"skipped " + os.path.join(linked, "secrets", "dangling.age").encode() in r.out,
+          ("control: a readable link is copied, a link to nowhere is skipped", r))
+    check(open(os.path.join(dest, "secrets", "via-link.age"), "rb").read() == open(os.path.join(hidden, "moved.age"), "rb").read(),
+          "the linked record is copied byte for byte")
+    use(dest)
+    r, clip = go.reveal(b"behind link")
+    check(r.code == 0 and clip == b"BEHIND", ("Go recovers the linked record from the copy", r, clip))
     # 3j. What a pass certifies: exact-name use only. The helper cannot see
     # decrypted names; in Go's picker row "name TAB path" a legacy name
     # with a tab moves the split, so the picker would act on another path.

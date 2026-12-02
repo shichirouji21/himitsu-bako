@@ -162,6 +162,18 @@ single_link() {
   find_test "$1" -links 1
 }
 
+# What an entry is once links are followed: 0 a regular file, 1 a kind
+# that is known not to be one (FIFO, device, socket, directory, or a link
+# that leads nowhere), 2 unknown (find could not inspect it, for example
+# because a directory on the way cannot be searched).
+follow_type() {
+  out=$(find -L "$1" -prune -type f -print 2>/dev/null) || return 2
+  [ -n "$out" ] && return 0
+  out=$(find -L "$1" -prune \( -type p -o -type c -o -type b -o -type s -o -type d -o -type l \) -print 2>/dev/null) || return 2
+  [ -n "$out" ] && return 1
+  return 2
+}
+
 # Record a failure unless the property holds; a query that could not be
 # answered is a failure of its own.
 require() {
@@ -374,14 +386,24 @@ copy_file() {
 copy_file "$identity" "$copy_to/identity.txt" || abandon "cannot copy $identity privately"
 copied=0
 skipped=0
+# Only an entry positively identified as not a regular file may be left
+# out; one that cannot be inspected stops the copy, so a copy that passes
+# holds every record the source has.
 copy_match() {
-  if [ -f "$1" ]; then
-    copy_file "$1" "$copy_to/secrets/$(basename "$1")" || abandon "cannot copy $1"
-    copied=$((copied + 1))
-  else
-    echo "skipped $1: not a regular file"
-    skipped=$((skipped + 1))
-  fi
+  follow_type "$1"
+  case $? in
+    0)
+      copy_file "$1" "$copy_to/secrets/$(basename "$1")" || abandon "cannot copy $1"
+      copied=$((copied + 1))
+      ;;
+    1)
+      echo "skipped $1: not a regular file"
+      skipped=$((skipped + 1))
+      ;;
+    *)
+      abandon "cannot determine what $1 is (it cannot be inspected)"
+      ;;
+  esac
 }
 for_each_match "$store/secrets" copy_match
 [ $((copied + skipped)) -eq "$expected" ] || abandon "the source changed or could not be listed consistently ($((copied + skipped)) of $expected entries seen)"
