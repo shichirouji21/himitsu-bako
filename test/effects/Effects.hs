@@ -3,7 +3,7 @@
 -- Clipboard effects use substitute tools on a private PATH, with session
 -- variables that name no real display, so no test can reach a desktop
 -- clipboard.
-module Test.Effects (effectTests) where
+module Effects (effectTests) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (Exception, onException, throwIO, try)

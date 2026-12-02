@@ -15,6 +15,8 @@ build-type:         Simple
 extra-doc-files:
   CHANGELOG.md
   README.md
+extra-source-files:
+  cbits/himitsu-bako-windows.h
 
 common shared
   default-language: GHC2021
@@ -65,10 +67,14 @@ library
 
   if os(windows)
     other-modules: HimitsuBako.Platform.Windows
-    build-depends: Win32 >=2.13 && <2.15
+    c-sources:     cbits/windows.c
+    include-dirs:  cbits
+    extra-libraries: advapi32 bcrypt
   else
     other-modules: HimitsuBako.Platform.Posix
     build-depends: unix >=2.8 && <2.9
+  if os(darwin)
+    c-sources:     cbits/darwin.c
 
 executable himitsu-bako
   import:           shared
@@ -79,16 +85,38 @@ executable himitsu-bako
     , base
     , himitsu-bako
 
+-- Pure core: portable, runs on every platform.
 test-suite unit
   import:           shared
   type:             exitcode-stdio-1.0
-  hs-source-dirs:   test
+  hs-source-dirs:   test/unit
   main-is:          Main.hs
   ghc-options:      -threaded
   other-modules:
-    Test.Core
-    Test.Effects
-    Test.Fixtures
+    Core
+    Fixtures
+  build-depends:
+    , base
+    , bytestring
+    , himitsu-bako
+    , QuickCheck        >=2.14 && <2.17
+    , tasty             >=1.4  && <1.6
+    , tasty-hunit       >=0.10 && <0.11
+    , tasty-quickcheck  >=0.10 && <0.12
+
+-- I/O shell against the real system: subprocesses, file primitives, the
+-- lock and the cleaner. Uses /proc, so Linux only; needs age on PATH.
+test-suite effects
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test/effects
+  main-is:          Main.hs
+  ghc-options:      -threaded
+  other-modules:
+    Effects
+  build-tool-depends: himitsu-bako:himitsu-bako
+  if !os(linux)
+    buildable: False
   build-depends:
     , async
     , base
@@ -98,13 +126,7 @@ test-suite unit
     , filepath
     , himitsu-bako
     , process
-    , QuickCheck        >=2.14 && <2.17
     , tasty             >=1.4  && <1.6
     , tasty-hunit       >=0.10 && <0.11
-    , tasty-quickcheck  >=0.10 && <0.12
     , temporary         >=1.3  && <1.4
-  build-tool-depends: himitsu-bako:himitsu-bako
-  if os(windows)
-    buildable: False
-  else
-    build-depends: unix
+    , unix

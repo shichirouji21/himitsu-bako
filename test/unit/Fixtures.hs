@@ -1,5 +1,5 @@
 -- | QuickCheck generators for byte-oriented inputs.
-module Test.Fixtures
+module Fixtures
   ( Bytes (..)
   , Stored (..)
   ) where

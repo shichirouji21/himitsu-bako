@@ -1,7 +1,7 @@
 -- | Unit and property tests for the pure core. Expected values come from
 -- the Go 1.1.0 baseline's rules (flag, strconv, filepath, os) or from the
 -- approved contract, not from the code under test.
-module Test.Core (coreTests) where
+module Core (coreTests) where
 
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
@@ -20,7 +20,7 @@ import HimitsuBako.Payload
 import HimitsuBako.Plan
 import HimitsuBako.Selection
 import System.Exit (ExitCode (..))
-import Test.Fixtures
+import Fixtures
 import Test.QuickCheck
 import Test.Tasty
 import Test.Tasty.HUnit
