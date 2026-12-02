@@ -21,6 +21,7 @@ import HimitsuBako.Name
 import HimitsuBako.Payload
 import HimitsuBako.Plan
 import HimitsuBako.Selection
+import HimitsuBako.ToolPath
 import System.Exit (ExitCode (..))
 import Fixtures
 import Test.QuickCheck
@@ -43,6 +44,7 @@ coreTests =
     , protocolTests
     , ageFailureTests
     , selectionTests
+    , toolPathTests
     , planTests
     , isolationTests
     ]
@@ -464,6 +466,29 @@ infrastructureSamples =
   , ""
   , "unexpected output\n"
   ]
+
+toolPathTests :: TestTree
+toolPathTests =
+  testGroup
+    "tool search (Go exec.LookPath order)"
+    [ testCase "POSIX: empty and relative entries are relative candidates, in order" $
+        searchCandidates Linux (Just "/usr/bin::rel:/bin") Nothing False "age"
+          @?= [Candidate "/usr/bin/age" False, Candidate "./age" True, Candidate "rel/age" True, Candidate "/bin/age" False]
+    , testCase "POSIX: a leading dot entry comes first" $
+        map candidateRelative (searchCandidates Darwin (Just ".:/opt/bin") Nothing False "fzf") @?= [True, False]
+    , testCase "POSIX: no PATH, or an empty one, has no candidates" $ do
+        searchCandidates Linux Nothing Nothing False "age" @?= []
+        searchCandidates Linux (Just "") Nothing False "age" @?= []
+    , testCase "Windows: implicit current directory first, PATHEXT order, empty entries skipped" $
+        searchCandidates Windows (Just "C:\\bin;;rel") Nothing False "age"
+          @?= [ Candidate ".\\age.com" True, Candidate ".\\age.exe" True, Candidate ".\\age.bat" True, Candidate ".\\age.cmd" True
+              , Candidate "C:\\bin\\age.com" False, Candidate "C:\\bin\\age.exe" False, Candidate "C:\\bin\\age.bat" False, Candidate "C:\\bin\\age.cmd" False
+              , Candidate "rel\\age.com" True, Candidate "rel\\age.exe" True, Candidate "rel\\age.bat" True, Candidate "rel\\age.cmd" True
+              ]
+    , testCase "Windows: NoDefaultCurrentDirectoryInExePath, a name with an extension, PATHEXT" $
+        searchCandidates Windows (Just "D:\\t;C:rel") (Just ".EXE") True "clip.exe"
+          @?= [Candidate "D:\\t\\clip.exe" False, Candidate "D:\\t\\clip.exe.exe" False, Candidate "C:rel\\clip.exe" True, Candidate "C:rel\\clip.exe.exe" True]
+    ]
 
 selectionTests :: TestTree
 selectionTests =

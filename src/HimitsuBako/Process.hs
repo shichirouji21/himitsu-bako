@@ -24,10 +24,12 @@ import Control.Exception (IOException, bracket, handle, mask, onException, throw
 import Control.Monad (void, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import GHC.IO.Exception (IOErrorType (..), IOException (..))
+import HimitsuBako.ToolPath (Candidate (..), nativeFamily, searchCandidates)
 import HimitsuBako.Platform (closeFdsOnSpawn, duplicateForChild, forceKill, inputPipe, isolateDescriptors, openNullDevice)
-import System.Directory (findExecutable)
+import System.Directory (doesFileExist, executable, getPermissions)
+import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.IO (BufferMode (..), Handle, IOMode (..), hClose, hSetBinaryMode, hSetBuffering)
 import System.Process
@@ -102,8 +104,29 @@ instance Show RunFailure where
     InputNotConsumed -> "exited without reading all of its input"
     IsolationUnavailable why -> "not started: " ++ why
 
+-- | Locate a tool the way Go's exec.LookPath does. Only a tool found in an
+-- absolute directory is returned; one that would be found first through a
+-- relative or empty PATH entry (or the current directory on Windows) is
+-- treated as not installed, so it never runs or receives input.
 findProgram :: String -> IO (Maybe FilePath)
-findProgram = findExecutable
+findProgram name = do
+  path <- lookupEnv "PATH"
+  pathext <- lookupEnv "PATHEXT"
+  noDefaultCwd <- isJust <$> lookupEnv "NoDefaultCurrentDirectoryInExePath"
+  firstExecutable (searchCandidates nativeFamily path pathext noDefaultCwd name)
+  where
+    firstExecutable = \case
+      [] -> pure Nothing
+      c : rest -> do
+        ok <- isExecutableFile (candidatePath c)
+        if not ok
+          then firstExecutable rest
+          else pure (if candidateRelative c then Nothing else Just (candidatePath c))
+    isExecutableFile p = do
+      r <- try $ do
+        isFile <- doesFileExist p
+        if isFile then executable <$> getPermissions p else pure False
+      pure (either (\(_ :: IOException) -> False) id r)
 
 -- | Run a tool to completion. Handles given through 'OutputTo' stay open
 -- for the caller (the child receives a duplicate, because process closes

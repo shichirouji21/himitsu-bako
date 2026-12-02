@@ -157,7 +157,11 @@ class Env:
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.dir)
         if stdin:
             p.stdin.write(stdin)
+        # The input is complete: close our end and hand the process back
+        # without a stdin stream, so communicate() only collects output and
+        # never touches the closed pipe.
         p.stdin.close()
+        p.stdin = None
         return p
 
     def remove_tool(self, name):
@@ -381,6 +385,35 @@ def _(env):
     check(r.code == 0 and r.out == b"himitsu-bako 1.1.0\n", r)
     r, clip = reveal(["--timeout=0", "+RTS"], extra={"GHCRTS": "-xbogus --nonsense"})
     check(r.code == 0 and clip == b"plus", ("GHCRTS is not ours", r))
+
+
+@scenario("tools found through a relative or empty PATH entry never run")
+def _(env):
+    # Inert tools in the working directory record any start and any input
+    # they receive. With "." or an empty entry first on PATH they would be
+    # found first; Go's exec.LookPath refuses such a result, and so does
+    # this version, before any process receives input.
+    env.save(b"name", b"value")
+    log = os.path.join(env.dir, "local-tools.log")
+    for tool in ("age", "age-keygen", "fzf", "wl-copy", "wl-paste", "xclip"):
+        with open(os.path.join(env.dir, tool), "w") as f:
+            f.write("#!" + ARGS.python + "\nimport os, sys\n"
+                    "data = sys.stdin.buffer.read() if not sys.stdin.isatty() else b''\n"
+                    "open(" + repr(log) + ", 'a').write(os.path.basename(sys.argv[0]) + ' input=%d\\n' % len(data))\n")
+        os.chmod(os.path.join(env.dir, tool), 0o700)
+    absolute = env.env["PATH"]
+    for first in (".", ""):
+        for args, extra in ((["--timeout=0", "name"], {}), (["--timeout=0"], {"FAKE_FZF_PICK": b"name".hex()})):
+            env.set_clip(b"")
+            r = env.run(args, extra=dict(extra, PATH=first + ":" + absolute))
+            check(not os.path.exists(log), ("a current-directory tool was started", first, args, open(log).read() if os.path.exists(log) else ""))
+            if env.impl == "haskell":
+                check(r.code == 1 and b"age is not installed" in r.err, ("refused like a missing tool", first, args, r))
+    # Positive control: absolute directories only; the real tools run.
+    r, clip = env.reveal(b"name")
+    check(r.code == 0 and clip == b"value" and not os.path.exists(log), ("absolute PATH", r))
+    r = env.pick(["--timeout=0"], b"name")
+    check(r.code == 0 and env.get_clip() == b"value" and not os.path.exists(log), ("absolute PATH picker", r))
 
 
 @scenario("timeout bound")
