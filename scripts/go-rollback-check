@@ -352,23 +352,37 @@ dest_parent_phys=$phys
 identity_of "$dest_parent_phys" || refuse_unknown "its parent directory cannot be inspected"
 dest_parent_id=$ident
 identity_of "$store" || refuse_unknown "the store cannot be inspected"
-store_id=$ident
 identity_of "$store/secrets" || refuse_unknown "the secrets directory cannot be inspected"
-secrets_id=$ident
-# 1. The new directory may not lie in the store or in its secrets
-#    directory: no directory on its physical path is either of them.
+# 1. The new directory may not lie in either source tree: no directory on
+#    its physical path may be the store, its secrets directory, or any
+#    directory below them, however that directory is reached (a symbolic
+#    link or a bind mount of a subdirectory shows the same identity).
+physical_dir "$store" || refuse_unknown "the store cannot be resolved"
+store_phys=$phys
+physical_dir "$store/secrets" || refuse_unknown "the secrets directory cannot be resolved"
+secrets_phys=$phys
+tree_ids=$(find "$store_phys/" "$secrets_phys/" -type d -printf '%D:%i\n' 2>/dev/null) ||
+  refuse_unknown "the store's directories cannot all be listed"
+[ -n "$tree_ids" ] || refuse_unknown "the store's directories cannot be listed"
 d=$dest_parent_phys
 while :; do
   identity_of "$d" || refuse_unknown "$d cannot be inspected"
-  [ "$ident" != "$store_id" ] || refuse_overlap "it would be inside the store"
-  [ "$ident" != "$secrets_id" ] || refuse_overlap "it would be inside the secrets directory"
+  case "
+$tree_ids
+" in
+    *"
+$ident
+"*) refuse_overlap "it would be inside the store or its secrets directory (as $d)" ;;
+  esac
   [ "$d" != / ] || break
   d=${d%/*}
   [ -n "$d" ] || d=/
 done
 # 2. No source entry may lead, through links, to a missing path that the
-#    new directory would create: the missing part must not start with the
-#    new directory's name directly below its parent.
+#    copy could create. A missing path whose first absent component lies
+#    directly in the new directory's parent is refused whatever its
+#    spelling: whether two names denote one entry depends on the file
+#    system (case folding, Unicode normalization), which is not known.
 check_leads() {
   m=$1
   hops=0
@@ -397,8 +411,11 @@ check_leads() {
   done
   physical_dir "$probe" || refuse_unknown "where $1 leads cannot be determined"
   identity_of "$phys" || refuse_unknown "where $1 leads cannot be determined"
-  if [ "$ident" = "$dest_parent_id" ] && [ "${rest%%/*}" = "$dest_name" ]; then
-    refuse_overlap "$1 leads to a missing path the copy would create"
+  if [ "$ident" = "$dest_parent_id" ]; then
+    if [ "${rest%%/*}" = "$dest_name" ]; then
+      refuse_overlap "$1 leads to a missing path the copy would create"
+    fi
+    refuse_unknown "$1 leads to a missing entry in the same directory as $copy_to, which the file system might treat as the same name"
   fi
 }
 check_leads "$store/identity.txt"

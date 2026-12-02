@@ -68,6 +68,32 @@ if os.environ.get('FAKE_FAIL_' + os.path.basename(sys.argv[0]).replace('-', '_')
 sys.stdout.buffer.write(open(os.environ['FAKE_CLIP'], 'rb').read())
 """
 
+# powershell.exe substitute: Set-Clipboard scripts write, anything else
+# reads; each run is logged to FAKE_LOG (as the other tools) and recorded in
+# FAKE_PS_EVENTS with its status and the bytes it read. FAKE_FAIL_powershell_exe
+# fails every run, FAKE_FAIL_powershell_exe_read only reads.
+FAKE_PS = """
+import json
+log = os.environ.get('FAKE_LOG')
+if log:
+    open(log, 'a').write('powershell.exe ' + ' '.join(sys.argv[1:]) + '\\n')
+write = any('Set-Clipboard' in a for a in sys.argv)
+fail = os.environ.get('FAKE_FAIL_powershell_exe') or (not write and os.environ.get('FAKE_FAIL_powershell_exe_read'))
+out = b''
+if write:
+    data = sys.stdin.buffer.read()
+    if not fail:
+        open(os.environ['FAKE_CLIP'], 'wb').write(data)
+elif not fail:
+    out = open(os.environ['FAKE_CLIP'], 'rb').read()
+    sys.stdout.buffer.write(out)
+    sys.stdout.buffer.flush()
+events = os.environ.get('FAKE_PS_EVENTS')
+if events:
+    open(events, 'a').write(json.dumps({'kind': 'write' if write else 'read', 'exit': 1 if fail else 0, 'out': out.hex()}) + '\\n')
+sys.exit(1 if fail else 0)
+"""
+
 # fzf substitute: emulates --delimiter/--with-nth display, selects the row
 # whose displayed text equals FAKE_FZF_PICK (hex), or cancels, or prints a
 # raw reply. It can pause for the harness to change the store meanwhile.
@@ -698,6 +724,55 @@ def _(env):
         note_difference("X11-only session", env.impl, "Wayland tools are only used in a Wayland session")
 
 
+def ps_events(path):
+    """Events recorded by a powershell.exe stand-in: one JSON object per
+    run, {"kind": "read"|"write"|"other", "exit": status, "out": hex}."""
+    if not os.path.exists(path):
+        return []
+    return [json.loads(l) for l in open(path).read().splitlines() if l]
+
+
+def cleaner_running():
+    """Whether a himitsu-bako cleaner worker is running (this sandbox has
+    its own process namespace)."""
+    for pid in os.listdir("/proc"):
+        if pid.isdigit():
+            try:
+                if b"--internal-clipboard-cleaner" in open(f"/proc/{pid}/cmdline", "rb").read():
+                    return True
+            except OSError:
+                pass
+    return False
+
+
+def settle_cleaner(path, mark, impl, seconds=40):
+    """Wait, bounded, until a read was recorded after event index `mark`
+    and (Haskell) no cleaner worker runs any more; then return the reads
+    and writes recorded after the mark. For Go only the completed read is
+    observed (its cleaner is not identified), plus one further second."""
+    def done():
+        reads = [e for e in ps_events(path)[mark:] if e["kind"] == "read"]
+        return reads and (impl != "haskell" or not cleaner_running())
+    check(eventually(seconds, done), ("the cleaner did not complete a read", ps_events(path)[mark:]))
+    if impl != "haskell":
+        time.sleep(1)
+    after = ps_events(path)[mark:]
+    return [e for e in after if e["kind"] == "read"], [e for e in after if e["kind"] == "write"]
+
+
+def check_clear_decision(env, path, mark, value, changed_to, expect_clear):
+    """The worker read once and successfully, the bytes it read are the
+    clipboard at that time, and it wrote (cleared) exactly when expected."""
+    reads, writes = settle_cleaner(path, mark, env.impl)
+    seen = changed_to if changed_to is not None else value
+    allowed = (seen,) if env.impl == "haskell" else (seen, seen + b"\n")
+    check(len(reads) == 1 and reads[0]["exit"] == 0 and bytes.fromhex(reads[0]["out"]) in allowed,
+          ("one successful cleaner read of the current clipboard", reads))
+    check((len(writes) == 1 and writes[0]["exit"] == 0) if expect_clear else writes == [], ("clear writes", writes))
+    check(env.get_clip() == (b"" if expect_clear else seen), ("clipboard after the decision", env.get_clip()))
+    return reads[0]
+
+
 PWSH_SUBSTITUTES = (
     "function Get-Clipboard { param([switch]$Raw) if ($env:FAKE_CLIP_FAIL) { throw 'clipboard unavailable' }; "
     "[System.IO.File]::ReadAllText($env:FAKE_CLIP, [System.Text.UTF8Encoding]::new($false)) }; "
@@ -718,14 +793,20 @@ def _(env):
     for name in ("wl-copy", "wl-paste"):
         env.remove_tool(name)
     scripts = os.path.join(env.dir, "ps-scripts")
-    env.add_tool("powershell.exe", "import json\n"
+    events = os.path.join(env.dir, "ps-events")
+    env.add_tool("powershell.exe", "import json, subprocess\n"
                  "log = os.environ.get('FAKE_LOG')\n"
                  "if log: open(log, 'a').write('powershell.exe\\n')\n"
                  "open(" + repr(scripts) + ", 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                 "script = sys.argv[-1]\n"
+                 "kind = 'read' if 'Get-Clipboard' in script else 'write' if 'Set-Clipboard' in script else 'other'\n"
                  "env = dict(os.environ, HOME=" + repr(env.dir) + ", POWERSHELL_TELEMETRY_OPTOUT='1', DOTNET_CLI_TELEMETRY_OPTOUT='1',"
                  " DOTNET_SYSTEM_GLOBALIZATION_INVARIANT='1')\n"
-                 "os.execve(" + repr(ARGS.pwsh) + ", [" + repr(ARGS.pwsh) + ", '-NoProfile', '-NonInteractive', '-Command', "
-                 + repr(PWSH_SUBSTITUTES) + " + sys.argv[-1]], env)\n")
+                 "p = subprocess.run([" + repr(ARGS.pwsh) + ", '-NoProfile', '-NonInteractive', '-Command', "
+                 + repr(PWSH_SUBSTITUTES) + " + script], env=env, stdout=subprocess.PIPE)\n"
+                 "sys.stdout.buffer.write(p.stdout); sys.stdout.buffer.flush()\n"
+                 "open(" + repr(events) + ", 'a').write(json.dumps({'kind': kind, 'exit': p.returncode, 'out': p.stdout.hex() if kind == 'read' else ''}) + '\\n')\n"
+                 "sys.exit(p.returncode)\n")
     no_wayland = ("WAYLAND_DISPLAY",)
     fixtures = [b"example", b"example\n", b"example\r\n"]
     def stored(name):
@@ -752,21 +833,39 @@ def _(env):
         env.set_clip(b"unread")
         r = env.run(["-s"], stdin=b"ps-fail\n", extra={"FAKE_CLIP_FAIL": "1"}, unset=no_wayland, timeout=60)
         check(r.code == 1 and b"Saved" not in r.err and stored(b"ps-fail") is None, ("a failed read is a failure", r))
-    # The clear decision compares what the reader returns with the value.
-    for changed in (False, True):
+    # The clear decision, witnessed per run: the cleaner's own read (its
+    # status and bytes, recorded by the stand-in), the worker's exit
+    # (Haskell), and whether a clear was written.
+    value = stored(b"ps2")
+    for changed in (None, b"changed meanwhile"):
         env.set_clip(b"")
         r = env.run(["--timeout=2", "ps2"], unset=no_wayland, timeout=60)
-        check(r.code == 0 and env.get_clip() == stored(b"ps2"), ("reveal through PowerShell", r))
-        if changed:
-            env.set_clip(b"changed meanwhile")
-        time.sleep(2.5)
+        check(r.code == 0 and env.get_clip() == value, ("reveal through PowerShell", r))
+        mark = len(ps_events(events))
+        if changed is not None:
+            env.set_clip(changed)
         if env.impl == "haskell":
-            want = b"changed meanwhile" if changed else b""
-            check(eventually(20, lambda: env.get_clip() == want), ("clear decision through PowerShell", changed, env.get_clip()))
-        elif not changed:
-            time.sleep(6)
-            check(env.get_clip() == stored(b"ps2"), ("baseline keeps an unchanged clipboard (its reader adds a line ending)", env.get_clip()))
-            note_difference("PowerShell clear", env.impl, "baseline does not clear an unchanged clipboard read through PowerShell")
+            check_clear_decision(env, events, mark, value, changed, expect_clear=changed is None)
+        else:
+            # Observed for Go: one completed read (exit 0) and its bytes; no
+            # write in the following second. Its cleaner process is not
+            # identified, so its exit is not observed.
+            read = check_clear_decision(env, events, mark, value, changed, expect_clear=False)
+            if changed is None:
+                check(bytes.fromhex(read["out"]) == value + b"\n", ("baseline read adds a line ending", read))
+                note_difference("PowerShell clear", env.impl,
+                                "baseline cleaner's completed read (exit 0) returned the value plus a line ending; it wrote no clear")
+    if env.impl == "haskell":
+        # Negative control: when the cleaner's read fails, the witness sees
+        # no successful read, nothing is written and the clipboard stays.
+        env.set_clip(b"")
+        r = env.run(["--timeout=2", "ps2"], unset=no_wayland, extra={"FAKE_CLIP_FAIL": "1"}, timeout=60)
+        check(r.code == 0 and env.get_clip() == value, ("reveal with a failing cleaner read", r))
+        mark = len(ps_events(events))
+        env.set_clip(b"changed meanwhile")
+        reads, writes = settle_cleaner(events, mark, env.impl)
+        check(reads and all(e["exit"] != 0 for e in reads) and writes == [] and env.get_clip() == b"changed meanwhile",
+              ("negative control: failed cleaner read is visible as such", reads, writes))
 
 
 @scenario("backend dispatch: xclip and xsel arguments, PowerShell and clip.exe fallbacks")
@@ -791,9 +890,10 @@ def _(env):
         check(env.tool_log() == want, (tool, env.tool_log()))
         env.remove_tool(tool)
     # No local clipboard tool, no session: PowerShell is the only reader/writer.
-    env.add_tool("powershell.exe", "import sys\nif any('Set-Clipboard' in a for a in sys.argv):\n" +
-                 "\n".join("    " + l for l in FAKE_CLIP_WRITER.strip().splitlines()) +
-                 "\nelse:\n" + "\n".join("    " + l for l in FAKE_CLIP_READER.strip().splitlines()))
+    # The substitute records each run's kind, status and the bytes it read.
+    events = os.path.join(env.dir, "ps-events")
+    env.env["FAKE_PS_EVENTS"] = events
+    env.add_tool("powershell.exe", FAKE_PS)
     open(env.log, "w").close()
     env.set_clip(b"")
     r = env.run(["--timeout=0", "n"], unset=no_wayland)
@@ -811,14 +911,23 @@ def _(env):
         env.set_clip(b"unread")
         r = env.run(["-s"], stdin=b"ps-fail\n", extra={"FAKE_FAIL_powershell_exe": "1"}, unset=no_wayland)
         check(r.code == 1 and b"Saved" not in r.err, ("a failed PowerShell read is a failure", r))
-        for changed in (False, True):
+        for changed in (None, b"changed meanwhile"):
             env.set_clip(b"")
             r = env.run(["--timeout=1", "n"], unset=no_wayland)
             check(r.code == 0 and b"will be cleared in" in r.err, ("cleaner scheduled through PowerShell", r))
-            if changed:
-                env.set_clip(b"changed meanwhile")
-            want = b"changed meanwhile" if changed else b""
-            check(eventually(15, lambda: env.get_clip() == want), ("PowerShell clear decision", changed, env.get_clip()))
+            mark = len(ps_events(events))
+            if changed is not None:
+                env.set_clip(changed)
+            check_clear_decision(env, events, mark, b"value\nwith newline\n", changed, expect_clear=changed is None)
+        # Negative control: a failing cleaner read is seen as such.
+        env.set_clip(b"")
+        r = env.run(["--timeout=1", "n"], unset=no_wayland, extra={"FAKE_FAIL_powershell_exe_read": "1"})
+        check(r.code == 0, ("reveal with a failing cleaner read", r))
+        mark = len(ps_events(events))
+        env.set_clip(b"changed meanwhile")
+        reads, writes = settle_cleaner(events, mark, env.impl)
+        check(reads and all(e["exit"] != 0 for e in reads) and writes == [] and env.get_clip() == b"changed meanwhile",
+              ("negative control: failed cleaner read is visible as such", reads, writes))
     env.remove_tool("powershell.exe")
     # clip.exe only: write-only reveal.
     env.add_tool("clip.exe", FAKE_CLIP_WRITER)
@@ -2937,7 +3046,9 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     target = hs.put_record("moved.age", b"behind link\nBEHIND")
     os.rename(target, os.path.join(hidden, "moved.age"))
     os.symlink(os.path.join(hidden, "moved.age"), os.path.join(linked, "secrets", "via-link.age"))
-    os.symlink(os.path.join(base, "nowhere.age"), os.path.join(linked, "secrets", "dangling.age"))
+    # (Its missing target is not in the copy's parent directory, which the
+    # independence check would refuse whatever the name.)
+    os.symlink(os.path.join(linked, "nowhere.age"), os.path.join(linked, "secrets", "dangling.age"))
     os.chmod(hidden, 0o600)  # no search permission: the link target cannot be inspected
     try:
         dest = os.path.join(base, "copy-uninspectable")
@@ -3063,6 +3174,40 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
           ("bind-mounted alias of the store", p.returncode, p.stdout, p.stderr))
     use(ovl)
     check(hs.save(b"o4", b"FOUR").code == 0, "the source still saves after the alias attempt")
+    # Bind mounts of a directory below the store, and below the effective
+    # secrets directory: the copy would land inside the source trees.
+    def in_namespace(source_dir, alias_dir, *args):
+        return subprocess.run([ARGS.bwrap, "--unshare-all", "--die-with-parent", "--ro-bind", "/nix", "/nix", "--tmpfs", "/tmp",
+                               "--proc", "/proc", "--dev", "/dev", "--bind", ARGS.scratch, ARGS.scratch, "--bind", source_dir, alias_dir,
+                               "--clearenv", "--setenv", "PATH", ARGS.posix_path, "--setenv", "LANG", "C.UTF-8",
+                               "sh", ARGS.rollback_check, *args], capture_output=True, timeout=60)
+    os.makedirs(os.path.join(ovl, "sub"), mode=0o700)
+    os.makedirs(os.path.join(ovl, "secrets", "subdir"), mode=0o700)
+    for label, inner in (("store subdirectory", os.path.join(ovl, "sub")), ("secrets subdirectory", os.path.join(ovl, "secrets", "subdir"))):
+        alias_dir = os.path.join(base, "bind-" + label.replace(" ", "-"))
+        os.makedirs(alias_dir)
+        p = in_namespace(inner, alias_dir, ovl, "--copy-to", os.path.join(alias_dir, "copy"))
+        check(p.returncode == 1 and b"would change the source store" in p.stderr and os.listdir(inner) == [],
+              ("bind mount of a " + label, p.returncode, p.stdout, p.stderr))
+    os.rmdir(os.path.join(ovl, "sub"))
+    os.rmdir(os.path.join(ovl, "secrets", "subdir"))
+    # A dangling link whose missing end is in the destination's parent under
+    # another spelling: the file system might fold the names, so refused.
+    # One whose missing end is in another directory does not matter.
+    for case, target, expect in (("folded", os.path.join(base, "Backup-copy"), 1),
+                                 ("elsewhere", os.path.join(base, "elsewhere", "recipient.txt"), 0)):
+        src = os.path.join(base, "spelling-" + case)
+        use(src)
+        check(hs.save(b"sp", b"P").code == 0, "spelling source")
+        os.makedirs(os.path.join(base, "elsewhere"), exist_ok=True)
+        os.unlink(os.path.join(src, "recipient.txt"))
+        os.symlink(target, os.path.join(src, "recipient.txt"))
+        dest = os.path.join(base, "backup-copy" if case == "folded" else "spelling-elsewhere-copy")
+        r = rollback_check(src, "--copy-to", dest)
+        if expect == 1:
+            check(r.code == 1 and b"might treat as the same name" in r.err and not os.path.lexists(dest), ("same parent, other spelling", r))
+        else:
+            check(r.code == 0 and b"OK:" in r.out, ("control: a dangling target in another directory", r))
     sibling = os.path.join(base, "ovl-sibling")
     r = rollback_check(ovl, "--copy-to", sibling)
     check(r.code == 0 and b"OK:" in r.out, ("control: a sibling copy", r))
