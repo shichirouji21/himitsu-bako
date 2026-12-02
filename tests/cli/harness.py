@@ -1665,6 +1665,64 @@ def _(env):
     check(env.decrypt(os.path.join(env.secrets, "c-hard.bak")) == b"solo\nD", "independent hard link keeps old bytes")
 
 
+@scenario("a dependency that cannot be observed refuses the change",
+          not_for={"go": "Go 1.1.0 has no dependency scan"})
+def _(env):
+    # The readlink shim makes one symbolic link unreadable to the scan while
+    # the file behind it stays readable. A chain that cannot be followed is
+    # a failed scan, not a short chain: the change is refused and nothing is
+    # written. Proven absence (a link to nothing) still allows changes.
+    shim = ARGS.readlink_shim
+    check(bool(shim), "required readlink shim missing (run through tests/cli/run-isolated.sh)")
+    def fail_readlink(suffix):
+        return {"LD_PRELOAD": shim, "HB_FAIL_READLINK": suffix}
+    env.save(b"a", b"A")
+    ident = env.identity()
+    # Reverse identity dependency: identity.txt -> recipient.txt holding the key.
+    rec = os.path.join(env.store, "recipient.txt")
+    key = open(ident, "rb").read()
+    os.unlink(rec)
+    os.rename(ident, rec)
+    os.symlink("recipient.txt", ident)
+    r = env.save(b"b", b"B", extra=fail_readlink("/identity.txt"))
+    check(r.code == 1 and b"dependencies are unknown" in r.err and open(rec, "rb").read() == key, ("unobservable identity chain", r))
+    r = env.save(b"b", b"B")
+    check(r.code == 1 and b"depends on it through a link" in r.err and open(rec, "rb").read() == key, ("control: observed chain refused", r))
+    os.unlink(ident)
+    os.rename(rec, ident)
+    # Ciphertext dependency: link.age -> the record a save would replace.
+    target = [n for n in env.records() if env.decrypt(os.path.join(env.secrets, n)) == b"a\nA"][0]
+    os.symlink(target, os.path.join(env.secrets, "zz-link.age"))  # sorts after the record it depends on
+    before = open(os.path.join(env.secrets, target), "rb").read()
+    r = env.save(b"a", b"A2", extra=fail_readlink("/zz-link.age"))
+    check(r.code == 1 and b"dependencies are unknown" in r.err and open(os.path.join(env.secrets, target), "rb").read() == before,
+          ("unobservable record chain", r))
+    r = env.save(b"a", b"A2")
+    check(r.code == 1 and b"depends on" in r.err, ("control: observed record chain refused", r))
+    os.unlink(os.path.join(env.secrets, "zz-link.age"))
+    # A chain longer than the scan follows is unknown, not finished: a
+    # record reaching the replaced record through 45 links refuses the save.
+    chain_dir = os.path.join(env.store, "chain")
+    os.makedirs(chain_dir)
+    hops = 45
+    for k in range(hops):
+        nxt = os.path.join(chain_dir, f"l{k + 1}") if k + 1 < hops else os.path.join(env.secrets, target)
+        os.symlink(nxt, os.path.join(chain_dir, f"l{k}"))
+    os.symlink(os.path.join(chain_dir, "l0"), os.path.join(env.secrets, "zz-deep.age"))
+    before = open(os.path.join(env.secrets, target), "rb").read()
+    r = env.save(b"a", b"A3")
+    check(r.code == 1 and b"dependencies are unknown" in r.err and open(os.path.join(env.secrets, target), "rb").read() == before,
+          ("a chain beyond the limit", r))
+    os.unlink(os.path.join(env.secrets, "zz-deep.age"))
+    shutil.rmtree(chain_dir)
+    # Proven absence: a link to nothing ends its chain; saves still work.
+    os.symlink("missing-target.age", os.path.join(env.secrets, "dangling.age"))
+    r = env.save(b"c", b"C", extra=fail_readlink("/does-not-match"))
+    check(r.code == 0 and b"Saved" in r.err, ("dangling link (proven absent) does not block", r))
+    r, clip = env.reveal(b"c")
+    check(r.code == 0 and clip == b"C", r)
+
+
 @scenario("incomplete duplicate cleanup keeps the commit and reports it",
           not_for={"go": "Go 1.1.0 has no duplicate retirement step"})
 def _(env):
@@ -2821,6 +2879,35 @@ os.execv(os.environ["REAL_FIND"], ["find"] + sys.argv[1:])
     dest = os.path.join(base, "copy-cased")
     r = rollback_check(cased, "--copy-to", dest)
     check(r.code == 0 and sorted(os.listdir(os.path.join(dest, "secrets"))) == sorted(before_cased), ("control: distinct names copy", r))
+    # 3p. The copy is independent of the source: a destination at a name
+    # the source uses (its missing recipient.txt), the same through a
+    # linked parent, and one inside the directory a redirected secrets
+    # leads to are refused before anything is created; the source keeps
+    # working. A sibling directory is fine.
+    ovl = os.path.join(base, "ovl")
+    use(ovl)
+    check(hs.save(b"o1", b"ONE").code == 0, "overlap source")
+    os.unlink(os.path.join(ovl, "recipient.txt"))
+    os.symlink(ovl, os.path.join(base, "ovl-alias"))
+    for dest in (os.path.join(ovl, "recipient.txt"), os.path.join(base, "ovl-alias", "recipient.txt")):
+        r = rollback_check(ovl, "--copy-to", dest)
+        check(r.code == 1 and b"is inside the source store" in r.err and not os.path.lexists(os.path.join(ovl, "recipient.txt")),
+              ("overlapping destination", dest, r))
+    check(hs.save(b"o2", b"TWO").code == 0, "the source still saves")
+    redir = os.path.join(base, "redir")
+    use(redir)
+    check(hs.save(b"r1", b"R").code == 0, "redirect source")
+    real_secrets = os.path.join(base, "redir-real-secrets")
+    os.rename(os.path.join(redir, "secrets"), real_secrets)
+    os.symlink(real_secrets, os.path.join(redir, "secrets"))
+    r = rollback_check(redir, "--copy-to", os.path.join(real_secrets, "copy"))
+    check(r.code == 1 and b"is inside the source store" in r.err and not os.path.lexists(os.path.join(real_secrets, "copy")),
+          ("destination inside the redirected secrets", r))
+    sibling = os.path.join(base, "ovl-sibling")
+    r = rollback_check(ovl, "--copy-to", sibling)
+    check(r.code == 0 and b"OK:" in r.out, ("control: a sibling copy", r))
+    use(ovl)
+    check(hs.save(b"o3", b"THREE").code == 0, "the source still saves after a sibling copy")
     # 3j. What a pass certifies: exact-name use only. The helper cannot see
     # decrypted names; in Go's picker row "name TAB path" a legacy name
     # with a tab moves the split, so the picker would act on another path.
@@ -2998,6 +3085,7 @@ def main():
     ap.add_argument("--posix-path", default="")
     ap.add_argument("--rollback-check", default="")
     ap.add_argument("--close-range-shim", default="")
+    ap.add_argument("--readlink-shim", default="")
     ARGS = ap.parse_args()
     ARGS.impls = dict(i.split("=", 1) for i in ARGS.impl)
     preflight()

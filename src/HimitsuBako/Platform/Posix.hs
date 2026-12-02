@@ -31,6 +31,7 @@ module HimitsuBako.Platform.Posix
   , acquireDirectoryLock
   , releaseDirectoryLock
   , parentIdentity
+  , entryIdentity
   , installTerminationHandlers
   , dieBySignal
   , interruptSignal
@@ -381,12 +382,27 @@ releaseDirectoryLock :: DirectoryLock -> IO ()
 releaseDirectoryLock (DirectoryLock fd) = closeFd fd
 
 -- | Identity of the directory containing an entry, by device and inode.
-parentIdentity :: FilePath -> IO (Maybe (Integer, Integer))
+-- @Right Nothing@ only when it is known not to be a directory (missing or
+-- something else); a failed inspection is an error, never an absence.
+parentIdentity :: FilePath -> IO (Either IOException (Maybe (Integer, Integer)))
 parentIdentity dir = do
-  r <- try (getFileStatus dir) :: IO (Either IOException FileStatus)
+  r <- try (getFileStatus dir)
   pure $ case r of
-    Right st | isDirectory st -> Just (toInteger (deviceID st), toInteger (fileID st))
-    _ -> Nothing
+    Right st
+      | isDirectory st -> Right (Just (toInteger (deviceID st), toInteger (fileID st)))
+      | otherwise -> Right Nothing
+    Left e | errnoOf e `elem` map Just [eNOENT, eNOTDIR] -> Right Nothing
+    Left e -> Left e
+
+-- | Identity of a directory entry itself (symbolic links not followed):
+-- @Right Nothing@ when it is known not to exist.
+entryIdentity :: FilePath -> IO (Either IOException (Maybe (Integer, Integer)))
+entryIdentity path = do
+  r <- try (getSymbolicLinkStatus path)
+  pure $ case r of
+    Right st -> Right (Just (toInteger (deviceID st), toInteger (fileID st)))
+    Left e | errnoOf e `elem` map Just [eNOENT, eNOTDIR] -> Right Nothing
+    Left e -> Left e
 
 -- | Turn SIGTERM and SIGHUP into an asynchronous exception in the main
 -- thread so that cleanup handlers (stage removal, child termination) run.

@@ -362,31 +362,41 @@ safely act = do
 -- * Dependencies
 
 -- | The key of the directory entry a path names: its parent directory's
--- identity and, when the entry exists, its spelling as listed on disk (a
--- case-insensitive file system may resolve a differently cased name).
+-- identity and, when the entry exists, its spelling as listed on disk.
+-- Every observation must succeed: a failed inspection of the parent, the
+-- entry or the listing, or a spelling that the listing does not identify
+-- with evidence, is a failure (the change is refused), never an absence.
 entryKeyFor :: FilePath -> IO (Either Failure EntryKey)
 entryKeyFor path = do
   let dir = takeDirectory path
       name = takeFileName path
-  parent <- parentIdentity dir
-  kind <- entryKind path
-  let exists = case kind of
-        Right KindMissing -> False
-        Left _ -> False
-        Right _ -> True
-  let key spelled = EntryKey (maybe (ParentText dir) (uncurry ParentId) parent) spelled exists
-  if not exists
-    then pure (Right (key name))
-    else do
-      listed <- try (listDirectory dir) :: IO (Either IOException [FilePath])
-      case resolveSpelling name (either (const Nothing) Just listed) of
-        Just spelled -> pure (Right (key spelled))
-        Nothing -> Left . EntryUnresolved <$> rawPath path
+  parentObs <- parentIdentity dir
+  kindObs <- entryKind path
+  case (parentObs, kindObs) of
+    (Right parent, Right kind) -> do
+      let key spelled exists = EntryKey (maybe (ParentText dir) (uncurry ParentId) parent) spelled exists
+      if kind == KindMissing
+        then pure (Right (key name False))
+        else do
+          listed <- try (listDirectory dir) :: IO (Either IOException [FilePath])
+          case listed of
+            Left _ -> unresolved
+            Right names
+              | name `elem` names -> pure (Right (key name True))
+              | otherwise -> do
+                  requested <- entryIdentity path
+                  observed <- forM names $ \n -> (n,) . either (const Nothing) id <$> entryIdentity (dir </> n)
+                  case resolveSpelling name names (either (const Nothing) id requested) observed of
+                    Just spelled -> pure (Right (key spelled True))
+                    Nothing -> unresolved
+    _ -> unresolved
+  where
+    unresolved = Left . EntryUnresolved <$> rawPath path
 
 -- | Every entry traversed while resolving a path through symbolic links,
--- starting with the entry itself.
--- An entry whose identity cannot be established makes the whole chain,
--- and so the dependency scan, fail.
+-- starting with the entry itself. The chain is complete or the scan fails:
+-- an entry that cannot be identified, a link whose target cannot be read
+-- and a chain longer than the limit are failures, not the end of a chain.
 chainOf :: FilePath -> IO (Either Failure [EntryKey])
 chainOf = go (40 :: Int)
   where
@@ -397,12 +407,15 @@ chainOf = go (40 :: Int)
         Right key -> do
           kind <- entryKind path
           case kind of
-            Right KindSymlink | n > 0 -> do
-              target <- try (getSymbolicLinkTarget path) :: IO (Either IOException FilePath)
-              case target of
-                Right t -> fmap (key :) <$> go (n - 1) (if isAbsolute t then t else takeDirectory path </> t)
-                Left _ -> pure (Right [key])
-            _ -> pure (Right [key])
+            Left _ -> Left . EntryUnresolved <$> rawPath path
+            Right KindSymlink
+              | n <= 0 -> Left . EntryUnresolved <$> rawPath path
+              | otherwise -> do
+                  target <- try (getSymbolicLinkTarget path) :: IO (Either IOException FilePath)
+                  case target of
+                    Right t -> fmap (key :) <$> go (n - 1) (if isAbsolute t then t else takeDirectory path </> t)
+                    Left _ -> Left . EntryUnresolved <$> rawPath path
+            Right _ -> pure (Right [key])
 
 dependentsOf :: [FilePath] -> IO (Either Failure [Dependent])
 dependentsOf paths = fmap sequence . forM paths $ \p -> do

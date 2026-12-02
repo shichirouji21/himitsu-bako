@@ -560,12 +560,33 @@ planTests =
     "store decisions"
     [ -- Bounded model of a resolver that finds an entry under another
       -- spelling than the one listed (here: Unicode normalization).
-      testCase "entry spelling: listed, ASCII case variant, unresolved" $ do
-        resolveSpelling "a.age" (Just ["a.age", "b.age"]) @?= Just "a.age"
-        resolveSpelling "A.AGE" (Just ["a.age", "b.age"]) @?= Just "a.age"
-        resolveSpelling "A.AGE" (Just ["a.age", "A.age"]) @?= Nothing
-        resolveSpelling "e\x301.age" (Just ["\xe9.age"]) @?= Nothing
-        resolveSpelling "x.age" Nothing @?= Nothing
+      testCase "entry spelling: listed exactly, or identified by the entry's identity" $ do
+        let ids :: [(String, Maybe Int)] -> [(String, Maybe Int)]
+            ids = id
+        resolveSpelling "a.age" ["a.age", "b.age"] Nothing (ids []) @?= Just "a.age"
+        -- A case alias accepted only when it is the same entry.
+        resolveSpelling "A.AGE" ["a.age", "b.age"] (Just 1) (ids [("a.age", Just 1), ("b.age", Just 2)]) @?= Just "a.age"
+        resolveSpelling "A.AGE" ["a.age", "b.age"] (Just 3) (ids [("a.age", Just 1), ("b.age", Just 2)]) @?= Nothing
+        -- Case-sensitive, normalization-insensitive model: the requested
+        -- decomposed name resolves to the composed entry, while a distinct
+        -- wrong-case entry is also listed; only the identity decides.
+        resolveSpelling "e\x301.age" ["\xe9.age", "\xc9.age"] (Just 5) (ids [("\xe9.age", Just 5), ("\xc9.age", Just 6)]) @?= Just "\xe9.age"
+        resolveSpelling "e\x301.age" ["\xe9.age", "\xc9.age"] (Just 6) (ids [("\xe9.age", Just 5), ("\xc9.age", Just 6)]) @?= Just "\xc9.age"
+        -- Hard links share an identity: ambiguous.
+        resolveSpelling "X.age" ["x.age", "y.age"] (Just 7) (ids [("x.age", Just 7), ("y.age", Just 7)]) @?= Nothing
+        -- An observation that failed gives no evidence.
+        resolveSpelling "X.age" ["x.age"] Nothing (ids [("x.age", Just 7)]) @?= Nothing
+        resolveSpelling "X.age" ["x.age", "y.age"] (Just 7) (ids [("x.age", Just 7), ("y.age", Nothing)]) @?= Nothing
+    , testCase "a truncated dependency chain would hide a conflict" $ do
+        -- identity.txt -> recipient.txt: replacing recipient.txt changes
+        -- the identity. With the chain cut after the first entry (a link
+        -- target that could not be read) the planner would allow it,
+        -- which is why such a chain is a failed scan, not a short one.
+        let parent = ParentId 1 4
+            ident = EntryKey parent "identity.txt" True
+            recip = EntryKey parent "recipient.txt" True
+        null (dependencyConflicts [ReplaceEntry recip] [Dependent ident [ident, recip]]) @?= False
+        null (dependencyConflicts [ReplaceEntry recip] [Dependent ident [ident]]) @?= True
     , testCase "an unresolved spelling would have hidden a dependency" $ do
         -- With the listed spelling the dependency is found; with the
         -- requested spelling it is not, which is why such a key is refused.

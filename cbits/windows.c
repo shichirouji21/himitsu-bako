@@ -83,6 +83,20 @@ int hb_win_object_id(const wchar_t *path, unsigned long long *out) {
   return 0;
 }
 
+/* Like hb_win_object_id, but for the entry itself: a reparse point
+   (symbolic link, junction) is identified, not followed. */
+int hb_win_entry_id(const wchar_t *path, unsigned long long *out) {
+  HANDLE h = CreateFileW(path, FILE_READ_ATTRIBUTES, SHARE_ALL, NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE) return is_missing_error(GetLastError()) ? 1 : -1;
+  BY_HANDLE_FILE_INFORMATION info;
+  BOOL ok = GetFileInformationByHandle(h, &info);
+  CloseHandle(h);
+  if (!ok) return -1;
+  fill_id(&info, out);
+  return 0;
+}
+
 int hb_win_open_read(const wchar_t *path, unsigned long long *out) {
   HANDLE h = CreateFileW(path, GENERIC_READ, SHARE_ALL, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
   if (h == INVALID_HANDLE_VALUE) {

@@ -23,20 +23,24 @@ import Data.Char (toLower)
 import Data.List (nub)
 import HimitsuBako.Name
 
--- | The spelling under which an existing entry is listed in its directory:
--- the requested name when it is listed, otherwise the one listed name
--- equal to it ignoring ASCII case. 'Nothing' when the listing failed or
--- does not identify the entry (no such name, several case variants, or a
--- spelling the system resolves by other rules, such as a different
--- Unicode normalization); then the entry's dependencies cannot be
--- established and a change to it is refused.
-resolveSpelling :: String -> Maybe [String] -> Maybe String
-resolveSpelling name listing = case listing of
-  Nothing -> Nothing
-  Just names
-    | name `elem` names -> Just name
-    | [onDisk] <- [n | n <- names, map toLower n == map toLower name] -> Just onDisk
-    | otherwise -> Nothing
+-- | The spelling under which an existing entry is listed in its directory.
+-- The requested name when it is listed exactly. Otherwise, only with
+-- evidence: the one listed name whose entry has the same identity (device
+-- and inode, or volume and file index) as the entry the requested name
+-- resolved to, every listed entry having been observed. No evidence, no
+-- match, several matches (hard links) or an unobserved entry give
+-- 'Nothing', and a change that depends on the entry is refused. A name
+-- that merely compares equal ignoring case or Unicode normalization is
+-- never taken on its own.
+resolveSpelling :: (Eq i) => String -> [String] -> Maybe i -> [(String, Maybe i)] -> Maybe String
+resolveSpelling name listed requested observed
+  | name `elem` listed = Just name
+  | otherwise = case requested of
+      Nothing -> Nothing
+      Just ident
+        | any (\(_, o) -> o == Nothing) observed -> Nothing
+        | [onDisk] <- [n | (n, Just o) <- observed, o == ident] -> Just onDisk
+        | otherwise -> Nothing
 
 -- | A directory entry: the identity of the directory holding it, its name
 -- as spelled on disk (or as written, when no such entry exists), and

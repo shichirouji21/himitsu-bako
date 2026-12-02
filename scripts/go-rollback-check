@@ -316,6 +316,40 @@ refuse_line_break() {
   esac
 }
 for_each_match "$store/secrets" refuse_line_break
+# The copy must be independent of the source: its physical location may be
+# neither the source store, nor inside it, nor inside the directory its
+# secrets lead to (links in any parent are followed). Otherwise the copy
+# could take a name the source uses (a missing recipient.txt, say) or add
+# entries to its secrets. A location that cannot be determined is refused.
+physical_dir() {
+  (cd -P -- "$1" 2>/dev/null && pwd -P)
+}
+at_or_below() {
+  # $1 path, $2 directory: whether $1 is $2 or lies below it
+  case "$2" in
+    /) return 0 ;;
+  esac
+  case "$1/" in
+    "$2"/*) return 0 ;;
+  esac
+  return 1
+}
+dest_parent=${copy_to%/*}
+[ -n "$dest_parent" ] || dest_parent=/
+if ! dest_parent_phys=$(physical_dir "$dest_parent") || ! store_phys=$(physical_dir "$store") ||
+  ! secrets_phys=$(physical_dir "$store/secrets"); then
+  echo "FAIL: cannot determine where $copy_to, $store or its secrets directory really are; nothing was created" >&2
+  exit 1
+fi
+if [ "$dest_parent_phys" = / ]; then
+  dest_phys=/${copy_to##*/}
+else
+  dest_phys=$dest_parent_phys/${copy_to##*/}
+fi
+if at_or_below "$dest_phys" "$store_phys" || at_or_below "$dest_phys" "$secrets_phys"; then
+  echo "FAIL: $copy_to is inside the source store ($dest_phys lies in $store_phys or $secrets_phys); choose a location outside it. Nothing was created." >&2
+  exit 1
+fi
 umask 077
 # mkdir without -p claims the destination: it fails if anything exists there.
 if ! mkdir "$copy_to" 2>/dev/null; then

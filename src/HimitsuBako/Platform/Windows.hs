@@ -33,6 +33,7 @@ module HimitsuBako.Platform.Windows
   , acquireDirectoryLock
   , releaseDirectoryLock
   , parentIdentity
+  , entryIdentity
   , installTerminationHandlers
   , dieBySignal
   , interruptSignal
@@ -69,6 +70,7 @@ import System.Process (CreateProcess (..))
 
 foreign import ccall unsafe "hb_win_kind" c_kind :: CWString -> CInt -> IO CInt
 foreign import ccall unsafe "hb_win_object_id" c_objectId :: CWString -> Ptr CULLong -> IO CInt
+foreign import ccall unsafe "hb_win_entry_id" c_entryId :: CWString -> Ptr CULLong -> IO CInt
 foreign import ccall safe "hb_win_open_read" c_openRead :: CWString -> Ptr CULLong -> IO CInt
 foreign import ccall safe "hb_win_private" c_private :: CWString -> IO CInt
 foreign import ccall safe "hb_win_harden_directory" c_harden :: CWString -> IO CInt
@@ -250,12 +252,33 @@ acquireDirectoryLock waitMicros dir = withCWString (dir </> ".himitsu-bako.lock"
 releaseDirectoryLock :: DirectoryLock -> IO ()
 releaseDirectoryLock (DirectoryLock h) = c_unlock h
 
-parentIdentity :: FilePath -> IO (Maybe (Integer, Integer))
+-- | Identity of the directory containing an entry. @Right Nothing@ only
+-- when it is known not to be a directory; a failed inspection is an error.
+parentIdentity :: FilePath -> IO (Either IOException (Maybe (Integer, Integer)))
 parentIdentity dir = do
   kind <- targetKind dir
   case kind of
-    Right KindDirectory -> fmap (\(ObjectId v i _) -> (v, i)) <$> currentObject dir
-    _ -> pure Nothing
+    Left e -> pure (Left e)
+    Right KindDirectory -> do
+      obj <- currentObject dir
+      pure $ case obj of
+        Just (ObjectId v i _) -> Right (Just (v, i))
+        Nothing -> Left (userError ("cannot identify directory " ++ dir))
+    Right _ -> pure (Right Nothing)
+
+-- | Identity of a directory entry itself (reparse points not followed):
+-- @Right Nothing@ when it is known not to exist.
+entryIdentity :: FilePath -> IO (Either IOException (Maybe (Integer, Integer)))
+entryIdentity path = withCWString path $ \p -> allocaArray 3 $ \out -> do
+  rc <- c_entryId p out
+  case rc of
+    0 -> do
+      vals <- peekArray 3 out
+      pure $ case vals of
+        (v : i : _) -> Right (Just (toInteger v, toInteger i))
+        _ -> Left (userError ("cannot identify entry " ++ path))
+    1 -> pure (Right Nothing)
+    _ -> pure (Left (userError ("cannot identify entry " ++ path)))
 
 -- | Console interrupts already arrive as an asynchronous exception.
 installTerminationHandlers :: (Int -> IO ()) -> IO ()

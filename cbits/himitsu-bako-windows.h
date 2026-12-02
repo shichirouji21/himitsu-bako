@@ -22,6 +22,7 @@
 
 int hb_win_kind(const wchar_t *path, int follow);
 int hb_win_object_id(const wchar_t *path, unsigned long long *out);
+int hb_win_entry_id(const wchar_t *path, unsigned long long *out);
 int hb_win_open_read(const wchar_t *path, unsigned long long *out);
 int hb_win_private(const wchar_t *path);
 int hb_win_harden_directory(const wchar_t *path);

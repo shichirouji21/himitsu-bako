@@ -63,8 +63,22 @@ chmod 600 "$fixture/identity.txt"
 printf 'fixture\nread-only fixture value' | "$age" -e -r "$("$keygen" -y "$fixture/identity.txt")" > "$fixture/secrets/fixture.age"
 chmod 755 "$fixture" "$fixture/secrets"
 
+# An LD_PRELOAD shim whose readlink fails (EIO) for paths ending in
+# $HB_FAIL_READLINK, so a test can make one symbolic link unreadable to
+# the dependency scan while files stay readable through it.
+cc=$(resolve cc)
+printf '%s\n' '#define _GNU_SOURCE' '#include <dlfcn.h>' '#include <errno.h>' '#include <stdlib.h>' '#include <string.h>' '#include <unistd.h>' \
+  'static int hit(const char *p) { const char *s = getenv("HB_FAIL_READLINK"); size_t n, m;' \
+  '  if (!s || !*s || !p) return 0; n = strlen(p); m = strlen(s); return n >= m && strcmp(p + n - m, s) == 0; }' \
+  'ssize_t readlink(const char *p, char *b, size_t z) { static ssize_t (*real)(const char *, char *, size_t);' \
+  '  if (hit(p)) { errno = EIO; return -1; } if (!real) real = (ssize_t (*)(const char *, char *, size_t))dlsym(RTLD_NEXT, "readlink"); return real(p, b, z); }' \
+  'ssize_t readlinkat(int d, const char *p, char *b, size_t z) { static ssize_t (*real)(int, const char *, char *, size_t);' \
+  '  if (hit(p)) { errno = EIO; return -1; } if (!real) real = (ssize_t (*)(int, const char *, char *, size_t))dlsym(RTLD_NEXT, "readlinkat"); return real(d, p, b, z); }' \
+  > "$scratch/readlink-shim.c"
+"$cc" -shared -fPIC -o "$scratch/readlink-fail.so" "$scratch/readlink-shim.c" -ldl
+args+=(--readlink-shim "$scratch/readlink-fail.so")
+
 if [ -n "$shim" ]; then
-  cc=$(resolve cc)
   printf '%s\n' '#include <errno.h>' \
     'int close_range(unsigned int first, unsigned int last, int flags)' \
     '{ (void)first; (void)last; (void)flags; errno = ENOSYS; return -1; }' > "$scratch/shim.c"
