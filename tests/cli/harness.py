@@ -560,6 +560,54 @@ def _(env):
         note_difference("X11-only session", env.impl, "Wayland tools are only used in a Wayland session")
 
 
+@scenario("backend dispatch: xclip and xsel arguments, PowerShell and clip.exe fallbacks")
+def _(env):
+    env.save(b"n", b"value\nwith newline\n")
+    for name in ("wl-copy", "wl-paste"):
+        env.remove_tool(name)
+    no_wayland = ("WAYLAND_DISPLAY",)
+    x11 = {"DISPLAY": ":99"}
+    for tool in ("xclip", "xsel"):
+        env.add_tool(tool, "import sys\nif any(a in sys.argv for a in ('-in', '--input')):\n" +
+                     "\n".join("    " + l for l in FAKE_CLIP_WRITER.strip().splitlines()) +
+                     "\nelse:\n" + "\n".join("    " + l for l in FAKE_CLIP_READER.strip().splitlines()))
+        open(env.log, "w").close()
+        env.set_clip(b"")
+        r = env.run(["--timeout=0", "n"], extra=x11, unset=no_wayland)
+        check(r.code == 0 and env.get_clip() == b"value\nwith newline\n", (tool, r))
+        env.set_clip(b"saved through " + tool.encode())
+        check(env.run(["-s"], stdin=b"x-" + tool.encode() + b"\n", extra=x11, unset=no_wayland).code == 0, tool)
+        want = {"xclip": ["xclip -selection clipboard -in", "xclip -selection clipboard -out"],
+                "xsel": ["xsel --clipboard --input", "xsel --clipboard --output"]}[tool]
+        check(env.tool_log() == want, (tool, env.tool_log()))
+        env.remove_tool(tool)
+    # No local clipboard tool, no session: PowerShell is the only reader/writer.
+    env.add_tool("powershell.exe", "import sys\nif any('Set-Clipboard' in a for a in sys.argv):\n" +
+                 "\n".join("    " + l for l in FAKE_CLIP_WRITER.strip().splitlines()) +
+                 "\nelse:\n" + "\n".join("    " + l for l in FAKE_CLIP_READER.strip().splitlines()))
+    open(env.log, "w").close()
+    env.set_clip(b"")
+    r = env.run(["--timeout=0", "n"], unset=no_wayland)
+    check(r.code == 0 and env.get_clip() == b"value\nwith newline\n", ("powershell", r))
+    env.set_clip(b"from powershell")
+    check(env.run(["-s"], stdin=b"ps\n", unset=no_wayland).code == 0, "powershell save")
+    check([l.split()[0] for l in env.tool_log()] == ["powershell.exe", "powershell.exe"], env.tool_log())
+    env.remove_tool("powershell.exe")
+    # clip.exe only: write-only reveal.
+    env.add_tool("clip.exe", FAKE_CLIP_WRITER)
+    open(env.log, "w").close()
+    env.set_clip(b"")
+    r = env.run(["--timeout=0", "n"], unset=no_wayland)
+    check(r.code == 0 and env.get_clip() == b"value\nwith newline\n" and env.tool_log() == ["clip.exe "], ("clip.exe", r))
+    r = env.run(["--timeout=5", "n"], unset=no_wayland)
+    time.sleep(0.5)
+    if env.impl == "haskell":
+        check(r.code == 0 and b"will not be cleared automatically" in r.err and b"will be cleared in" not in r.err, r)
+        check(env.tool_log() == ["clip.exe ", "clip.exe "], env.tool_log())
+    r = env.run(["-s"], stdin=b"y\n", unset=no_wayland)
+    check(is_error(r, b"no clipboard reader found"), r)
+
+
 # --------------------------------------------------------------------------
 # Scenarios: picker, rename, delete
 
