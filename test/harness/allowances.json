@@ -51,7 +51,7 @@
  },
  {
   "row": "D15",
-  "scenario": "^(backend-wl-over-x11|c13-relative-entry-skips-tool)$",
+  "scenario": "^(backend-wl-over-x11|c13-relative-entry-skips-tool|e10-d3-.*|e10-d15-runtime-(owned-writable|link-to-own-dir))$",
   "why": "wl-copy writing a non-empty secret gets TMPDIR = the user's runtime directory",
   "child": {
    "tool": "wl-copy",
@@ -64,8 +64,8 @@
  },
  {
   "row": "D3",
-  "scenario": "^backend-d3-state-baseline-order$",
-  "why": "wl-clipboard and xclip both present, WAYLAND_DISPLAY unset, DISPLAY set, no wayland-0: the port uses xclip",
+  "scenario": "^(backend-d3-state-baseline-order|e10-d3-.*-wd-(unset|empty)-display-set-nosocket)$",
+  "why": "wl-clipboard and an X11 tool both present, WAYLAND_DISPLAY unset or empty, DISPLAY set, no wayland-0 socket: the port uses the X11 tool; the scenario's port expectation states which",
   "fields": "children"
  },
  {
@@ -103,5 +103,19 @@
   "scenario": "^save-recipient-link-to-identity$",
   "why": "recipient.txt and identity.txt the same file: the port refuses (W3); the baseline overwrites the key",
   "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ },
+ {
+  "row": "D15",
+  "scenario": "^e7-world-reveal-wl-",
+  "call": 0,
+  "why": "the ordinary world of E7 (1): wl-copy writing a non-empty secret gets TMPDIR = the runtime directory; in the read-only world (call 1) D15 does not apply and nothing differs",
+  "child": {
+   "tool": "wl-copy",
+   "key": "env_delta",
+   "baseline": [],
+   "port": [
+    "~TMPDIR"
+   ]
+  }
  }
 ]

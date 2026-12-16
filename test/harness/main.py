@@ -127,6 +127,8 @@ def main():
             print("       - " + f)
         if r.error:
             print("       ! " + r.error.strip().replace("\n", "\n         "))
+    for side_name, _ in sides:
+        failed += c1_counts([r for r in results if r.side == side_name], a.only)
     for name in unrunnable:
         if a.only:
             # Explicitly requested, and no binary given for any of its sides.
@@ -143,6 +145,28 @@ def main():
                 "observations": [{k: v for k, v in o.items() if k != "tree"} for o in r.observations],
             } for r in results]), f, indent=1)
     return 1 if failed else 0
+
+
+def c1_counts(outcomes, only) -> int:
+    """E3's generator report: generated cases per C1 class (from the side's
+    own classification); in a full run a class with no case fails it."""
+    from hbh.catalogue import c1gen
+    counts = {c: 0 for c in c1gen.CLASSES}
+    seen = False
+    for r in outcomes:
+        for o in r.observations:
+            if "c1_class" in o:
+                seen = True
+                counts[o["c1_class"] or "unclassified"] = counts.get(o["c1_class"] or "unclassified", 0) + 1
+    if not seen:
+        return 0
+    print("C1 generator (%s): %s" % (outcomes[0].side if outcomes else "-",
+                                     ", ".join("%s %d" % kv for kv in counts.items())))
+    empty = [c for c in c1gen.CLASSES if counts[c] == 0]
+    if empty and not only:
+        print("FAIL C1 generator: no case reached %s" % ", ".join(empty))
+        return 1
+    return 0
 
 
 def run_compare(a, sel, tools, work, ident, other):
@@ -206,6 +230,8 @@ def run_compare(a, sel, tools, work, ident, other):
                        "differences": [[i, f, compare.short(vb, 2000), compare.short(vp, 2000),
                                         None if k is None else allowances[k]["row"]] for i, f, vb, vp, k in diffs],
                        "allowances_used": sorted(hits)})
+    failed += c1_counts([rb for _, rb, _, _, _, _ in results], a.only)
+    failed += c1_counts([rp for _, _, rp, _, _, _ in results], a.only)
     stale = [k for k in range(len(allowances)) if k not in used]
     if not a.only:
         # A full run must use every allowance: an unused one hides nothing and is removed.
