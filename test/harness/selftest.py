@@ -116,6 +116,18 @@ def main():
     control("GHC exception text is detected (INV-07)",
             bool(core.ghc_exception_text(b"himitsu-bako: /s/identity.txt: openFile: does not exist (No such file or directory)\n"))
             and not core.ghc_exception_text(b"Error: open /s/identity.txt: no such file or directory\n"))
+    d18 = dict(copy.deepcopy(base), status=["exit", 252], stderr=b"himitsu-bako: interrupted\n", stdout=b"",
+               children=[], pending=[], diff={"added": [], "removed": [], "changed": []})
+    control("D18's outcome is accepted exactly as the row states it", core.d18_outcome(d18))
+    control("D18: a different line is not accepted",
+            not core.d18_outcome(dict(d18, stderr=b"himitsu-bako: internal error\n"))
+            and not core.d18_outcome(dict(d18, stderr=b"himitsu-bako: interrupted\nmore\n")))
+    control("D18: the same line after a child started is not accepted",
+            not core.d18_outcome(dict(d18, children=[{"tool": "age"}])))
+    control("D18: the same line with a change in the store is not accepted",
+            not core.d18_outcome(dict(d18, diff={"added": [b"store/secrets/x"], "removed": [], "changed": []})))
+    control("D18: the same line with another status is not accepted",
+            not core.d18_outcome(dict(d18, status=["exit", 1])) and not core.d18_outcome(dict(d18, status=["signal", 2])))
     planted = copy.deepcopy(base)
     planted["diff"] = dict(planted["diff"], changed=[b"store/identity.txt"])
     control("a changed identity.txt is detected (W2, E6)",

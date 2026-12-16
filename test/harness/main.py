@@ -131,6 +131,11 @@ def main():
     for side_name, _ in sides:
         failed += c1_counts([r for r in results if r.side == side_name], a.only)
     cl4_report(results)
+    for r in results:
+        if r.observations and "startup_outcomes" in r.observations[0]:
+            c = r.observations[0]["startup_outcomes"]
+            print("D18 witness %-30s ended by the signal %d, D18's outcome %d (machine %s)"
+                  % (r.scenario, c["signal"], c["runtime-252"], MACHINE))
     failed += l4_spread(results)
     for name in unrunnable:
         if a.only:

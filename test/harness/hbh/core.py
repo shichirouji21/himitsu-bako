@@ -250,6 +250,18 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
     return view
 
 
+D18_LINE = b"himitsu-bako: interrupted\n"
+
+
+def d18_outcome(o: dict) -> bool:
+    """D18 (Lead #47): a SIGINT met GHC's runtime while it was still starting.
+    Exactly status 252 and the runtime's one line, nothing on stdout, and the
+    run did nothing else: no child started, no change under the root, nothing
+    left. Which signal was sent is the scenario's to check (SIGINT only)."""
+    return (o.get("status") == ["exit", 252] and o.get("stderr") == D18_LINE and o.get("stdout") == b""
+            and not o.get("children") and not any(o.get("diff", {}).values()) and not o.get("pending"))
+
+
 def pending_cleaner_problems(o: dict, ctx: "Ctx") -> list[str]:
     """E7 (2) for the port's cleaner in every scenario, from the operating
     system: a pending copy of the binary has exactly the vector the design
@@ -648,8 +660,9 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 for t in pending_cleaner_problems(o, ctx):
                     ctx.fail("call %d: %s" % (i, t))
                 for t in ghc_exception_text(o["stderr"]):
-                    # D18 (if released by hold #43): exactly the runtime's start-up line, in its witness only.
-                    if "d18-line" in sc.tags and o["stderr"] == b"himitsu-bako: interrupted\n":
+                    # INV-07's one exception (D18): only in the scenarios that send SIGINT at
+                    # start-up (tag d18-line, which check the signal), and only for d18_outcome.
+                    if "d18-line" in sc.tags and d18_outcome(o):
                         continue
                     ctx.fail("call %d: GHC exception text on stderr: %r" % (i, t))
                 if "identity_changes" not in sc.tags:

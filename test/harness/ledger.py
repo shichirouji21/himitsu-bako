@@ -87,10 +87,15 @@ def main():
                "clear: …` when it cannot create its temporary file in `$TMPDIR` has no counterpart in the port, which "
                "stages nothing; the warning text stays for CL6. The read-only world's baseline control "
                "(`e7-world-control-baseline-timeout`) shows the baseline's side.")
-    out.append("- cp-store interim (not a difference of the delivered version): a positive `--timeout` prints "
-               "`Warning: could not schedule clipboard clear: the clipboard cleaner is not available in this build`; "
-               "the scenarios with a positive timeout are excluded by name (`^c12-`, `cleaner-pending-facts`, "
-               "`e7-control-baseline-tmpfile` for the port, `^cli-timeout-value-`).")
+    d18 = [o["startup_outcomes"] for r in port_rep if r["scenario"] == "lt-signal-at-start-sigint"
+           for o in r.get("observations", [])[:1] if "startup_outcomes" in o]
+    counts = ("in this run of `lt-signal-at-start-sigint`: %d runs ended by SIGINT with no output (1.1.0's outcome), "
+              "%d with D18's" % (d18[0]["signal"], d18[0]["runtime-252"])) if d18 else "the witness was not in this run"
+    out.append("- D18 (Operator #45, Lead #47): a SIGINT that arrives while the runtime is still starting (the first "
+               "few milliseconds, before the command has read a file or started a program) ends the command with "
+               "status 252 and the line `himitsu-bako: interrupted` on stderr instead of by the signal; 1.1.0 ends by "
+               "SIGINT with no output. SIGTERM and SIGHUP end it by the signal at every instant. Both outcomes, "
+               + counts + ".")
     doc = "\n".join(out)
     leaks = re.findall(r"/(?:home|Users)/[^/\s'\"]+", doc)
     if leaks:

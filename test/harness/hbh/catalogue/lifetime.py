@@ -15,6 +15,7 @@ import signal
 import time
 
 from . import scenario
+from .. import core
 from ..core import Call, sha
 from ..runner import Step
 from .. import expect as E
@@ -120,26 +121,24 @@ for label, argv, stdin, tool, prefix in HELD:
 
 # ------------------------------------------------------------ a signal at the very start
 
-# Hold #43 (Operator): a SIGINT while GHC's runtime is still starting, before
-# any code of the program runs, ends the port with status 252 and the
-# runtime's line. PENDING: that outcome fails until the hold is released. If
-# it is released with A (row D18): set D18 = True, which accepts exactly that
-# outcome here (and exempts exactly that line from INV-07 in this scenario)
-# and tags the scenario for the ledger. Port only, like the other lifetime
-# witnesses: how far each binary gets before a signal is timing, not
-# behaviour (1.1.0, signalled 0.175 ms after launch, can still write the
-# clipboard before its handler ends it), so the two are not compared.
-D18 = False
-RUNTIME_LINE = b"himitsu-bako: interrupted\n"
+# D18 (Operator #45, Lead #47): a SIGINT while GHC's runtime is still
+# starting, before the command has read a file or started a program, ends the
+# port with status 252 and the runtime's one line instead of by the signal.
+# Accepted only as core.d18_outcome states it (nothing else happened). Port
+# only, like the other lifetime witnesses: how far each binary gets before a
+# signal is timing, not behaviour (1.1.0, signalled 0.175 ms after launch, can
+# still write the clipboard before its handler ends it), so the two are not
+# compared; the ledger reports both outcomes.
 
 
 def at_start(sig, runs, step_s):
     """The signal sent during start-up, call k at k * step_s after the launch
     (before the runtime, while it starts, before and after the program's
-    handlers). Each run must end by the signal with nothing printed, at
-    whatever stage it was; or, for SIGINT only, during the runtime's own
-    start-up: status 252 and exactly the runtime's line, with nothing
-    started. Anything else fails."""
+    handlers, before any child). Each run ends by the signal with nothing on
+    either stream, or, for SIGINT only, takes D18's outcome; in both cases
+    nothing was started or changed. The run reports how many runs took each
+    outcome; it need not meet the window to pass. Serial, so that the
+    delays hold."""
     def kill_after(delay):
         def fn(pid):
             end = time.monotonic() + delay
@@ -151,35 +150,29 @@ def at_start(sig, runs, step_s):
     def expect(ctx, obs):
         counts = {"signal": 0, "runtime-252": 0}
         for i, o in enumerate(obs):
-            E.stdout(ctx, o, b"", i)
-            E.no_pending(ctx, o, i)
-            E.unchanged(ctx, o, i)
-            if o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
-                o["startup_outcome"] = "signal"
-            elif (sig == signal.SIGINT and o["status"] == ["exit", 252]
-                  and o["stderr"] == RUNTIME_LINE):
-                o["startup_outcome"] = "runtime-252"
+            if o["status"] == ["signal", int(sig)] and o["stderr"] == b"" and o["stdout"] == b"":
                 E.no_children(ctx, o, i)
-                if not D18:
-                    ctx.fail("call %d: the start-up SIGINT window (hold #43, PENDING): status 252 and %r" % (i, RUNTIME_LINE))
+                E.unchanged(ctx, o, i)
+                E.no_pending(ctx, o, i)
+                counts["signal"] += 1
+            elif sig == signal.SIGINT and core.d18_outcome(o):
+                counts["runtime-252"] += 1
             else:
-                ctx.fail("call %d: status %r, stderr %r: neither the end by the signal nor the runtime's start-up line"
-                         % (i, o["status"], o["stderr"]))
-                continue
-            counts[o["startup_outcome"]] += 1
+                ctx.fail("call %d: status %r, stdout %r, stderr %r, children %r: neither the end by the signal nor D18"
+                         % (i, o["status"], o["stdout"], o["stderr"], [c["tool"] for c in o["children"]]))
         ctx.notes["startup_outcomes"] = counts
         if obs:
             obs[0]["startup_outcomes"] = counts
 
+    tags = ("C2", "lifetime", "serial") + (("d18-line", "d-row", "D18") if sig == signal.SIGINT else ())
     scenario("lt-signal-at-start-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(),
              calls=[Call([b"--timeout=0", b"alpha"], steps=[Step("call_pid", kill_after(k * step_s))]) for k in range(runs)],
-             expect=expect, sides=PORT,
-             tags=("C2", "lifetime") + (("d18-line", "d-row", "D18") if D18 and sig == signal.SIGINT else ()))
+             expect=expect, sides=PORT, tags=tags)
 
 
-# SIGINT densely (240 runs, every 25 us over 6 ms), so that the runtime's
-# window is met in every run of the suite; SIGTERM and SIGHUP over 4 ms.
-at_start(signal.SIGINT, 240, 0.000025)
+# SIGINT densely (160 runs, every 25 us over the first 4 ms, before any child
+# starts); SIGTERM and SIGHUP every 0.1 ms over the same 4 ms.
+at_start(signal.SIGINT, 160, 0.000025)
 at_start(signal.SIGTERM, 40, 0.0001)
 at_start(signal.SIGHUP, 40, 0.0001)
 
@@ -255,6 +248,9 @@ def classify(ctx, o, ref):
 
 
 def common_checks(ctx, o, normal, before, after, warning_ok=False):
+    if ctx.notes["first"] == int(signal.SIGINT) and core.d18_outcome(o):
+        o["d18"] = True  # the runtime's start-up window (D18): nothing happened
+        return
     E.stdout(ctx, o, b"")
     if o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
         ctx.fail("status %r: neither a normal end nor the first signal %s" % (o["status"], ctx.notes["first"]))
@@ -315,7 +311,7 @@ def timeline_case(i, label, sigs, window, frac, gap):
 
     # Serial: the delays are drawn against this machine's timing, which parallel scenarios would distort.
     scenario("lt-random-%03d" % i, setup=store24, calls=calls, expect=expect, sides=PORT,
-             tags=("C2", "A7", "lifetime", "random", "serial"),
+             tags=("C2", "A7", "lifetime", "random", "serial", "d18-line"),
              note="%s, window %d, signals %s" % (label, window, [s.name for s in sigs]))
 
 
