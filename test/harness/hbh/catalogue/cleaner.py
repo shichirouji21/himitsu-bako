@@ -210,19 +210,22 @@ for sig in SIGS:
 # ------------------------------------------------------------------ CL7: overlapping cleaners
 
 def overlap(name, first_ms, second_secret, second_timeout, *, a_clears, writes, settle):
-    """Cleaner A (the hidden entry, for alpha) waits first_ms; meanwhile a reveal
-    of second_secret with --timeout=second_timeout starts cleaner B."""
+    """Cleaner A (the hidden entry, for alpha) is started first and handed its
+    handoff only after a reveal of second_secret with --timeout=second_timeout
+    (cleaner B) has finished, so A's deadline (first_ms after that) and B's
+    keep their order however long the reveal takes on a loaded machine."""
     def setup(ctx):
         ctx.standard_store(names=(b"alpha", b"beta"))
         ctx.clipboard(ctx.value(b"alpha"))
 
     def calls(ctx):
-        call = entry(handoff(first_ms, ctx.value(b"alpha")), settle=settle, with_age=True)
+        call = entry(b"", keep_stdin_open=True, settle=settle, with_age=True)
 
         def reveal():
             ctx.notes["aside"] = run_aside(ctx, call, [b"--timeout=%d" % second_timeout, second_secret])
 
-        call.steps = [Step("sleep", 0.3), Step("call", reveal)]
+        call.steps = [Step("call", reveal), Step("send_stdin", handoff(first_ms, ctx.value(b"alpha"))),
+                      Step("close_stdin")]
         return [call]
 
     def expect(ctx, obs):
@@ -241,13 +244,13 @@ def overlap(name, first_ms, second_secret, second_timeout, *, a_clears, writes, 
 
 
 EMPTY = lambda ctx: b""
-# Margins for the slower machine: the second reveal (recording substitutes,
-# first executions) can take over a second on the Mac.
-overlap("cl7-different-secrets-b-first", 6000, b"beta", 1, a_clears=False, settle=0,
+# A's delay counts from the end of the second reveal: B (1 s) clears 3 s before
+# A reads; or A (1 s) reads 4 s before B (5 s) reads.
+overlap("cl7-different-secrets-b-first", 4000, b"beta", 1, a_clears=False, settle=2,
         writes=[lambda ctx: ctx.value(b"beta"), EMPTY])
-overlap("cl7-different-secrets-a-first", 3000, b"beta", 5, a_clears=False, settle=9,
+overlap("cl7-different-secrets-a-first", 1000, b"beta", 5, a_clears=False, settle=10,
         writes=[lambda ctx: ctx.value(b"beta"), EMPTY])
-overlap("cl7-same-secret-earlier-clears", 3000, b"alpha", 5, a_clears=True, settle=9,
+overlap("cl7-same-secret-earlier-clears", 1000, b"alpha", 5, a_clears=True, settle=10,
         writes=[lambda ctx: ctx.value(b"alpha"), EMPTY])
 
 
