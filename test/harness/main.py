@@ -204,9 +204,13 @@ def run_compare(a, sel, tools, work, ident, other):
                     if ob.get("refused_clause") != op.get("refused_clause"):
                         diffs.append((i, "refused", ob.get("refused_clause"), op.get("refused_clause"), None))
                     continue
-                found, u = compare.compare(ob, op, compare.applicable(allowances, sc.name, i), frozenset(carried))
+                rewritten = []
+                found, u = compare.compare(ob, op, compare.applicable(allowances, sc.name, i), frozenset(carried),
+                                           rewritten=rewritten)
                 hits |= u
                 diffs += [(i,) + d for d in found]
+                # Narrow allowances leave no difference behind: keep both texts for the ledger.
+                diffs += [(i, field, before, after, k) for field, before, after, k in rewritten]
                 carried |= compare.fresh_paths(ob) | compare.fresh_paths(op)
         return sc, rb, rp, diffs, problems, hits
 
@@ -233,7 +237,9 @@ def run_compare(a, sel, tools, work, ident, other):
                        "allowances_used": sorted(hits)})
     failed += c1_counts([rb for _, rb, _, _, _, _ in results], a.only)
     failed += c1_counts([rp for _, _, rp, _, _, _ in results], a.only)
-    stale = [k for k in range(len(allowances)) if k not in used]
+    # Stale: an allowance that covers a selected scenario and was never used.
+    stale = [k for k in range(len(allowances)) if k not in used
+             and any(re.search(allowances[k]["scenario"], s.name) for s in cmp_sel)]
     if not a.only:
         # A full run must use every allowance: an unused one hides nothing and is removed.
         for k in stale:

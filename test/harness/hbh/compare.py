@@ -130,7 +130,7 @@ def _child(na: dict, e: dict) -> bool:
     return hit
 
 
-def compare(a: dict, b: dict, entries=(), carried: set = frozenset()):
+def compare(a: dict, b: dict, entries=(), carried: set = frozenset(), rewritten: list | None = None):
     """Differences between the baseline's observation a and the port's b after
     the narrow allowances among entries are applied to a. Returns the
     differences (field, a, b), each with the index of a fields-allowance that
@@ -138,8 +138,13 @@ def compare(a: dict, b: dict, entries=(), carried: set = frozenset()):
     na, nb = normalize(a, carried), normalize(b, carried)
     used = set()
     for k, e in entries:
+        field = e["rewrite"]["field"] if "rewrite" in e else "children"
+        before = na[field] if field != "children" else [dict(c) for c in na["children"]]
         if ("rewrite" in e and _rewrite(na, e)) or ("child" in e and _child(na, e)):
             used.add(k)
+            if rewritten is not None:
+                # Both texts of a difference a narrow allowance covered (the ledger).
+                rewritten.append((field, before, nb[field], k))
     diffs = []
     for key in sorted(set(na) | set(nb)):
         if key not in na or key not in nb:
