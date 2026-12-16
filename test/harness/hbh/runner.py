@@ -73,6 +73,7 @@ class Result:
     leftovers: list[dict]  # processes still alive after the settle time, then killed
     survivors: list[dict]  # processes still alive after the final kill
     stdio_ids: dict  # (dev, ino) of the pipes and terminal the binary was given
+    lost: list = field(default_factory=list)  # (seconds, pid, argv): alive, but missing from the run's listing
 
 
 class StepFailed(Exception):
@@ -292,11 +293,12 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                     os.close(fd)
                 except OSError:
                     pass
+        lost: list = []
         pending, leftovers, survivors = account(root, proc.pid, settle=settle if status is not None else 0.0,
-                                                grace=pending_grace if status is not None else 0.0)
+                                                grace=pending_grace if status is not None else 0.0, lost=lost)
     elapsed = (exited_at or time.monotonic()) - started
     return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, ended_wall or time.time(),
-                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids)
+                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids, lost)
 
 
 def _try_step(step: Step, proc, root: Root, err: bytearray, tty: bytearray, master) -> bool:
@@ -367,7 +369,8 @@ def _ours(root: Root, binary_pid: int) -> list[procs.ProcInfo]:
     return found
 
 
-def account(root: Root, binary_pid: int, settle: float = 0.0, grace: float = 0.0) -> tuple[list[dict], list[dict], list[dict]]:
+def account(root: Root, binary_pid: int, settle: float = 0.0, grace: float = 0.0,
+            lost: list | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """Processes of this run still alive now, or after up to `grace` seconds
     for ones that end at once (pending); after waiting up to `settle` seconds
     for them to end, the ones still alive (leftovers), which are then killed
@@ -380,18 +383,39 @@ def account(root: Root, binary_pid: int, settle: float = 0.0, grace: float = 0.0
         first = _ours(root, binary_pid)
     pending = [describe(p) for p in first]
     end = time.monotonic() + settle
+    t0 = time.monotonic()
     alive = first
-    while alive and time.monotonic() < end:
+    known = {p.pid: p.argv for p in first}
+    hidden: list[int] = []
+    while (alive or hidden) and time.monotonic() < end:
         time.sleep(0.05)
         alive = _ours(root, binary_pid)
-    leftovers = [describe(p) for p in alive]
-    for p in alive:
+        known.update({p.pid: p.argv for p in alive})
+        hidden = []
+        if not alive:
+            # The listing can miss a process for a moment (one being exec'd is
+            # unreadable): the settling ends only when the kernel no longer has
+            # any process seen before; such a moment is noted, not failed.
+            hidden = [pid for pid in known if procs.alive(pid)]
+            if hidden and lost is not None:
+                lost.append((round(time.monotonic() - t0, 3), hidden,
+                             [[a.decode("utf-8", "replace") for a in known[pid]] for pid in hidden]))
+    seen = {p.pid for p in alive}
+    unread = []
+    for pid in hidden:
+        p = procs.info(pid)
+        if p is not None and pid not in seen:
+            alive.append(p)
+        elif p is None:
+            unread.append({"pid": pid, "argv": [a.decode("utf-8", "replace") for a in known[pid]], "unreadable": True})
+    leftovers = [describe(p) for p in alive] + unread
+    for pid in sorted({p.pid for p in alive} | set(hidden)):
         try:
-            os.kill(p.pid, signal.SIGKILL)
+            os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
     survivors = []
-    if alive:
+    if alive or hidden:
         t = time.monotonic() + 5
         rest = _ours(root, binary_pid)
         while rest and time.monotonic() < t:

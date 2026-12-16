@@ -212,6 +212,25 @@ def all_pids() -> list[int]:
     return _darwin_pids() if IS_DARWIN else _linux_pids()
 
 
+def alive(pid: int) -> bool:
+    """The process exists and has not ended (a zombie has ended). Asked of
+    the kernel directly, without reading anything else of the process."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if not IS_DARWIN:
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as f:
+                stat = f.read()
+            return stat[stat.rfind(b")") + 2:][:1] not in (b"Z", b"X")
+        except OSError:
+            return False
+    return True
+
+
 def children(pid: int) -> list[int]:
     """The process ids whose parent is `pid`, read without scanning every
     process (fast enough to poll in a tight loop)."""

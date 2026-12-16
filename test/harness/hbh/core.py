@@ -474,6 +474,7 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
         "t_children": sorted((round(r["time"] - (result.ended_wall - result.elapsed), 4), r["tool"].decode(),
                               r.get("ppid") == result.pid) for r in records if "time" in r),
         "started_wall": round(result.ended_wall - result.elapsed, 4),
+        "lost": result.lost,  # moments the listing missed a live process (the settling went on; not compared)
         "secret_hits": hits,
         "binary_pid": result.pid,
     }

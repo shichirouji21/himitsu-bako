@@ -159,17 +159,20 @@ def bounded(name, tools, clears_attempted, note, tags=()):
         if after > CL4_CEILING:
             ctx.fail("the cleaner ended %.3f s after its deadline, above CL4's %.0f s" % (after, CL4_CEILING))
 
-    scenario(name, setup=clip_store(SECRET), calls=calls, expect=expect, sides=PORT, tags=("E8", "CL4") + tuple(tags),
-             note=note)
+    # Serial: these measure the cleaner, not the harness's own parallel load.
+    scenario(name, setup=clip_store(SECRET), calls=calls, expect=expect, sides=PORT,
+             tags=("E8", "CL4", "serial") + tuple(tags), note=note)
 
 
 bounded("cl4-reader-hangs", {"pbpaste": {"default": {"do": "hang"}}}, False, "reader hangs")
 bounded("cl4-reader-ignores-term", {"pbpaste": {"default": {"do": "hang_ignore_term"}}}, False, "reader ignores SIGTERM")
 bounded("cl4-writer-hangs", {"pbcopy": {"default": {"do": "hang"}}}, True, "writer hangs")
 bounded("cl4-writer-ignores-term", {"pbcopy": {"default": {"do": "hang_ignore_term"}}}, True, "writer ignores SIGTERM")
-# Serial: the slow reader must stay inside its 3 s bound, which parallel load on the Mac can break.
-bounded("cl4-worst-case", {"pbpaste": {"default": {"delay_ms": 2000}}, "pbcopy": {"default": {"do": "hang_ignore_term"}}},
-        True, "a reader just inside its bound, then a writer that ignores SIGTERM", tags=("serial",))
+# The reader (3 s) stays well inside its 4.5 s bound, and the shared 6 s
+# budget, not the reader, sets the worst case: the writer that ignores
+# SIGTERM is stopped when the budget runs out, then killed a second later.
+bounded("cl4-worst-case", {"pbpaste": {"default": {"delay_ms": 3000}}, "pbcopy": {"default": {"do": "hang_ignore_term"}}},
+        True, "a slow reader inside its bound, then a writer that ignores SIGTERM")
 
 
 # ------------------------------------------------------------------ CL5: cancellation during the wait and during a tool

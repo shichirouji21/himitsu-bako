@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Cleaner.hs
 +++ b/src/HimitsuBako/Shell/Cleaner.hs
-@@ -38,7 +38,7 @@
+@@ -45,7 +45,7 @@
    path <- try getExecutablePath
    started <- case path of
      Left e -> pure (Left (BC.pack "executable path: " <> ioCause (show (e :: IOException))))

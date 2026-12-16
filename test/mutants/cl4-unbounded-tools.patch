@@ -1,15 +1,17 @@
 --- a/src/HimitsuBako/Shell/Cleaner.hs
 +++ b/src/HimitsuBako/Shell/Cleaner.hs
-@@ -78,10 +78,10 @@
-         case reader of
-           Nothing -> pure ()
-           Just (rb, rpath) -> do
--            got <- readClipboard sp rpath (backendArgs rb) (Just toolBoundMs)
-+            got <- readClipboard sp rpath (backendArgs rb) Nothing
-             when (shouldClear secret (either (const Nothing) Just got)) $ do
-               writer <- resolveTool env Writer
-               case writer of
-                 Nothing -> pure ()
-                 -- The clear: empty content, no D15 override.
--                Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) (Just toolBoundMs)
-+                Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) Nothing
+@@ -81,12 +81,12 @@
+     Just (delayMs, secret) -> do
+       mapM_ threadDelay (delayChunks delayMs)
+       unless (secretNull secret) $ do
+-        _ <- timeout (toolsBudgetMs * 1000) $ do
++        _ <- fmap Just $ do
+           reader <- resolveTool env Reader
+           case reader of
+             Nothing -> pure ()
+             Just (rb, rpath) -> do
+-              got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)
++              got <- readClipboard sp rpath (backendArgs rb) Nothing
+               when (shouldClear secret (either (const Nothing) Just got)) $ do
+                 writer <- resolveTool env Writer
+                 case writer of

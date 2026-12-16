@@ -12,7 +12,7 @@ module HimitsuBako.Shell.Clipboard
 
 import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (IOException, evaluate, finally, try)
+import Control.Exception (IOException, evaluate, finally, onException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hGetContents, hPut)
 import qualified Data.ByteString.Char8 as BC (pack)
@@ -41,13 +41,18 @@ resolveTool env role = do
     _ -> Nothing
 
 -- | Run `wait` within the bound (milliseconds), or end the child and fail.
+-- Interrupted from outside (the cleaner's shared budget, CL4), it ends the
+-- child before passing the interruption on.
 bounded :: Spawner -> Child -> Maybe Int -> IO (Either ToolFailure a) -> IO (Either ToolFailure a)
-bounded _ _ Nothing wait = wait
-bounded sp c (Just ms) wait = do
-  r <- timeout (ms * 1000) wait
-  case r of
-    Just x -> pure x
-    Nothing -> stopOne sp c >> pure (Left TimedOut)
+bounded sp c bound wait = run `onException` stopOne sp c
+  where
+    run = case bound of
+      Nothing -> wait
+      Just ms -> do
+        r <- timeout (ms * 1000) wait
+        case r of
+          Just x -> pure x
+          Nothing -> stopOne sp c >> pure (Left TimedOut)
 
 -- | The clipboard's content (a Secret). A reader whose output cannot be read
 -- has failed: never "clipboard is empty" (A5).

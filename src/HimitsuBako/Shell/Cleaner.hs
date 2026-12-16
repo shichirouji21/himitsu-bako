@@ -14,6 +14,7 @@ import qualified Data.ByteString as B (hGetSome, hPut, null)
 import qualified Data.ByteString.Char8 as BC (pack)
 import System.Environment (getExecutablePath)
 import System.IO (hClose, stdin)
+import System.Timeout (timeout)
 
 import HimitsuBako.Core.Clear (cleanerArgument, delayChunks, handoffHeader, parseHandoff, shouldClear)
 import HimitsuBako.Core.Error (ioCause)
@@ -23,10 +24,16 @@ import HimitsuBako.Core.Tools (Backend (..), Role (..))
 import HimitsuBako.Shell.Clipboard (readClipboard, resolveTool, writeClipboard)
 import HimitsuBako.Shell.Process (In (..), Out (..), Spawner, childIn, detach, spawn, stopOne)
 
--- | The bound of each clipboard tool the cleaner runs (CL4: reader and writer
--- each 3 s, then SIGTERM, 1 s, SIGKILL: at most about 8 s after the deadline).
-toolBoundMs :: Int
-toolBoundMs = 3000
+-- | CL4: after the deadline the reader may take up to 4.5 s, and reader and
+-- writer together 6 s; a tool past either bound gets SIGTERM, 1 s, SIGKILL
+-- (stopOne). Worst case about 7 s after the deadline (a writer that ignores
+-- SIGTERM when the budget runs out), inside CL4's 10 s with room for the
+-- cleaner's own start and exit. A machine slowed down for a few seconds
+-- leaves the tools time to start (with 3 s per tool, tools stopped before
+-- they had run left the clipboard uncleared).
+readerBoundMs, toolsBudgetMs :: Int
+readerBoundMs = 4500
+toolsBudgetMs = 6000
 
 -- | Start the cleaner and hand it the secret: Right once the handoff is
 -- complete and the cleaner is no longer the command's (detached); Left the
@@ -74,14 +81,16 @@ runCleaner sp env = do
     Just (delayMs, secret) -> do
       mapM_ threadDelay (delayChunks delayMs)
       unless (secretNull secret) $ do
-        reader <- resolveTool env Reader
-        case reader of
-          Nothing -> pure ()
-          Just (rb, rpath) -> do
-            got <- readClipboard sp rpath (backendArgs rb) (Just toolBoundMs)
-            when (shouldClear secret (either (const Nothing) Just got)) $ do
-              writer <- resolveTool env Writer
-              case writer of
-                Nothing -> pure ()
-                -- The clear: empty content, no D15 override.
-                Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) (Just toolBoundMs)
+        _ <- timeout (toolsBudgetMs * 1000) $ do
+          reader <- resolveTool env Reader
+          case reader of
+            Nothing -> pure ()
+            Just (rb, rpath) -> do
+              got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)
+              when (shouldClear secret (either (const Nothing) Just got)) $ do
+                writer <- resolveTool env Writer
+                case writer of
+                  Nothing -> pure ()
+                  -- The clear: empty content, no D15 override; bounded by the shared budget.
+                  Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) Nothing
+        pure ()
