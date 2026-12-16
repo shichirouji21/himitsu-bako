@@ -77,6 +77,8 @@ def _linux_info(pid: int) -> ProcInfo | None:
     except OSError:
         return None
     rest = stat[stat.rfind(b")") + 2:].split()
+    if rest[0] in (b"Z", b"X"):
+        return None  # a zombie: it has ended and only waits to be reaped
     info = ProcInfo(pid=pid, ppid=int(rest[1]), pgid=int(rest[2]), sid=int(rest[3]), argv=argv, env=env)
     try:
         info.exe = os.fsencode(os.readlink(f"{base}/exe"))
@@ -168,6 +170,8 @@ def _darwin_info(pid: int) -> ProcInfo | None:
     info = ProcInfo(pid=pid, exe=exe, argv=argv, env=env)
     bsd = ctypes.create_string_buffer(136)
     if libc.proc_pidinfo(pid, 3, 0, bsd, 136) == 136:  # PROC_PIDTBSDINFO
+        if struct.unpack_from("I", bsd.raw, 4)[0] == 5:  # pbi_status SZOMB
+            return None
         info.ppid = struct.unpack_from("I", bsd.raw, 16)[0]
     try:
         info.pgid = os.getpgid(pid)

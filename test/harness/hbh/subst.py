@@ -71,6 +71,8 @@ def main():
 
     if tool.startswith("age-plugin-"):
         finish(1)
+    if tool == "hb-stub":
+        finish(0)
     if tool in ("age", "age-keygen"):
         run_age(config, tool, args, action, inherited, finish)
     if tool == "fzf":
@@ -89,6 +91,8 @@ def main():
         sys.stdout.buffer.write(data)
         finish(0, role="read", out_len=len(data), out_sha256=sha(data))
     # writer
+    if kind == "exit_unread":
+        finish(action.get("code", 0), role="write", unread=True)
     data = sys.stdin.buffer.read()
     out.update(role="write", in_len=len(data), in_sha256=sha(data))
     if kind == "exit":
@@ -99,6 +103,13 @@ def main():
     os.replace(tmp, clip)
     with open(os.path.join(sub, "clipboard.log"), "ab") as f:
         f.write(json.dumps({"t": time.time(), "pid": os.getpid(), "len": len(data), "sha256": sha(data)}).encode() + b"\n")
+    if kind == "fork_clean_env":
+        # A background process that keeps the binary's session and process group
+        # but carries none of the run's environment markers (SAFE-7 control).
+        pid = os.fork()
+        if pid == 0:
+            os.execve(sys.executable, [sys.executable, "-I", "-c", "import time; time.sleep(%d)" % action.get("seconds", 30)], {})
+        out["background_pid"] = pid
     if kind == "fork_keep":
         # Like wl-copy and xclip: a background process that keeps the inherited
         # descriptors while the foreground process exits at once.
@@ -124,6 +135,10 @@ def clipboard_role(tool, args):
 
 
 def run_fzf(action, finish):
+    if action.get("do") == "raw_unread":
+        # Answer without reading the list (C7): output first, then exit.
+        sys.stdout.buffer.write(bytes.fromhex(action["hex"]))
+        finish(action.get("code", 0), unread=True)
     data = sys.stdin.buffer.read()
     lines = data.split(b"\n")
     if lines and lines[-1] == b"":

@@ -25,7 +25,11 @@ PATH_VARS = (b"HOME", b"XDG_CONFIG_HOME", b"XDG_RUNTIME_DIR", b"TMPDIR", b"SECRE
 
 
 class Refusal(Exception):
-    """A safety check refused to run."""
+    """A safety check refused to run. `clause` names the rule that refused."""
+
+    def __init__(self, clause: str, message: str):
+        super().__init__("%s [%s]" % (message, clause))
+        self.clause = clause
 
 
 @dataclass
@@ -190,65 +194,114 @@ def look_path(name: bytes, env: dict[bytes, bytes], cwd: bytes) -> tuple[bytes |
     return None, False
 
 
+# Clauses switched off by the self-test only, one at a time, to show that each
+# refusal control fails when its own clause is gone. Never set elsewhere.
+DISABLED_CLAUSES: set = set()
+
+
+def _refuse(clause: str, message: str) -> None:
+    if clause in DISABLED_CLAUSES:
+        return
+    raise Refusal(clause, message)
+
+
 def safe4_check(root: Root, tools: Tools, env: dict[bytes, bytes], cwd: bytes, *, allow_fzf=False) -> None:
-    """Refuse unless every clipboard tool resolves inside directories the
-    harness created or not at all, fzf to a substitute, to nothing or (pty
-    tests) to the pinned fzf, and age to the pinned package, a substitute or
-    nothing. Every PATH entry must lie in the root or be one of those pinned
-    directories; the location variables must lie in the root."""
+    """Refuse a class-S run unless: PATH, HOME and TMPDIR are present, non-empty
+    and (HOME, TMPDIR) absolute inside the run root; the working directory lies
+    in the root; every PATH entry lies in the root or is one of the pinned tool
+    directories; every clipboard tool resolves inside the root or not at all;
+    fzf to a substitute, to nothing or (pty tests) to the pinned fzf; age to the
+    pinned package, a substitute or nothing; the other location variables lie
+    in the root; DISPLAY and WAYLAND_DISPLAY are unset or made up; no session
+    variable is present. Each refusal names its clause."""
     rootb = root.b
+    if not _inside(_real(cwd), rootb):
+        _refuse("cwd", "SAFE-4: the working directory %r lies outside the run root" % cwd)
+    for var in (b"PATH", b"HOME", b"TMPDIR"):
+        if not env.get(var):
+            _refuse("missing:" + var.decode(), "SAFE-4: %s is absent or empty in a class-S run" % var.decode())
+    for var in (b"HOME", b"TMPDIR"):
+        if env.get(var) and not env[var].startswith(b"/"):
+            _refuse("relative:" + var.decode(), "SAFE-4: %s=%r is relative" % (var.decode(), env[var]))
     allowed_dirs = [_real(os.fsencode(tools.age_dir))]
     if allow_fzf and tools.fzf_dir:
         allowed_dirs.append(_real(os.fsencode(tools.fzf_dir)))
-    for entry in (env.get(b"PATH") or b"").split(b":") if env.get(b"PATH") else []:
+    for entry in (env[b"PATH"].split(b":") if env.get(b"PATH") else []):
         full = entry if entry.startswith(b"/") else os.path.join(cwd, entry or b".")
         real = _real(full)
         if not (_inside(real, rootb) or real in allowed_dirs):
-            raise Refusal("SAFE-4: PATH entry %r lies outside the run root and the pinned tool directories" % entry)
+            _refuse("path-entry", "SAFE-4: PATH entry %r lies outside the run root and the pinned tool directories" % entry)
     for name in CLIPBOARD_TOOLS:
         hit, _ = look_path(name.encode(), env, cwd)
         if hit is not None and not _inside(_real(hit), rootb):
-            raise Refusal("SAFE-4: clipboard tool %s resolves to %r outside the run root" % (name, hit))
+            _refuse("clipboard-tool", "SAFE-4: clipboard tool %s resolves to %r outside the run root" % (name, hit))
     hit, _ = look_path(b"fzf", env, cwd)
     if hit is not None:
         real = _real(hit)
         if not (_inside(real, rootb) or (allow_fzf and tools.fzf_dir and _inside(real, _real(os.fsencode(tools.fzf_dir))))):
-            raise Refusal("SAFE-4: fzf resolves to %r" % hit)
+            _refuse("fzf", "SAFE-4: fzf resolves to %r" % hit)
     for name in (b"age", b"age-keygen"):
         hit, _ = look_path(name, env, cwd)
         if hit is not None:
             real = _real(hit)
-            if not (_inside(real, rootb) or os.path.dirname(real) == _real(os.fsencode(tools.age_dir))
-                    or os.path.dirname(hit) == os.fsencode(tools.age_dir)):
-                raise Refusal("SAFE-4: %s resolves to %r" % (name.decode(), hit))
+            if not (_inside(real, rootb) or os.path.dirname(real) == _real(os.fsencode(tools.age_dir))):
+                _refuse("age", "SAFE-4: %s resolves to %r" % (name.decode(), hit))
     for var in PATH_VARS:
         value = env.get(var)
         if value is None:
             continue
         full = value if value.startswith(b"/") else os.path.join(cwd, value)
-        if not _inside(os.path.normpath(full), rootb):
-            raise Refusal("SAFE-4: %s=%r lies outside the run root" % (var.decode(), value))
+        if not _inside(_real(full), rootb):
+            _refuse("location:" + var.decode(), "SAFE-4: %s=%r lies outside the run root" % (var.decode(), value))
     if env.get(b"DISPLAY") not in (None, b"", FAKE_DISPLAY):
-        raise Refusal("SAFE-4: DISPLAY=%r is not the made-up value" % env.get(b"DISPLAY"))
+        _refuse("display", "SAFE-4: DISPLAY=%r is not the made-up value" % env.get(b"DISPLAY"))
     if env.get(b"WAYLAND_DISPLAY") not in (None, b"", FAKE_WAYLAND, b"wayland-0"):
-        raise Refusal("SAFE-4: WAYLAND_DISPLAY=%r is not a made-up value" % env.get(b"WAYLAND_DISPLAY"))
-    if env.get(b"WAYLAND_DISPLAY") == b"wayland-0" and not _inside(env.get(b"XDG_RUNTIME_DIR", b"/"), rootb):
-        raise Refusal("SAFE-4: WAYLAND_DISPLAY=wayland-0 needs XDG_RUNTIME_DIR inside the run root")
+        _refuse("wayland", "SAFE-4: WAYLAND_DISPLAY=%r is not a made-up value" % env.get(b"WAYLAND_DISPLAY"))
+    if env.get(b"WAYLAND_DISPLAY") == b"wayland-0" and not _inside(_real(env.get(b"XDG_RUNTIME_DIR", b"/")), rootb):
+        _refuse("wayland", "SAFE-4: WAYLAND_DISPLAY=wayland-0 needs XDG_RUNTIME_DIR inside the run root")
     for var in env:
         if var.startswith(b"SSH_") or var in (b"DBUS_SESSION_BUS_ADDRESS", b"XAUTHORITY"):
-            raise Refusal("SAFE-4: session variable %s present" % var.decode())
+            _refuse("session-var", "SAFE-4: session variable %s present" % var.decode())
 
 
 # ------------------------------------------------------------------- SAFE-9
 
 # One list for both checks: this one and test/class-i/lib.sh.
-with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "safe9-host-paths.txt")) as _f:
-    HOST_PATHS = tuple(line.strip() for line in _f if line.strip())
+_LIST = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "safe9-host-paths.txt")
+try:
+    with open(_LIST) as _f:
+        HOST_PATHS = tuple(line.strip() for line in _f if line.strip())
+except OSError:
+    HOST_PATHS = ()
+# Entries without which the list cannot vouch for isolation.
+ESSENTIAL = ("/home", "/root", "/run/user", "/run/current-system", "/usr/bin", "/tmp/.X11-unix")
+
+_safe9_passed_in = None  # the process id that passed SAFE-9
 
 
-def safe9_check(extra: tuple[str, ...] = ()) -> None:
+def safe9_check(extra: tuple[str, ...] = (), paths: tuple[str, ...] | None = None) -> None:
     """Class I: refuse unless the host's homes, session sockets and tool
-    directories are unreachable from here (inside a sandboxed Nix build)."""
-    for p in HOST_PATHS + tuple(extra):
+    directories are unreachable from here (inside a sandboxed Nix build).
+    An empty list, or one without an essential entry, is a refusal. On
+    success the pass is recorded for this process only."""
+    global _safe9_passed_in
+    paths = HOST_PATHS if paths is None else paths
+    if not paths:
+        raise Refusal("safe9-list", "SAFE-9: the host path list is empty or missing")
+    for e in ESSENTIAL:
+        if e not in paths:
+            raise Refusal("safe9-list", "SAFE-9: the host path list lacks %s" % e)
+    for p in tuple(paths) + tuple(extra):
         if os.path.lexists(p):
-            raise Refusal("SAFE-9: %s is reachable; this is not an isolated build" % p)
+            raise Refusal("safe9-reachable", "SAFE-9: %s is reachable; this is not an isolated build" % p)
+    if paths is HOST_PATHS and not extra:
+        _safe9_passed_in = os.getpid()
+
+
+def safe9_passed() -> bool:
+    return _safe9_passed_in == os.getpid()
+
+
+def require_class_i(what: str) -> None:
+    if not safe9_passed():
+        raise Refusal("class-i", "SAFE-3: %s needs a class-I run that passed SAFE-9 in this process" % what)

@@ -20,9 +20,10 @@ let
       })
       ''
         source "$hbLib"
-        hb_safe9_msg=$(hb_safe9) || { echo "$hb_safe9_msg" >&2; exit 1; }
-        echo "$hb_safe9_msg" >&2
-        hb_begin ${name} "$hb_safe9_msg"
+        # Called directly, not in a subshell: the pass is recorded in this shell.
+        hb_safe9 > "$TMPDIR/hb-safe9.msg" || { cat "$TMPDIR/hb-safe9.msg" >&2; exit 1; }
+        cat "$TMPDIR/hb-safe9.msg" >&2
+        hb_begin ${name} "$(cat "$TMPDIR/hb-safe9.msg")"
         source "$hbScript"
         hb_finish
       '';

@@ -11,6 +11,7 @@ import stat
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
+from . import snapshot
 from .sandbox import Tools
 
 HEADER = b"age-encryption.org/v1\n"
@@ -97,12 +98,12 @@ def recover_all(tools: Tools, key_line: bytes | None, paths: list[str]) -> dict[
         if not stat.S_ISREG(st.st_mode):
             # Never open a FIFO or device: the harness must not block on what it inspects.
             return path, {"unreadable": "not a regular file"}
-        try:
-            with open(path, "rb") as f:
+        real = os.path.realpath(path)
+        # Look through a mode the scenario took away (B3), then restore it.
+        with snapshot.readable(real):
+            with open(real, "rb") as f:
                 head = f.read(len(HEADER))
-        except OSError as e:
-            return path, {"unreadable": "open: %s" % e.strerror}
-        ok, data = decrypt(tools, key_line, path)
+            ok, data = decrypt(tools, key_line, real)
         if not ok:
             return path, {"unreadable": "age", "binary_header": head == HEADER}
         split = split_payload(data)

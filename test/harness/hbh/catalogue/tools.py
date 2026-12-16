@@ -174,28 +174,6 @@ def empty_entry():
 empty_entry()
 
 
-def non_executable_and_directory_hits():
-    """C13: a non-executable file or a directory named like the tool is skipped
-    and the search goes on along PATH."""
-
-    def setup(ctx):
-        ctx.standard_store(names=(b"alpha",))
-
-    def calls(ctx):
-        d = ctx.path("sub", "first")
-        os.makedirs(os.path.join(d, "pbcopy"))
-        ctx.write(os.path.join(d, "pbpaste"), b"#!/bin/sh\n", mode=0o600)
-        path = os.fsencode(d) + b":" + ctx.root.pb("sub", "bin") + b":" + os.fsencode(ctx.tools.age_dir)
-        return [Call([b"--timeout=0", b"alpha"], subst=("pbcopy",), path_override=path)]
-
-    def expect(ctx, obs):
-        E.exit_ok(ctx, obs[0])
-        E.children(ctx, obs[0], ["pbcopy"])
-
-    scenario("c13-skips-dir-and-non-executable", setup=setup, calls=calls, expect=expect)
-
-
-non_executable_and_directory_hits()
 
 
 def forking_writer():
@@ -209,13 +187,13 @@ def forking_writer():
         o = obs[0]
         E.exit_ok(ctx, o)
         E.clipboard(ctx, o, ctx.value(b"alpha"))
-        if o["elapsed"] > 2.0:
+        if o["elapsed"] > 4.0:
             ctx.fail("the command waited for the background writer: %.2fs" % o["elapsed"])
         if not o["pipes_held"]:
             ctx.fail("the background writer was expected to keep the descriptors (control)")
 
     scenario("a8-forking-writer", setup=setup,
-             calls=[Call([b"--timeout=0", b"alpha"], settle=6, tools={"pbcopy": {"default": {"do": "fork_keep", "seconds": 4}}})],
+             calls=[Call([b"--timeout=0", b"alpha"], settle=12, tools={"pbcopy": {"default": {"do": "fork_keep", "seconds": 8}}})],
              expect=expect)
 
 

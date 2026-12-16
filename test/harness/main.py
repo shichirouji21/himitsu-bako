@@ -82,6 +82,11 @@ def main():
 
     sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port), ("spike", a.spike)) if b]
     jobs = [(s, n, b) for s in sel for n, b in sides if n in s.sides]
+    # B1: a run in which nothing ran, or a selected scenario that no given binary can run, fails.
+    unrunnable = [s.name for s in sel if not any(n in s.sides for n, _ in sides)]
+    if not sel or not jobs:
+        print("no scenario selected for the given binaries (%d selected, %d runnable)" % (len(sel), len(jobs)))
+        return 1
     t0 = time.monotonic()
 
     def go(job):
@@ -106,6 +111,13 @@ def main():
             print("       - " + f)
         if r.error:
             print("       ! " + r.error.strip().replace("\n", "\n         "))
+    for name in unrunnable:
+        if a.only:
+            # Explicitly requested, and no binary given for any of its sides.
+            print("FAIL %-8s %-60s no binary given for its sides" % ("-", name))
+            failed += 1
+        else:
+            print("not selected %-60s (no binary given for its sides)" % name)
     print("%d scenario runs, %d failed, %.1fs, machine %s" % (len(results), failed, time.monotonic() - t0, MACHINE))
     if a.report:
         with open(a.report, "w") as f:

@@ -44,7 +44,7 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
 
 
 def reveal_clears(name, argv, *, value=None, clip_after=None, settle=6.0, expect_writes, notice, children,
-                  env=None, tools=None, tags=()):
+                  env=None, tools=None, tags=(), clear_after=None):
     def setup(ctx):
         ctx.make_store(ctx.ident.file_bytes)
         ctx.secret(b"alpha", value(ctx) if value else ctx.value(b"alpha"), "Fixt0001")
@@ -63,12 +63,22 @@ def reveal_clears(name, argv, *, value=None, clip_after=None, settle=6.0, expect
         E.clipboard_writes(ctx, o, expect_writes(ctx))
         E.children(ctx, o, children)
         E.unchanged(ctx, o)
+        if clear_after is not None:
+            # The clear comes N seconds after the reveal, not merely at some point
+            # (time of the clearing write relative to the command's end).
+            t = o["clipboard_write_times"][-1] if len(o["clipboard_write_times"]) >= 2 else None
+            if t is None or not (clear_after - 0.5 <= t <= clear_after + 3.0):
+                ctx.fail("clear at %r s after the command ended, expected about %s s" % (t, clear_after))
 
     scenario(name, setup=setup, calls=calls, expect=expect, tags=tuple(tags))
 
 
 reveal_clears("c12-clears-after-timeout", [b"--timeout=1", b"alpha"], notice=b"Clipboard will be cleared in 1s.\n",
-              expect_writes=lambda ctx: [ctx.value(b"alpha"), b""], children=["pbcopy", "pbpaste", "pbcopy"])
+              expect_writes=lambda ctx: [ctx.value(b"alpha"), b""], children=["pbcopy", "pbpaste", "pbcopy"], clear_after=1)
+reveal_clears("c12-clears-after-3s", [b"--timeout=3", b"alpha"], notice=b"Clipboard will be cleared in 3s.\n", settle=9,
+              expect_writes=lambda ctx: [ctx.value(b"alpha"), b""], children=["pbcopy", "pbpaste", "pbcopy"], clear_after=3)
+reveal_clears("c12-default-30s", [b"alpha"], notice=b"Clipboard will be cleared in 30s.\n", settle=40,
+              expect_writes=lambda ctx: [ctx.value(b"alpha"), b""], children=["pbcopy", "pbpaste", "pbcopy"], clear_after=30)
 reveal_clears("c12-changed-clipboard-kept", [b"--timeout=2", b"alpha"], notice=b"Clipboard will be cleared in 2s.\n",
               clip_after=lambda ctx: b"something else", expect_writes=lambda ctx: [ctx.value(b"alpha")],
               children=["pbcopy", "pbpaste"])

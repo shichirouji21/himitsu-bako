@@ -5,19 +5,22 @@ expectations written from the contract (plan section 4), not from the binary.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import sys
 import time
 import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
 from . import fixtures, runner, snapshot
-from .sandbox import (FAKE_DISPLAY, Refusal, Root, Tools, fresh_root, install_substitutes, remove_tree,
-                      set_clipboard, write_config, base_env)
+from .sandbox import (FAKE_DISPLAY, Refusal, Root, Tools, base_env, fresh_root, install_substitutes,
+                      remove_tree, require_class_i, set_clipboard, write_config)
 
 
 def sha(data: bytes) -> str:
@@ -46,6 +49,7 @@ class Ctx:
         self.canary = canary
         self.side = side
         self.failures: list[str] = []
+        self.extra_dirs: list[str] = []  # harness-made directories beside the root, removed at teardown
         self.store = root.p("store")
         self.secrets = root.p("store", "secrets")
         self.notes: dict = {}
@@ -121,6 +125,7 @@ class Call:
     allow_fzf: bool = False
     skip_safe4: bool = False
     subst: tuple | None = None  # substitute names to install (default: all clipboard tools and fzf)
+    stdin_path: str | None = None  # a path opened read-only as the binary's stdin
     after_exit: Callable | None = None  # harness action once the binary has ended, before settling
     argv0: bytes = b"himitsu-bako"
 
@@ -186,7 +191,10 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
 
     def fdname(f):
         p = f["path"]
-        known = (stdio_ids or {}).get((f["dev"], f["ino"]))
+        # Pipe identities are reused (macOS recycles pipe inode numbers), so a
+        # descriptor is the binary's own pipe only for a child in the binary's
+        # session, started while those pipes were open.
+        known = (stdio_ids or {}).get((f["dev"], f["ino"])) if rec["sid"] == binary_pid else None
         if known:
             return known
         if p == b"/dev/null":
@@ -239,17 +247,7 @@ def canary_forms(secret: bytes) -> list[bytes]:
 
 def scan_for(needles: list[tuple[str, bytes]], root: Root, extra: dict[str, bytes], exclude: set[bytes]) -> list[str]:
     hits = []
-    for path in snapshot.files_under(root.b):
-        if path in exclude:
-            continue
-        try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            with open(path, "rb") as f:
-                data = f.read()
-        except OSError:
-            continue
+    for path, data in snapshot.regular_files(root.b, exclude):
         for label, needle in needles:
             if needle in data:
                 hits.append("%s in %s" % (label, path[len(root.b):].decode("utf-8", "replace")))
@@ -258,6 +256,26 @@ def scan_for(needles: list[tuple[str, bytes]], root: Root, extra: dict[str, byte
             if needle in data:
                 hits.append("%s in %s" % (label, where))
     return hits
+
+
+def _recover_store(ctx, root, ident_path, sec):
+    ident_bytes = None
+    if os.path.lexists(ident_path) and os.path.isfile(ident_path):
+        # The key is read through restricted permissions too (B3); a missing
+        # identity is a fact of the store, an unreadable one is not "missing".
+        real = os.path.realpath(ident_path)
+        with snapshot.readable(real):
+            with open(real, "rb") as f:
+                ident_bytes = f.read()
+    key = fixtures.first_key_line(ident_bytes) if ident_bytes else None
+    recovered = {}
+    if os.path.isdir(sec):
+        with snapshot.readable(sec):
+            entries = sorted(n for n in os.listdir(sec) if n.endswith(b".age"))
+            rec = fixtures.recover_all(ctx.tools, key, [os.fsdecode(os.path.join(sec, n)) for n in entries])
+        recovered = {os.fsdecode(os.path.relpath(os.fsencode(p), root.b)): v for p, v in rec.items()}
+
+    return ident_bytes, recovered
 
 
 def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes], before: dict) -> dict:
@@ -290,20 +308,11 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
     else:
         store_dir = os.fsencode(ctx.store)
     sec = os.path.join(store_dir, b"secrets")
+    ident_path = os.path.join(store_dir, b"identity.txt")
     ident_bytes = None
-    try:
-        with open(os.path.join(store_dir, b"identity.txt"), "rb") as f:
-            ident_bytes = f.read()
-    except OSError:
-        pass
-    key = fixtures.first_key_line(ident_bytes) if ident_bytes else None
     recovered = {}
-    try:
-        entries = sorted(n for n in os.listdir(sec) if n.endswith(b".age"))
-        rec = fixtures.recover_all(ctx.tools, key, [os.fsdecode(os.path.join(sec, n)) for n in entries])
-        recovered = {os.fsdecode(os.path.relpath(os.fsencode(p), root.b)): v for p, v in rec.items()}
-    except OSError:
-        pass
+    with snapshot.reach(root.b, os.path.join(sec, b"x")) if store_dir.startswith(root.b + b"/") else contextlib.nullcontext():
+        ident_bytes, recovered = _recover_store(ctx, root, ident_path, sec)
 
     needles = [("canary", f) for f in canary_forms(ctx.canary)]
     needles += [("key", f) for f in canary_forms(ctx.ident.key_line)]
@@ -328,6 +337,8 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
         "children": children,
         "pending": result.pending,
         "leftovers": result.leftovers,
+        "survivors": result.survivors,
+        "clipboard_write_times": [round(w["t"] - result.ended_wall, 3) for w in writes],
         "secret_hits": hits,
         "binary_pid": result.pid,
     }
@@ -363,18 +374,45 @@ def build_env(ctx: Ctx, call: Call) -> dict[bytes, bytes]:
 SUITE_SALT = os.urandom(16)  # one per harness invocation: both sides of a scenario share its canary
 
 
+MACHINE = "darwin" if sys.platform == "darwin" else "linux"
+
+
+def stage_binary(root: Root, binary: str) -> str:
+    """The binary under test runs from a copy inside the run root, so that it
+    and anything it re-executes (a cleaner) can be recognised by its
+    executable path (SAFE-7). Its identity is the content hash."""
+    d = root.p("sub", "exe")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    dest = os.path.join(d, os.path.basename(binary))
+    shutil.copyfile(binary, dest)
+    os.chmod(dest, 0o500)
+    return dest
+
+
+def stage_stub(root: Root, tools: Tools) -> str:
+    """A harness stub standing in for the binary under test where the run is
+    meant to be refused: were the refusal ever to regress, the stub runs and
+    records, and nothing under test starts."""
+    return os.path.join(install_substitutes(root, tools, names=("hb-stub",), bindir=root.p("sub", "stub")), "hb-stub")
+
+
 def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                  ident: fixtures.Identity, other: fixtures.Identity, keep=False, name_suffix="") -> Outcome:
     t0 = time.monotonic()
+    if MACHINE not in sc.machines:
+        raise Refusal("machine", "scenario %s does not list machine %s" % (sc.name, MACHINE))
+    if "class_i" in sc.tags:
+        require_class_i("class-I scenario " + sc.name)
     root = fresh_root(work, sc.name + name_suffix)
     canary = b"hbcanary" + hashlib.sha256(sc.name.encode() + SUITE_SALT).hexdigest()[:24].encode()
     ctx = Ctx(sc, root, tools, ident, other, canary, side)
     observations = []
     error = None
     try:
+        exe = stage_stub(root, tools) if "stub" in sc.tags else stage_binary(root, binary)
+        ctx.notes["binary_sha256"] = sha(open(binary, "rb").read())
         sc.setup(ctx)
         for call in sc.calls(ctx):
-            import shutil
             shutil.rmtree(root.bindir, ignore_errors=True)
             install_substitutes(root, tools, call.subst if call.subst is not None else
                                 ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel", "fzf"))
@@ -386,35 +424,45 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 os.remove(os.path.join(root.sub, "clipboard.log"))
             env = build_env(ctx, call)
             before = snapshot.tree(root.b)
-            inv = runner.Invocation(binary=binary, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
-                                    stdin=call.stdin, keep_stdin_open=call.keep_stdin_open, umask=call.umask,
-                                    tty=call.tty, steps=call.steps, deadline=call.deadline,
+            inv = runner.Invocation(binary=exe, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
+                                    stdin=call.stdin, stdin_path=call.stdin_path, keep_stdin_open=call.keep_stdin_open,
+                                    umask=call.umask, tty=call.tty, steps=call.steps, deadline=call.deadline,
                                     allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4)
             try:
                 result = runner.run(inv, root, tools, settle=call.settle, after_exit=call.after_exit)
             except Refusal as refusal:
                 if "expect_refusal" not in sc.tags:
                     raise
-                observations.append({"refused": str(refusal)})
+                ran = [n for n in os.listdir(os.path.join(root.sub, "records")) if n.endswith(".rec")]
+                observations.append({"refused": str(refusal), "refused_clause": refusal.clause, "records": len(ran)})
                 continue
             observations.append(observe(ctx, call, result, env, before))
         expect = sc.expect_port if (side == "port" and sc.expect_port) else sc.expect
         expect(ctx, observations)
+        if "expect_refusal" in sc.tags:
+            for i, o in enumerate(observations):
+                if "refused" not in o:
+                    ctx.fail("call %d: expected a refusal, the run went ahead" % i)
         for i, o in enumerate(observations):
             if "refused" in o:
                 continue
+            if o["status"][0] == "timeout" and not (side == "baseline" and "baseline_timeout" in sc.tags):
+                ctx.fail("call %d: the run hit its deadline" % i)
             if o["secret_hits"] and "allow_secret_hits" not in sc.tags:
                 ctx.fail("call %d: secret material found: %s" % (i, o["secret_hits"]))
             if o["leftovers"] and "allow_leftovers" not in sc.tags:
                 ctx.fail("call %d: processes left behind: %s" % (i, [l["argv"] for l in o["leftovers"]]))
+            if o["survivors"]:
+                ctx.fail("call %d: processes survived the final kill: %s" % (i, [l["argv"] for l in o["survivors"]]))
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
     except Exception:
         error = traceback.format_exc()
     finally:
         if not keep:
-            try:
-                remove_tree(root.path)
-            except Exception:
-                error = (error or "") + "\nteardown: " + traceback.format_exc()
+            for d in [root.path] + ctx.extra_dirs:
+                try:
+                    remove_tree(d)
+                except Exception:
+                    error = (error or "") + "\nteardown: " + traceback.format_exc()
     return Outcome(sc.name, side, observations, ctx.failures, error, time.monotonic() - t0)

@@ -7,20 +7,58 @@
 
 # SAFE-9: the host paths come from test/harness/safe9-host-paths.txt, the one
 # list that test/harness/hbh/sandbox.py reads too ($hbHostPaths in the builder).
-mapfile -t HB_HOST_PATHS < "$hbHostPaths"
+HB_HOST_PATHS=()
+[ -n "${hbHostPaths-}" ] && [ -r "$hbHostPaths" ] && mapfile -t HB_HOST_PATHS < "$hbHostPaths"
+# Entries without which the list cannot vouch for isolation.
+HB_ESSENTIAL=(/home /root /run/user /run/current-system /usr/bin /tmp/.X11-unix)
+HB_SAFE9_PASSED=
 
-# hb_safe9 [extra path...]: status 1 (refusal) when a host path, or an extra
-# path given, is reachable from here, as os.path.lexists sees it.
+# hb_safe9 [extra path...]: status 1 (refusal) when the list is empty or lacks
+# an essential entry, or when a host path, or an extra path given, is
+# reachable from here (as os.path.lexists sees it). On success, and only when
+# called directly in the builder shell (not in a subshell), it records the
+# pass that hb_isolated requires.
 hb_safe9() {
-  local p
+  local p e found
+  if [ "${#HB_HOST_PATHS[@]}" = 0 ]; then
+    echo "SAFE-9 refused: the host path list is empty or missing"
+    return 1
+  fi
+  for e in "${HB_ESSENTIAL[@]}"; do
+    found=
+    for p in "${HB_HOST_PATHS[@]}"; do [ "$p" = "$e" ] && found=1; done
+    if [ -z "$found" ]; then
+      echo "SAFE-9 refused: the host path list lacks $e"
+      return 1
+    fi
+  done
   for p in "${HB_HOST_PATHS[@]}" "$@"; do
     if [ -e "$p" ] || [ -L "$p" ]; then
       echo "SAFE-9 refused: $p is reachable; this is not an isolated build"
       return 1
     fi
   done
-  echo "SAFE-9 ok"
+  echo "SAFE-9 ok (${#HB_HOST_PATHS[@]} host paths checked)"
+  HB_SAFE9_PASSED=$$
   return 0
+}
+
+# hb_isolated: true only in the builder of a sandboxed build that passed
+# SAFE-9 itself: the pass was recorded by the builder shell (a pass in a
+# subshell does not reach it), the builder is PID 1 of its own PID namespace
+# (never true outside a sandbox; $$ keeps that value in subshells), and the
+# build's top directory exists. Everything below that starts, stops or sweeps
+# processes refuses unless this holds.
+hb_isolated() {
+  [ -n "${HB_SAFE9_PASSED-}" ] && [ "$HB_SAFE9_PASSED" = "$$" ] && [ "$$" = 1 ] \
+    && [ -n "${NIX_BUILD_TOP-}" ] && [ -d "$NIX_BUILD_TOP" ]
+}
+
+hb_require_isolation() {
+  if ! hb_isolated; then
+    echo "class-I library: refusing $1: SAFE-9 did not pass in this shell, or this is not the builder (PID 1) of a sandboxed build" >&2
+    return 1
+  fi
 }
 
 # ------------------------------------------------------------------ report
@@ -58,6 +96,7 @@ hb_hex() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
 
 # hb_begin name safe9-message: switch off stdenv's errexit, make $out.
 hb_begin() {
+  hb_require_isolation hb_begin || exit 1
   set +e +u
   set +o pipefail
   HB_NAME=$1
@@ -99,6 +138,7 @@ hb_cmdline() { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null; }
 # hb_procs: every live process of this sandbox but the builder itself.
 hb_procs() {
   local d pid
+  hb_require_isolation hb_procs || return 1
   for d in /proc/[0-9]*; do
     pid=${d#/proc/}
     [ "$pid" = "$$" ] && continue
@@ -111,6 +151,7 @@ hb_procs() {
 # hb_pids_matching substring: live pids whose command line contains it.
 hb_pids_matching() {
   local d pid
+  hb_require_isolation hb_pids_matching || return 1
   for d in /proc/[0-9]*; do
     pid=${d#/proc/}
     [ "$pid" = "$$" ] && continue
@@ -127,6 +168,7 @@ hb_track() { HB_TRACKED+=("$@"); }
 # hb_stop pid label: SIGTERM, up to 5 s, then SIGKILL; reap our own children.
 hb_stop() {
   local pid=$1 label=${2:-process} i how=TERM
+  hb_require_isolation hb_stop || return 1
   [ -n "$pid" ] || return 0
   if ! hb_alive "$pid"; then
     wait "$pid" 2>/dev/null
@@ -156,6 +198,7 @@ hb_wait_gone() {
 
 hb_cleanup() {
   local pid line left=0
+  hb_require_isolation hb_cleanup || return 1
   [ -n "${HB_CLEANED-}" ] && return 0
   HB_CLEANED=1
   for pid in "${HB_TRACKED[@]}"; do

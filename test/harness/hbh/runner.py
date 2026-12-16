@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import procs
-from .sandbox import Root, Tools, safe4_check
+from .sandbox import Root, Tools, require_class_i, safe4_check
 
 
 @dataclass
@@ -41,6 +41,7 @@ class Invocation:
     cwd: str
     argv0: bytes = b"himitsu-bako"
     stdin: bytes | None = b""  # None: the null device
+    stdin_path: str | None = None  # a file (or directory) opened read-only as stdin
     keep_stdin_open: bool = False
     umask: int = 0o022
     tty: bool = False
@@ -48,7 +49,7 @@ class Invocation:
     deadline: float = 30.0
     drain_after_exit: float = 1.0
     allow_fzf: bool = False  # pinned fzf on PATH (pty tests)
-    skip_safe4: bool = False  # class I only
+    skip_safe4: bool = False  # class I only, after SAFE-9 passed in this process
 
 
 @dataclass
@@ -59,10 +60,12 @@ class Result:
     tty: bytes
     pid: int
     elapsed: float
+    ended_wall: float  # wall-clock time at which the binary's end was seen
     pipes_held: bool  # stdout/stderr still open after exit (a child kept them)
     step_failures: list[str]
     pending: list[dict]  # processes of the run alive right after the binary ended
     leftovers: list[dict]  # processes still alive after the settle time, then killed
+    survivors: list[dict]  # processes still alive after the final kill
     stdio_ids: dict  # (dev, ino) of the pipes and terminal the binary was given
 
 
@@ -71,7 +74,9 @@ class StepFailed(Exception):
 
 
 def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after_exit=None) -> Result:
-    if not inv.skip_safe4:
+    if inv.skip_safe4:
+        require_class_i("a run without the SAFE-4 check")
+    else:
         safe4_check(root, tools, inv.env, os.fsencode(inv.cwd), allow_fzf=inv.allow_fzf)
 
     master = slave = None
@@ -88,6 +93,9 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
     in_r = in_w = None
     if inv.tty:
         stdin_arg = slave
+    elif inv.stdin_path is not None:
+        in_r = os.open(inv.stdin_path, os.O_RDONLY)
+        stdin_arg = in_r
     elif inv.stdin is None:
         stdin_arg = subprocess.DEVNULL
     else:
@@ -123,28 +131,13 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
     out, err, tty = bytearray(), bytearray(), bytearray()
     sel = selectors.DefaultSelector()
     streams = {out_r: out, err_r: err}
-    for fd in list(streams):
-        os.set_blocking(fd, False)
-        sel.register(fd, selectors.EVENT_READ)
-    if master is not None:
-        os.set_blocking(master, False)
-        sel.register(master, selectors.EVENT_READ)
-        streams[master] = tty
-
-    stdin_fd = None
-    pending_in = b""
-    if in_w is not None:
-        stdin_fd = in_w
-        os.set_blocking(stdin_fd, False)
-        pending_in = inv.stdin or b""
-    close_stdin_when_written = not inv.keep_stdin_open
-
-    deadline = started + inv.deadline
-    steps = list(inv.steps)
-    step_started = time.monotonic()
-    step_failures: list[str] = []
     status = None
     exited_at = None
+    ended_wall = None
+    step_failures: list[str] = []
+    pipes_held = False
+    stdin_fd = in_w
+    pending_in = (inv.stdin or b"") if in_w is not None else b""
 
     def close_stdin():
         nonlocal stdin_fd
@@ -176,78 +169,101 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             else:
                 sel.unregister(fd)
 
-    while True:
-        now = time.monotonic()
-        if stdin_fd is not None and pending_in:
-            try:
-                n = os.write(stdin_fd, pending_in[:65536])
-                pending_in = pending_in[n:]
-            except BlockingIOError:
-                pass
-            except BrokenPipeError:
-                pending_in = b""
-                close_stdin()
-        if stdin_fd is not None and not pending_in and close_stdin_when_written:
-            close_stdin()
-
-        # Interaction steps, one at a time.
-        if steps and status is None:
-            step = steps[0]
-            done = False
-            try:
-                if step.kind == "send_stdin":
-                    pending_in += step.arg
-                    done = True
-                else:
-                    done = _try_step(step, proc, root, err, tty, master)
-            except StepFailed as e:
-                step_failures.append(str(e))
-                steps.clear()
-            if done:
-                steps.pop(0)
-                step_started = time.monotonic()
-                if step.kind == "close_stdin":
-                    close_stdin()
-            elif now - step_started > step.timeout:
-                step_failures.append("step %s %r timed out" % (step.kind, step.arg))
-                steps.clear()
-
-        if status is None:
-            rc = proc.poll()
-            if rc is not None:
-                status = ("exit", rc) if rc >= 0 else ("signal", -rc)
-                exited_at = time.monotonic()
-            elif now > deadline:
+    try:
+        for fd in list(streams):
+            os.set_blocking(fd, False)
+            sel.register(fd, selectors.EVENT_READ)
+        if master is not None:
+            os.set_blocking(master, False)
+            sel.register(master, selectors.EVENT_READ)
+            streams[master] = tty
+        if stdin_fd is not None:
+            os.set_blocking(stdin_fd, False)
+        close_stdin_when_written = not inv.keep_stdin_open
+        deadline = started + inv.deadline
+        steps = list(inv.steps)
+        step_started = time.monotonic()
+        while True:
+            now = time.monotonic()
+            if stdin_fd is not None and pending_in:
                 try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                    n = os.write(stdin_fd, pending_in[:65536])
+                    pending_in = pending_in[n:]
+                except BlockingIOError:
                     pass
-                proc.wait()
-                status = ("timeout", None)
-                exited_at = time.monotonic()
-        if status is not None:
-            if not sel.get_map():
-                break
-            if time.monotonic() - exited_at > inv.drain_after_exit:
-                break
-        pump(0.01)
+                except BrokenPipeError:
+                    pending_in = b""
+                    close_stdin()
+            if stdin_fd is not None and not pending_in and close_stdin_when_written:
+                close_stdin()
 
-    pipes_held = bool(sel.get_map()) and any(k.fd != master for k in sel.get_map().values())
-    for key in list(sel.get_map().values()):
-        sel.unregister(key.fd)
-    sel.close()
-    close_stdin()
-    os.close(out_r)
-    os.close(err_r)
-    if master is not None:
-        os.close(master)
+            # Interaction steps, one at a time.
+            if steps and status is None:
+                step = steps[0]
+                done = False
+                try:
+                    if step.kind == "send_stdin":
+                        pending_in += step.arg
+                        done = True
+                    else:
+                        done = _try_step(step, proc, root, err, tty, master)
+                except StepFailed as e:
+                    step_failures.append(str(e))
+                    steps.clear()
+                if done:
+                    steps.pop(0)
+                    step_started = time.monotonic()
+                    if step.kind == "close_stdin":
+                        close_stdin()
+                elif now - step_started > step.timeout:
+                    step_failures.append("step %s %r timed out" % (step.kind, step.arg))
+                    steps.clear()
+
+            if status is None:
+                rc = proc.poll()
+                if rc is not None:
+                    status = ("exit", rc) if rc >= 0 else ("signal", -rc)
+                    exited_at, ended_wall = time.monotonic(), time.time()
+                elif now > deadline:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    proc.wait()
+                    status = ("timeout", None)
+                    exited_at, ended_wall = time.monotonic(), time.time()
+            if status is not None:
+                if not sel.get_map():
+                    break
+                if time.monotonic() - exited_at > inv.drain_after_exit:
+                    break
+            pump(0.01)
+        pipes_held = bool(sel.get_map()) and any(k.fd != master for k in sel.get_map().values())
+        if after_exit is not None:
+            after_exit()
+    finally:
+        # Every exit path, exceptions included: the binary is ended, the
+        # descriptors closed, and every process of the run accounted for.
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        for key in list(sel.get_map().values()):
+            sel.unregister(key.fd)
+        sel.close()
+        close_stdin()
+        for fd in (out_r, err_r, master):
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        pending, leftovers, survivors = account(root, proc.pid, settle=settle if status is not None else 0.0)
     elapsed = (exited_at or time.monotonic()) - started
-
-    if after_exit is not None:
-        after_exit()
-    pending, leftovers = account(root, settle=settle)
-    return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, pipes_held,
-                  step_failures, pending, leftovers, stdio_ids)
+    return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, ended_wall or time.time(),
+                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids)
 
 
 def _try_step(step: Step, proc, root: Root, err: bytearray, tty: bytearray, master) -> bool:
@@ -283,28 +299,61 @@ def markers(root: Root) -> list[bytes]:
     return [b"HOME=" + root.pb("home"), b"TMPDIR=" + root.pb("tmp")]
 
 
-def account(root: Root, settle: float = 0.0) -> tuple[list[dict], list[dict]]:
-    """Processes of this run still alive now (pending), then after waiting up
-    to `settle` seconds for them to end, the ones still alive (leftovers),
-    which are then killed by process id."""
-    first = procs.marked(markers(root))
+def belongs(p: procs.ProcInfo, root: Root, binary_pid: int) -> bool:
+    """A process of this run: it carries the run's HOME or TMPDIR, is in the
+    binary's session or process group, executes a file inside the run root
+    (the binary under test is run from a copy there, and so is its cleaner),
+    or names the run root in its arguments (every substitute does)."""
+    m = markers(root)
+    if any(item in m for item in p.env):
+        return True
+    if binary_pid in (p.sid, p.pgid):
+        return True
+    prefix = root.b + b"/"
+    if p.exe and p.exe.startswith(prefix):
+        return True
+    return any(prefix in a for a in p.argv)
+
+
+def _ours(root: Root, binary_pid: int) -> list[procs.ProcInfo]:
+    me = os.getpid()
+    found = []
+    for pid in procs.all_pids():
+        if pid == me:
+            continue
+        p = procs.info(pid)
+        if p is not None and belongs(p, root, binary_pid):
+            found.append(p)
+    return found
+
+
+def account(root: Root, binary_pid: int, settle: float = 0.0) -> tuple[list[dict], list[dict], list[dict]]:
+    """Processes of this run still alive now (pending); after waiting up to
+    `settle` seconds for them to end, the ones still alive (leftovers), which
+    are then killed by process id; and any that survive that kill (survivors,
+    always a failure)."""
+    first = _ours(root, binary_pid)
     pending = [describe(p) for p in first]
     end = time.monotonic() + settle
     alive = first
     while alive and time.monotonic() < end:
         time.sleep(0.05)
-        alive = procs.marked(markers(root))
+        alive = _ours(root, binary_pid)
     leftovers = [describe(p) for p in alive]
     for p in alive:
         try:
             os.kill(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+    survivors = []
     if alive:
         t = time.monotonic() + 5
-        while procs.marked(markers(root)) and time.monotonic() < t:
+        rest = _ours(root, binary_pid)
+        while rest and time.monotonic() < t:
             time.sleep(0.05)
-    return pending, leftovers
+            rest = _ours(root, binary_pid)
+        survivors = [describe(p) for p in rest]
+    return pending, leftovers, survivors
 
 
 def describe(p: procs.ProcInfo) -> dict:

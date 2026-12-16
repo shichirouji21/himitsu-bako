@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import scenario
 from ..core import Call
-from .. import expect as E
+from .. import core, expect as E
 
 
 def q5(n, runs=11, mode=b"q5"):
@@ -64,7 +64,15 @@ def q5_fds(mode):
             ctx.fail("expected %d age runs, got %d" % (n + 1, len(ages)))
         bad = [(c["stdin"], c["stdout"], c["stderr"], c["extra_fds"]) for c in ages
                if c["extra_fds"] or c["stdin"] != "fifo" or c["stdout"] != "fifo" or c["stderr"] != "fifo"]
-        if bad:
+        if mode == b"q5nocf" and core.MACHINE == "linux":
+            # The deliberate red case (B4): without close_fds and without the
+            # close-on-exec pass, every age child on Linux inherits the GHC
+            # runtime's two pipe ends. Asserted, so that the gate is green
+            # when the control behaves as intended.
+            leak = [c for c in ages if c["extra_fds"] == ["fifo", "fifo"]]
+            if len(leak) != len(ages) or not ages:
+                ctx.fail("expected every age child to inherit 2 extra pipe ends, got %r" % [c["extra_fds"] for c in ages[:3]])
+        elif bad:
             ctx.fail("age children with unexpected descriptors (%d): %r" % (len(bad), bad[:3]))
         sig = sorted({(tuple(c["ignored"]), tuple(c["blocked"])) for c in o["children"]})
         if sig != [((), ())]:

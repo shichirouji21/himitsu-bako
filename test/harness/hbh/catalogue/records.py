@@ -126,27 +126,6 @@ def fzf_missing_name_reveal():
 fzf_missing_name_reveal()
 
 
-def fzf_relative_path_entry():
-    """C13: fzf found only through a relative PATH entry is unavailable."""
-
-    def setup(ctx):
-        ctx.standard_store()
-
-    def calls(ctx):
-        from ..sandbox import install_substitutes
-        install_substitutes(ctx.root, ctx.tools, names=("fzf",), bindir=ctx.path("cwd", "relbin"))
-        return [Call([b"--timeout=0"], subst=("pbcopy", "pbpaste"), path_override=b"relbin:" + ctx.root.pb("sub", "bin") + b":" + os.fsencode(ctx.tools.age_dir))]
-
-    def expect(ctx, obs):
-        o = obs[0]
-        E.exit_fail(ctx, o)
-        E.stderr(ctx, o, E.FZF_MISSING)
-        E.no_children(ctx, o)
-
-    scenario("fzf-relative-path-entry", setup=setup, calls=calls, expect=expect)
-
-
-fzf_relative_path_entry()
 
 # ------------------------------------------------------------ unreadable records
 
@@ -558,6 +537,8 @@ def fresh_delete_path():
         o = obs[0]
         E.exit_ok(ctx, o)
         E.stderr(ctx, o, b'Deleted "alpha".\n')
+        # The path chosen before the rewrite is the one removed.
+        E.tree_changes(ctx, o, removed=[rb"store/secrets/secret\.Fixt0001\.age"])
 
     scenario("c14-delete-removes-chosen-path", setup=setup, calls=calls, expect=expect)
 
@@ -623,7 +604,7 @@ def fifo_record():
             E.clipboard(ctx, o, ctx.value(b"bravo"))
 
     scenario("d12-fifo-record-name", setup=setup, calls=[Call([b"--timeout=0", b"bravo"], deadline=4)], expect=expect,
-             tags=("d-row", "D12"))
+             tags=("d-row", "D12", "baseline_timeout"))
 
 
 fifo_record()

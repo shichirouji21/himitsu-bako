@@ -35,6 +35,35 @@ started=no
 hb_say "  prologue -> exit $st; message: $(cat "$S/prologue.msg" 2>/dev/null); next step ran: $started"
 [ "$st" = 1 ] && [ "$started" = no ] || ok=0
 
+hb_say "-- control 6: the list was loaded and holds every essential entry (expected: ${#HB_HOST_PATHS[@]} > 0)"
+hb_say "  host paths: ${HB_HOST_PATHS[*]}"
+[ "${#HB_HOST_PATHS[@]}" -gt 0 ] || ok=0
+
+hb_say "-- control 7: an emptied list refuses (expected: exit 1, 'list is empty')"
+msg=$(HB_HOST_PATHS=(); hb_safe9); st=$?
+hb_say "  hb_safe9 with HB_HOST_PATHS=() -> exit $st: $msg"
+[ "$st" = 1 ] && [ "$msg" = "SAFE-9 refused: the host path list is empty or missing" ] || ok=0
+
+hb_say "-- control 8: a list without an essential entry refuses (expected: exit 1, 'lacks /run/user')"
+msg=$(HB_HOST_PATHS=(/home /root /run/current-system /usr/bin /tmp/.X11-unix); hb_safe9); st=$?
+hb_say "  hb_safe9 without /run/user -> exit $st: $msg"
+[ "$st" = 1 ] && [ "$msg" = "SAFE-9 refused: the host path list lacks /run/user" ] || ok=0
+
+hb_say "-- control 9: the builder is isolated: pass recorded by this shell, PID 1 (expected: yes)"
+if hb_isolated; then hb_say "  hb_isolated: yes (pid $$, pass recorded by $HB_SAFE9_PASSED)"; else hb_say "  hb_isolated: NO"; ok=0; fi
+
+hb_say "-- control 10: without a recorded pass, begin, stop, sweep and listing refuse and act on nothing (expected: exit 1 each)"
+sleep 60 &
+victim=$!
+hb_track "$victim"
+st_begin=$(HB_SAFE9_PASSED=; ( hb_begin x y ) >/dev/null 2>&1; echo $?)
+st_stop=$(HB_SAFE9_PASSED=; hb_stop "$victim" victim >/dev/null 2>&1; echo $?)
+st_procs=$(HB_SAFE9_PASSED=; hb_procs >/dev/null 2>&1; echo $?)
+st_clean=$(HB_SAFE9_PASSED=; HB_CLEANED=; hb_cleanup >/dev/null 2>&1; echo $?)
+alive=no; hb_alive "$victim" && alive=yes
+hb_say "  hb_begin -> $st_begin; hb_stop -> $st_stop; hb_procs -> $st_procs; hb_cleanup -> $st_clean; the process they were given still alive: $alive"
+[ "$st_begin" = 1 ] && [ "$st_stop" = 1 ] && [ "$st_procs" = 1 ] && [ "$st_clean" = 1 ] && [ "$alive" = yes ] || ok=0
+
 if [ "$ok" = 1 ]; then
   hb_say "VERDICT safe9-refusal: the check passes in this sandbox and refuses a reachable path (exit status 1 captured above)"
 else

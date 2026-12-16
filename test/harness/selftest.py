@@ -46,7 +46,16 @@ def main():
     second = {n: run(cat[n], "-det") for n in names}
     same = True
     for n in names:
-        for i, (x, y) in enumerate(zip(first[n].observations, second[n].observations)):
+        r1, r2 = first[n], second[n]
+        if r1.error or r2.error or r1.failures or r2.failures:
+            same = False
+            print("     %s did not run cleanly: %r" % (n, (r1.error or r2.error or r1.failures or r2.failures)))
+            continue
+        if not r1.observations or len(r1.observations) != len(r2.observations):
+            same = False
+            print("     %s observation lists differ in length: %d vs %d" % (n, len(r1.observations), len(r2.observations)))
+            continue
+        for i, (x, y) in enumerate(zip(r1.observations, r2.observations)):
             d = compare.compare(x, y)
             if d:
                 same = False
@@ -91,18 +100,56 @@ def main():
     r = run(wrong)
     control("a wrong expectation fails", bool(r.failures) and not r.error, repr(r.failures[:1]))
 
-    # 5. SAFE-9 refuses outside an isolated build (this machine is not one).
+    # 5. SAFE-9: refuses outside an isolated build, naming the first reachable host path.
+    first_reachable = next((p for p in sandbox.HOST_PATHS if os.path.lexists(p)), None)
     try:
         sandbox.safe9_check()
         control("SAFE-9 refuses outside an isolated build", False, "no refusal")
     except sandbox.Refusal as e:
-        control("SAFE-9 refuses outside an isolated build", True, str(e))
-    # ... and refuses an extra path that exists.
+        control("SAFE-9 refuses outside an isolated build, naming %s" % first_reachable,
+                e.clause == "safe9-reachable" and first_reachable is not None and (" %s " % first_reachable) in str(e), str(e))
+    for label, kw, clause in (("an empty list", dict(paths=()), "safe9-list"),
+                              ("a list without /run/user", dict(paths=tuple(p for p in sandbox.HOST_PATHS if p != "/run/user")), "safe9-list")):
+        try:
+            sandbox.safe9_check(**kw)
+            control("SAFE-9 refuses " + label, False, "no refusal")
+        except sandbox.Refusal as e:
+            control("SAFE-9 refuses " + label, e.clause == clause, str(e))
+    control("no SAFE-9 pass is recorded in this process", not sandbox.safe9_passed())
+    # Class-I scenarios, runs without SAFE-4 and scenarios for another machine are refused here.
+    ci = Scenario("selftest-class-i", setup, lambda ctx: [Call([b"--version"], skip_safe4=True)], expect_ok,
+                  tags=("class_i", "stub"))
     try:
-        sandbox.safe9_check(extra=(work,))
-        control("SAFE-9 refuses an extra reachable path", False)
-    except sandbox.Refusal:
-        control("SAFE-9 refuses an extra reachable path", True)
+        run(ci)
+        control("a class-I scenario is refused without SAFE-9", False, ci.name)
+    except sandbox.Refusal as e:
+        control("a class-I scenario is refused without SAFE-9", e.clause == "class-i", str(e))
+    nosafe = Scenario("selftest-skip-safe4", setup, lambda ctx: [Call([b"--version"], skip_safe4=True)], expect_ok,
+                      tags=("stub",))
+    r = run(nosafe)
+    control("a run without SAFE-4 is refused without SAFE-9", bool(r.error) and "[class-i]" in r.error, (r.error or "")[-120:])
+    other = "linux" if core.MACHINE == "darwin" else "darwin"
+    wrong_machine = Scenario("selftest-other-machine", setup, lambda ctx: [Call([b"--version"])], expect_ok,
+                             machines=(other,), tags=("stub",))
+    try:
+        run(wrong_machine)
+        control("a scenario for another machine is refused", False)
+    except sandbox.Refusal as e:
+        control("a scenario for another machine is refused", e.clause == "machine", str(e))
+
+    # 5b. A scenario without expectations is rejected; an empty selection fails.
+    from hbh import catalogue as catmod
+    try:
+        catmod.scenario("selftest-no-expectations", calls=[Call([b"--version"])])
+        control("a scenario without expectations is rejected", False)
+    except ValueError:
+        control("a scenario without expectations is rejected", True)
+    import subprocess
+    here = os.path.dirname(os.path.abspath(__file__))
+    p = subprocess.run([sys.executable, "-I", "-B", os.path.join(here, "main.py"), "--rec", a.rec, "--python", a.python,
+                        "--age-dir", a.age_dir, "--baseline", a.baseline, "--work", os.path.join(work, "empty-run"),
+                        "--only", "no-such-scenario-xyz"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={})
+    control("a run in which no scenario ran exits non-zero", p.returncode != 0, p.stdout.decode().strip()[-80:])
 
     # 6. The catalogue's own controls hold: SAFE-4 refusals, the leak detector
     #    red on the baseline's temp file, the never-offered fzf line.
@@ -110,9 +157,37 @@ def main():
         r = run(cat[n])
         control("catalogue control " + n, not r.failures and not r.error, repr((r.failures or [r.error])[:1]))
 
-    # 7. A leftover process is reported (the e7 control kills the cleaner it left).
+    # 6b. Each refusal control fails when its own clause is switched off.
+    for n in sorted(k for k, sc in cat.items() if "expect_refusal" in sc.tags):
+        clause = next(t.split(":", 1)[1] for t in cat[n].tags if t.startswith("clause:"))
+        sandbox.DISABLED_CLAUSES.add(clause)
+        try:
+            r = run(cat[n], "-mut")
+        finally:
+            sandbox.DISABLED_CLAUSES.discard(clause)
+        ran_stub = any("refused" not in o for o in r.observations)
+        control("%s fails without clause %s" % (n, clause), bool(r.failures) and ran_stub, repr(r.failures[:1]))
+
+    # 7. Processes and secrets the scenario did not declare are failures.
     r = run(cat["e7-control-baseline-tmpfile"], "-leftover")
     control("a process left behind is detected", bool(r.observations[0]["leftovers"]), "")
+    untagged = Scenario("selftest-untagged-leftover", setup,
+                        lambda ctx: [Call([b"--timeout=0", b"alpha"], tools={"pbcopy": {"default": {"do": "fork_keep", "seconds": 20}}})],
+                        expect_ok)
+    r = run(untagged)
+    control("an untagged leftover process fails the scenario", any("processes left behind" in f for f in r.failures), repr(r.failures[:1]))
+    clean = Scenario("selftest-clean-env-child", setup,
+                     lambda ctx: [Call([b"--timeout=0", b"alpha"], tools={"pbcopy": {"default": {"do": "fork_clean_env", "seconds": 20}}})],
+                     expect_ok)
+    r = run(clean)
+    found = r.observations[0]["leftovers"] if r.observations else []
+    control("a child without the run's environment markers is still accounted for (by session)",
+            any("time.sleep" in " ".join(l["argv"]) for l in found) and not r.observations[0]["survivors"],
+            repr([l["argv"] for l in found]))
+    secret = Scenario("selftest-untagged-secret-hit", setup,
+                      lambda ctx: [Call([b"--timeout=30", b"alpha"], settle=0.3)], expect_ok)
+    r = run(secret)
+    control("an untagged secret hit fails the scenario", any("secret material found" in f for f in r.failures), repr(r.failures[:1]))
     print("%d controls, %d failed" % (len(results), results.count(False)))
     return 0 if all(results) else 1
 
