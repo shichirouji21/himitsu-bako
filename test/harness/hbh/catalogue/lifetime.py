@@ -120,12 +120,26 @@ for label, argv, stdin, tool, prefix in HELD:
 
 # ------------------------------------------------------------ a signal at the very start
 
-def at_start(sig, runs=40, step_s=0.0001):
-    """The signal sent during start-up, call k at k * 0.1 ms after the launch
-    (0 to 4 ms: before the runtime, while it starts, before and after the
-    program's handlers): it ends by that signal and prints nothing (C2),
-    whatever stage it meets (GHC's runtime has its own SIGINT handler until
-    the program replaces it)."""
+# Hold #43 (Operator): a SIGINT while GHC's runtime is still starting, before
+# any code of the program runs, ends the port with status 252 and the
+# runtime's line. PENDING: that outcome fails until the hold is released. If
+# it is released with A (row D18): set D18 = True, which accepts exactly that
+# outcome here (and exempts exactly that line from INV-07 in this scenario)
+# and tags the scenario for the ledger. Port only, like the other lifetime
+# witnesses: how far each binary gets before a signal is timing, not
+# behaviour (1.1.0, signalled 0.175 ms after launch, can still write the
+# clipboard before its handler ends it), so the two are not compared.
+D18 = False
+RUNTIME_LINE = b"himitsu-bako: interrupted\n"
+
+
+def at_start(sig, runs, step_s):
+    """The signal sent during start-up, call k at k * step_s after the launch
+    (before the runtime, while it starts, before and after the program's
+    handlers). Each run must end by the signal with nothing printed, at
+    whatever stage it was; or, for SIGINT only, during the runtime's own
+    start-up: status 252 and exactly the runtime's line, with nothing
+    started. Anything else fails."""
     def kill_after(delay):
         def fn(pid):
             end = time.monotonic() + delay
@@ -135,19 +149,39 @@ def at_start(sig, runs=40, step_s=0.0001):
         return fn
 
     def expect(ctx, obs):
+        counts = {"signal": 0, "runtime-252": 0}
         for i, o in enumerate(obs):
-            E.status(ctx, o, "signal", int(sig), i)
-            E.stderr(ctx, o, b"", i)
             E.stdout(ctx, o, b"", i)
             E.no_pending(ctx, o, i)
+            E.unchanged(ctx, o, i)
+            if o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
+                o["startup_outcome"] = "signal"
+            elif (sig == signal.SIGINT and o["status"] == ["exit", 252]
+                  and o["stderr"] == RUNTIME_LINE):
+                o["startup_outcome"] = "runtime-252"
+                E.no_children(ctx, o, i)
+                if not D18:
+                    ctx.fail("call %d: the start-up SIGINT window (hold #43, PENDING): status 252 and %r" % (i, RUNTIME_LINE))
+            else:
+                ctx.fail("call %d: status %r, stderr %r: neither the end by the signal nor the runtime's start-up line"
+                         % (i, o["status"], o["stderr"]))
+                continue
+            counts[o["startup_outcome"]] += 1
+        ctx.notes["startup_outcomes"] = counts
+        if obs:
+            obs[0]["startup_outcomes"] = counts
 
     scenario("lt-signal-at-start-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(),
              calls=[Call([b"--timeout=0", b"alpha"], steps=[Step("call_pid", kill_after(k * step_s))]) for k in range(runs)],
-             expect=expect, sides=PORT, tags=("C2", "lifetime"))
+             expect=expect, sides=PORT,
+             tags=("C2", "lifetime") + (("d18-line", "d-row", "D18") if D18 and sig == signal.SIGINT else ()))
 
 
-for sig in SIGS:
-    at_start(sig)
+# SIGINT densely (240 runs, every 25 us over 6 ms), so that the runtime's
+# window is met in every run of the suite; SIGTERM and SIGHUP over 4 ms.
+at_start(signal.SIGINT, 240, 0.000025)
+at_start(signal.SIGTERM, 40, 0.0001)
+at_start(signal.SIGHUP, 40, 0.0001)
 
 
 # ------------------------------------------------------------ the seeded random series (L-4)

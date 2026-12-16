@@ -648,6 +648,9 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 for t in pending_cleaner_problems(o, ctx):
                     ctx.fail("call %d: %s" % (i, t))
                 for t in ghc_exception_text(o["stderr"]):
+                    # D18 (if released by hold #43): exactly the runtime's start-up line, in its witness only.
+                    if "d18-line" in sc.tags and o["stderr"] == b"himitsu-bako: interrupted\n":
+                        continue
                     ctx.fail("call %d: GHC exception text on stderr: %r" % (i, t))
                 if "identity_changes" not in sc.tags:
                     for t in identity_touched(o):
