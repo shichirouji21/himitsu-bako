@@ -137,6 +137,7 @@ class Call:
     before: Callable | None = None  # harness action before the call's own snapshot (E7 (1) locks the world)
     dead_stdout: bool = False  # D12: stdout's reader gone before the start
     dead_stderr: bool = False
+    full_stderr: bool = False  # stderr's pipe full before the start (V-1: the notice blocks)
     broken: tuple = ()  # substitutes installed with an interpreter that does not exist (a start that fails)
     raw_env: tuple = ()  # extra environment entries passed verbatim through hb-envexec (PD-10)
     ignore_signals: tuple = ()  # signals the binary inherits as ignored
@@ -442,6 +443,9 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
     # identity.txt may be a link: whatever it resolves to is where the key is.
     ident_file = os.path.join(store_dir, b"identity.txt")
     exclude = {ident_file, os.path.realpath(ident_file), root.pb("sub", "clipboard")}
+    # ... and the substitute writer's own staging file of that clipboard (clipboard.new.<pid>), which a
+    # writer stopped between its write and its rename leaves behind: the harness's file, not the binary's.
+    exclude |= {os.path.join(root.pb("sub"), n) for n in os.listdir(root.pb("sub")) if n.startswith(b"clipboard.new.")}
     extra = {"stdout": result.stdout, "stderr": result.stderr, "tty": result.tty}
     for i, p in enumerate(result.pending):
         # Processes still alive at the binary's exit: their arguments and environment.
@@ -620,6 +624,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                                     allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4,
                                     trace=root.p("sub", "trace.txt") if call.trace else None,
                                     dead_stdout=call.dead_stdout, dead_stderr=call.dead_stderr, raw_env=call.raw_env,
+                                    full_stderr=call.full_stderr,
                                     ignore_signals=call.ignore_signals)
             if call.trace and os.path.exists(root.p("sub", "trace.txt")):
                 os.remove(root.p("sub", "trace.txt"))

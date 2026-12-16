@@ -272,5 +272,21 @@
     "SigCgt:\t0000000000000000": ""
    }
   }
+ },
+ {
+  "row": "D15",
+  "scenario": "^c12-backend-wl-clears$",
+  "why": "the reveal's wl-copy writing a non-empty secret gets TMPDIR = the runtime directory; the cleaner's clear (empty content) does not, on both sides",
+  "child": {
+   "tool": "wl-copy",
+   "key": "env_delta",
+   "baseline": [],
+   "port": [
+    "~TMPDIR"
+   ],
+   "where": {
+    "parent_is_binary": true
+   }
+  }
  }
 ]

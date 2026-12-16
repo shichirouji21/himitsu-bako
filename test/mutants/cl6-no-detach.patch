@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Cleaner.hs
++++ b/src/HimitsuBako/Shell/Cleaner.hs
+@@ -63,7 +63,7 @@
+             _ <- try (hClose h) :: IO (Either IOException ())
+             stopOne sp c
+             pure (Left (BC.pack "write |1: " <> ioCause (show (e :: IOException))))
+-          Right () -> detach sp c >> pure (Right ())
++          Right () -> pure (Right ())
+ 
+ readAll :: [ByteString] -> IO ByteString
+ readAll acc = do

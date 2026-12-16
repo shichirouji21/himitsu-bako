@@ -54,6 +54,15 @@ def main():
         sys.stdout.flush()
         os._exit(code)
 
+    term_exit = action.get("term_exit")
+    if term_exit is not None:
+        # A tool that, asked to stop, waits a moment and then reports success (V-2).
+        def on_term(signum, frame):
+            time.sleep(term_exit.get("after_ms", 0) / 1000.0)
+            out.update(exit=term_exit.get("code", 0), term_exit=True, t_end=time.time())
+            write_out(record, out)
+            os._exit(term_exit.get("code", 0))
+        signal.signal(signal.SIGTERM, on_term)
     hold = action.get("hold")
     if hold:
         do_hold(sub, hold, call, out, record)

@@ -56,6 +56,7 @@ class Invocation:
     ignore_signals: tuple = ()  # signals ignored on entry (inherited SIG_IGN), e.g. SIGCHLD
     dead_stdout: bool = False  # the read end of stdout is closed before the start (D12)
     dead_stderr: bool = False
+    full_stderr: bool = False  # stderr's pipe is full before the start: the first write blocks until drained
 
 
 @dataclass
@@ -113,6 +114,21 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         stdin_arg = in_r
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
+    prefill = 0
+    if inv.full_stderr:
+        # Fill the pipe, then give the child a blocking end (the flag is the
+        # open file's): its first write to stderr blocks until a drain_stderr
+        # step (or the end) starts reading. The filler is stripped below.
+        os.set_blocking(err_w, False)
+        try:
+            while True:
+                prefill += os.write(err_w, b"#" * 4096)
+        except BlockingIOError:
+            pass
+        os.set_blocking(err_w, True)
+    # A duplicate of stdin's read end, kept only to ask how much of what was
+    # sent has not been read yet (step stdin_drained); never read from.
+    probe = os.dup(in_r) if in_r is not None and in_w is not None else None
     # D12: a stdout or stderr whose reader is gone before the start (writes fail with EPIPE).
     if inv.dead_stdout:
         os.close(out_r)
@@ -199,10 +215,16 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             else:
                 sel.unregister(fd)
 
+    held_err = err_r if (inv.full_stderr and err_r in streams) else None
+
+    def watch(fd):
+        os.set_blocking(fd, False)
+        sel.register(fd, selectors.EVENT_READ)
+
     try:
         for fd in list(streams):
-            os.set_blocking(fd, False)
-            sel.register(fd, selectors.EVENT_READ)
+            if fd != held_err:
+                watch(fd)
         if master is not None:
             os.set_blocking(master, False)
             sel.register(master, selectors.EVENT_READ)
@@ -235,6 +257,18 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                     if step.kind == "send_stdin":
                         pending_in += step.arg
                         done = True
+                    elif step.kind == "drain_stderr":
+                        if held_err is not None:
+                            watch(held_err)
+                            held_err = None
+                        done = True
+                    elif step.kind == "stdin_drained":
+                        # Everything sent was written, stdin is closed, and the binary has read it all.
+                        left = bytearray(4)
+                        if probe is not None:
+                            fcntl.ioctl(probe, termios.FIONREAD, left)
+                        done = (stdin_fd is None and not pending_in and probe is not None
+                                and struct.unpack("i", bytes(left))[0] == 0)
                     else:
                         done = _try_step(step, proc, root, err, tty, master)
                 except StepFailed as e:
@@ -263,6 +297,9 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                     status = ("timeout", None)
                     exited_at, ended_wall = time.monotonic(), time.time()
             if status is not None:
+                if held_err is not None:
+                    watch(held_err)
+                    held_err = None
                 if not sel.get_map():
                     break
                 if time.monotonic() - exited_at > inv.drain_after_exit:
@@ -287,6 +324,8 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             sel.unregister(key.fd)
         sel.close()
         close_stdin()
+        if probe is not None:
+            os.close(probe)
         for fd in [f for f, dead in ((out_r, inv.dead_stdout), (err_r, inv.dead_stderr), (master, False)) if not dead]:
             if fd is not None:
                 try:
@@ -297,6 +336,10 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         pending, leftovers, survivors = account(root, proc.pid, settle=settle if status is not None else 0.0,
                                                 grace=pending_grace if status is not None else 0.0, lost=lost)
     elapsed = (exited_at or time.monotonic()) - started
+    if prefill:
+        if bytes(err[:prefill]) != b"#" * prefill:
+            step_failures.append("full_stderr: the filler did not come back intact")
+        err = err[prefill:]
     return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, ended_wall or time.time(),
                   pipes_held, step_failures, pending, leftovers, survivors, stdio_ids, lost)
 

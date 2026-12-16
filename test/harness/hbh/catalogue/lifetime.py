@@ -16,6 +16,7 @@ import time
 
 from . import scenario
 from .. import core
+from .. import procs
 from ..core import Call, sha
 from ..runner import Step
 from .. import expect as E
@@ -56,6 +57,14 @@ def recovered_set(o):
                      for r in o["recovered"].values() if "name_hex" in r)
 
 
+def age_started(ctx):
+    """An until-step: an age child of this call has started (its record exists)."""
+    def fn(pid):
+        d = ctx.path("sub", "records")
+        return any(n.endswith("-age.rec") for n in os.listdir(d))
+    return fn
+
+
 def age_held(**kw):
     return {"age": {"steps": {"decrypt": {"default": kw}}}}
 
@@ -83,11 +92,16 @@ for first, second in ((signal.SIGTERM, signal.SIGTERM), (signal.SIGINT, signal.S
     def expect(ctx, obs, first=first):
         clean_end(ctx, obs[0], first)
         E.unchanged(ctx, obs[0])
+        if not [c for c in obs[0]["children"] if c["tool"] == "age"]:
+            ctx.fail("no age child was recorded: the signals did not meet the stage they test")
 
     scenario("lt-second-signal-%s-then-%s" % (first.name.lower(), second.name.lower()), setup=setup,
-             calls=[Call([b"--timeout=0", b"alpha"], tools=age_held(do="hang_ignore_term"),
-                         steps=[Step("sleep", 1.0), Step("signal", int(first)), Step("sleep", 0.3),
-                                Step("signal", int(second), optional=True)])],
+             calls=lambda ctx, first=first, second=second: [Call(
+                 [b"--timeout=0", b"alpha"], tools=age_held(do="hang_ignore_term"),
+                 # V-3: the first signal once an age child is running (it ignores SIGTERM, so the
+                 # cleanup takes more than a second); the second 0.3 s later, inside that cleanup.
+                 steps=[Step("until", age_started(ctx), timeout=30), Step("signal", int(first)), Step("sleep", 0.3),
+                        Step("signal", int(second), optional=True)])],
              expect=expect, sides=PORT, tags=("C2", "A7", "lifetime"))
 
 
@@ -177,6 +191,52 @@ at_start(signal.SIGTERM, 40, 0.0001)
 at_start(signal.SIGHUP, 40, 0.0001)
 
 
+# ------------------------------------------------------------ a signal at the very end
+
+def at_end(sig, runs=120, step_s=0.00005):
+    """V-5: the signal sent around the command's own end. The writer is
+    held; once released, call k sends the signal k * 50 us later (0 to 6 ms:
+    while the writer ends, while the command cleans up and exits). A process
+    still alive when signalled ends by that signal; one already ended has
+    status 0. Nothing else, and never a signal swallowed."""
+    def release_then_signal(ctx, k):
+        def fn(pid):
+            with open(ctx.path("sub", "release", "held"), "wb"):
+                pass
+            # the writer ends promptly once released; then wait k steps
+            end = time.monotonic() + k * step_s
+            while time.monotonic() < end:
+                pass
+            ctx.notes.setdefault("alive", {})[k] = procs.alive(pid)
+            os.kill(pid, int(sig))
+        return fn
+
+    def calls(ctx):
+        return [Call([b"--timeout=0", b"alpha"], tools={"pbcopy": {"default": {"hold": "held"}}},
+                     steps=[Step("wait_hold", "held"), Step("call_pid", release_then_signal(ctx, k))])
+                for k in range(runs)]
+
+    def expect(ctx, obs):
+        counts = {"by-signal": 0, "ended-before": 0}
+        for k, o in enumerate(obs):
+            alive = ctx.notes.get("alive", {}).get(k)
+            if alive and o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
+                counts["by-signal"] += 1
+            elif alive is False and o["status"] == ["exit", 0]:
+                counts["ended-before"] += 1
+            else:
+                ctx.fail("call %d: alive when signalled: %r, status %r, stderr %r" % (k, alive, o["status"], o["stderr"]))
+            E.no_pending(ctx, o, k)
+        obs[0]["end_outcomes"] = counts
+
+    scenario("lt-signal-at-end-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(), calls=calls,
+             expect=expect, sides=PORT, tags=("C2", "lifetime", "serial"))
+
+
+for sig in SIGS:
+    at_end(sig)
+
+
 # ------------------------------------------------------------ the seeded random series (L-4)
 #
 # Delays are drawn against this machine's own timing: a "timeline" case first
@@ -195,7 +255,7 @@ at_start(signal.SIGHUP, 40, 0.0001)
 SEED = 20261216
 CASES = 36
 STAGES = ("before-children", "children", "after-last-child", "normal-end",
-          "t1-start-failed", "t2-handoff", "t4-after-notice")
+          "t1-start-failed", "t2-handoff", "t4-after-detach")
 TIMELINE = {
     # label: (reference argv, reference stdin, argv, stdin, tools, normal stderr, saved name or None, timeout)
     "save-new": ([b"-s"], b"refname\n", [b"-s"], b"newname\n", {}, b'Secret name: Saved "newname".\n', b"newname", 0),
@@ -223,10 +283,21 @@ def send_at(ctx, delay, sigs, gap):
         while time.monotonic() < t_end:
             pass
         ctx.notes["sig_wall"] = time.time()
+        # V-5: whether the process had already ended (the runner has not reaped it
+        # yet, so an ended one is a zombie) when the first signal was sent.
+        ctx.notes["alive_at_send"] = procs.alive(pid)
         os.kill(pid, int(sigs[0]))
         if len(sigs) > 1:
             time.sleep(gap)
             os.kill(pid, int(sigs[1]))
+    return fn
+
+
+def mark_and_signal(ctx, sig):
+    """A step: note whether the process is alive, then signal it."""
+    def fn(pid):
+        ctx.notes["alive_at_send"] = procs.alive(pid)
+        os.kill(pid, int(sig))
     return fn
 
 
@@ -236,8 +307,12 @@ def own_children(o):
 
 def classify(ctx, o, ref):
     """The stage a timeline case reached, from its own observation."""
+    if o.get("d18"):
+        return "d18"  # D18's outcome: counted apart, not a stage
     if o["status"] == ["exit", 0]:
         return "normal-end"
+    if o["status"] == ["signal", ctx.notes["first"]] and o["pending"] and NOTICE2 not in o["stderr"]:
+        return "t4-after-detach"
     t_sig = ctx.notes.get("sig_wall", 0) - o["started_wall"]
     mine = [t for t, _ in own_children(o) if t <= t_sig]
     if not mine:
@@ -251,6 +326,11 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     if ctx.notes["first"] == int(signal.SIGINT) and core.d18_outcome(o):
         o["d18"] = True  # the runtime's start-up window (D18): nothing happened
         return
+    # V-5: a process still alive when signalled must end by that signal.
+    if ctx.notes.get("alive_at_send") and o["status"] == ["exit", 0]:
+        ctx.fail("the process was alive when the signal was sent, yet it ended with status 0 (a swallowed signal)")
+    if ctx.notes.get("alive_at_send") is False and o["status"] != ["exit", 0]:
+        ctx.fail("the process had already ended when the signal was sent, yet its status is %r" % o["status"])
     E.stdout(ctx, o, b"")
     if o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
         ctx.fail("status %r: neither a normal end nor the first signal %s" % (o["status"], ctx.notes["first"]))
@@ -261,10 +341,14 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
         ctx.fail("store after the signal is neither the old one nor the complete new one: %r" % sorted(got))
     if leftovers_of_ours(ctx, o):
         ctx.fail("temporary files left: %r" % leftovers_of_ours(ctx, o))
-    if o["stderr"] == NOTICE2:
-        # After the notice the cleaner is detached: it survives and clears (CL2).
+    cleaner = [p for p in o["pending"] if p["argv"][1:] == ["--internal-clipboard-cleaner"]]
+    if o["stderr"] == NOTICE2 or cleaner:
+        # The cleaner was detached (the notice printed, or the signal came between the
+        # detachment and the notice): it survives and clears (CL2).
         if not o["clipboard_writes"] or o["clipboard_writes"][-1]["len"] != 0:
-            ctx.fail("the notice was printed but the clipboard was not cleared: %r" % o["clipboard_writes"])
+            ctx.fail("the cleaner was detached but the clipboard was not cleared: %r" % o["clipboard_writes"])
+        if [p for p in o["pending"] if p not in cleaner]:
+            ctx.fail("processes other than the cleaner pending: %r" % [p["argv"] for p in o["pending"] if p not in cleaner])
     else:
         E.no_pending(ctx, o)
 
@@ -333,10 +417,12 @@ def cleaner_case(i, kind, sig, offset):
             from .cleaner import resume_cleaner, stop_cleaner
             return [Call([b"--timeout=30", b"big"], deadline=90, settle=4, after_exit=resume_cleaner(ctx),
                          steps=[Step("call_pid", stop_cleaner(ctx)), Step("sleep", offset), Step("signal", int(sig))])]
-        if kind == "t4-after-notice":
-            return [Call([b"--timeout=2", b"s17"], deadline=60, settle=7,
-                         steps=[Step("wait_stderr", rb"Clipboard will be cleared"), Step("sleep", offset),
-                                Step("signal", int(sig), optional=True)])]
+        if kind == "t4-after-detach":
+            # V-1: the notice blocks in a full stderr pipe, so the parent stays alive, detached.
+            from .cleaner import cleaner_started
+            return [Call([b"--timeout=2", b"s17"], deadline=60, settle=7, full_stderr=True,
+                         steps=[Step("until", cleaner_started(ctx), timeout=30), Step("sleep", 0.3 + offset),
+                                Step("call_pid", mark_and_signal(ctx, sig))])]
 
         def unexecutable():
             for n in os.listdir(ctx.path("sub", "exe")):
@@ -362,9 +448,11 @@ def cleaner_case(i, kind, sig, offset):
             if o["leftovers"]:
                 ctx.fail("a cleaner was left: %r" % [p["argv"] for p in o["leftovers"]])
             stage = "t2-handoff" if ctx.notes.get("stopped") and o["status"] == ["signal", int(sig)] else None
-        elif kind == "t4-after-notice":
-            E.stderr(ctx, o, NOTICE2)
-            stage = "t4-after-notice"
+        elif kind == "t4-after-detach":
+            E.status(ctx, o, "signal", int(sig))
+            E.stderr(ctx, o, b"")
+            if o["pending"] and o["clipboard_writes"] and o["clipboard_writes"][-1]["len"] == 0:
+                stage = "t4-after-detach"
         else:
             if o["stderr"].startswith(b"Warning: could not schedule clipboard clear: fork/exec "):
                 stage = "t1-start-failed"
@@ -391,7 +479,7 @@ for _k in range(24):
     # stage on the slower machine; windows 0, 1 and 3 one case in six each.
     timeline_case(_i, _label, _sigs, (0, 1, 2, 3, 2, 2)[_k % 6], _rng.random(), round(_rng.uniform(0.0, 0.2), 3))
     _i += 1
-for _kind, _n, _span in (("t1-start-failed", 4, 0.02), ("t2-handoff", 4, 0.3), ("t4-after-notice", 4, 0.005)):
+for _kind, _n, _span in (("t1-start-failed", 4, 0.02), ("t2-handoff", 4, 0.3), ("t4-after-detach", 4, 0.2)):
     for _ in range(_n):
         cleaner_case(_i, _kind, _rng.choice(SIGS), round(_rng.uniform(0.0, _span), 4))
         _i += 1

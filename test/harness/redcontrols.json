@@ -144,6 +144,10 @@
   {
    "scenario": "lt-signal-during-discovery-24-sigint",
    "failure": "processes (alive after exit|left behind)"
+  },
+  {
+   "scenario": "cl6-t0-closed-spawner-refuses-cleaner",
+   "failure": "processes alive after exit"
   }
  ],
  "a7-sigchld-not-restored": [
@@ -230,6 +234,16 @@
   {
    "scenario": "cl6-t1-start-fails",
    "failure": "stderr"
+  }
+ ],
+ "cl6-no-detach": [
+  {
+   "scenario": "cl6-t4-signal-to-detached-parent-sigterm",
+   "failure": "expected the detached cleaner pending"
+  },
+  {
+   "scenario": "c12-clears-after-timeout",
+   "failure": "clipboard writes"
   }
  ]
 }

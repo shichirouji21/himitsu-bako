@@ -123,8 +123,10 @@ def _rewrite(na: dict, e: dict) -> bool:
 
 def _child(na: dict, e: dict) -> bool:
     c, hit = e["child"], False
+    where = c.get("where", {})  # e.g. {"parent_is_binary": true}: only the command's own child, not the cleaner's
     for ch in na["children"]:
-        if ch["tool"] == c["tool"] and ch.get(c["key"]) == c["baseline"]:
+        if (ch["tool"] == c["tool"] and ch.get(c["key"]) == c["baseline"]
+                and all(ch.get(k) == v for k, v in where.items())):
             ch[c["key"]] = c["port"]
             hit = True
     return hit

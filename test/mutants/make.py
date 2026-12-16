@@ -112,6 +112,10 @@ M = {
         (C, """            got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)""",
             """            got <- readClipboard sp rpath (backendArgs rb) Nothing"""),
         (C, """      _ <- timeout (toolsBudgetMs * 1000) $ do""", """      _ <- fmap Just $ do""")],
+    # CL2, t4 (V-1): the cleaner is never detached, so the command's cleanup ends it.
+    "cl6-no-detach": [(C,
+        """          Right () -> detach sp c >> pure (Right ())""",
+        """          Right () -> pure (Right ())""")],
     # CL6: the notice printed before the handoff is complete.
     "cl6-notice-before-handoff": [(A,
         """    scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""",

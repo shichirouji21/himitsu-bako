@@ -29,7 +29,7 @@ import Control.Monad (forM_, forever, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hPut)
 import qualified Data.Set as Set
-import System.Exit (ExitCode (..), exitWith)
+import System.Exit (ExitCode (..))
 import System.IO (Handle)
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigTERM)
@@ -135,7 +135,15 @@ finish lc final code = do
     Just ts -> do
       cleanup lc ts
       r <- try final :: IO (Either IOException ())
-      exitWith (either (const (ExitFailure 1)) (const code) r)
+      let status = either (const (ExitFailure 1)) (const code) r
+      -- A signal delivered just before this point is handled by a thread of
+      -- its own, which the runtime starts a moment later: give it that
+      -- moment. If it comes, it ends the command by the signal (the phase is
+      -- Finishing) and this thread never wakes. Then end at once: during the
+      -- runtime's own shutdown (exitWith) no handler runs, so a signal
+      -- arriving there was lost (lt-signal-at-end). Output is unbuffered.
+      threadDelay 5000
+      exitImmediately status
 
 waitForEnd :: IO a
 waitForEnd = forever (threadDelay 1000000)

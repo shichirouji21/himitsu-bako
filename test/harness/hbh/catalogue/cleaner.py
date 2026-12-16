@@ -188,6 +188,14 @@ bounded("cl4-worst-case", {"pbpaste": {"default": {"delay_ms": 3000}}, "pbcopy":
 
 # ------------------------------------------------------------------ CL5: cancellation during the wait and during a tool
 
+def signal_now(ctx, sig):
+    """A step: send the signal, noting when."""
+    def fn(pid):
+        ctx.notes["sig_wall"] = time.time()
+        os.kill(pid, int(sig))
+    return fn
+
+
 for sig in SIGS:
     def expect(ctx, obs, sig=sig):
         o = obs[0]
@@ -195,13 +203,17 @@ for sig in SIGS:
         E.no_children(ctx, o)
         E.clipboard_writes(ctx, o, [])
         E.no_pending(ctx, o)
-        # Promptly: the signal came about 1 s into a 4 s wait.
-        if o["elapsed"] > 2.5:
-            ctx.fail("the cleaner took %.3f s to end after the signal" % o["elapsed"])
+        # Promptly: ended within 0.5 s of the signal, long before the 20 s deadline.
+        after = o["started_wall"] + o["elapsed"] - ctx.notes.get("sig_wall", 0)
+        o["cl5_end_after_signal"] = round(after, 3)
+        if after > 0.5:
+            ctx.fail("the cleaner ended %.3f s after the signal" % after)
 
+    # V-3: the signal goes only once the cleaner has read its whole handoff (it is then in its wait).
     scenario("cl5-signal-during-wait-%s" % sig.name.lower(), setup=clip_store(SECRET),
-             calls=lambda ctx, sig=sig: [entry(handoff(4000, ctx.value(b"alpha")),
-                                               steps=[Step("sleep", 1.0), Step("signal", int(sig))])],
+             calls=lambda ctx, sig=sig: [entry(handoff(20000, ctx.value(b"alpha")),
+                                               steps=[Step("stdin_drained", timeout=30),
+                                                      Step("call_pid", signal_now(ctx, sig))])],
              expect=expect, sides=PORT, tags=("E8", "CL5"))
 
     def expect_tool(ctx, obs, sig=sig):
@@ -216,6 +228,48 @@ for sig in SIGS:
                                                tools={"pbpaste": {"default": {"hold": "held"}}},
                                                steps=[Step("wait_hold", "held"), Step("signal", int(sig))])],
              expect=expect_tool, sides=PORT, tags=("E8", "CL5"))
+
+
+def pending_cleaner_signalled(sig):
+    """CL5 as a user meets it: the reveal has ended (its notice says the
+    handoff is complete), its cleaner waits; the signal ends it promptly and
+    the clipboard keeps the secret past the deadline."""
+    def after(ctx):
+        def fn():
+            found = [p for p in (procs.info(pid) for pid in procs.all_pids()) if p is not None
+                     and p.argv[1:] == [ARG] and p.exe and p.exe.startswith(ctx.root.b + b"/")]
+            ctx.notes["found"] = len(found)
+            if len(found) != 1:
+                return
+            pid = found[0].pid
+            t = time.monotonic()
+            os.kill(pid, int(sig))
+            while procs.alive(pid) and time.monotonic() - t < 3:
+                time.sleep(0.005)
+            ctx.notes["gone_after"] = round(time.monotonic() - t, 3)
+        return fn
+
+    def expect(ctx, obs):
+        o = obs[0]
+        E.exit_ok(ctx, o)
+        E.stderr(ctx, o, b"Clipboard will be cleared in 2s.\n")
+        if ctx.notes.get("found") != 1:
+            ctx.fail("expected one pending cleaner, found %r" % ctx.notes.get("found"))
+        gone = ctx.notes.get("gone_after")
+        o["cl5_pending_gone_after"] = gone
+        if gone is None or gone > 0.5:
+            ctx.fail("the signalled cleaner took %r s to end" % gone)
+        # Past the deadline (settle), the clipboard still holds the secret.
+        E.clipboard_writes(ctx, o, [ctx.value(b"alpha")])
+        E.clipboard(ctx, o, ctx.value(b"alpha"))
+
+    scenario("cl5-pending-cleaner-signalled-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
+             calls=lambda ctx: [Call([b"--timeout=2", b"alpha"], after_exit=after(ctx), settle=4)],
+             expect=expect, tags=("E8", "CL5"), sides=PORT)
+
+
+for sig in SIGS:
+    pending_cleaner_signalled(sig)
 
 
 # ------------------------------------------------------------------ CL7: overlapping cleaners
@@ -301,9 +355,9 @@ e2e_clears("cl2-parent-stdout-pipe")
 e2e_clears("cl2-terminal-hangup-still-clears", tty=True, tags=("pty",))
 
 
-def t0():
-    """t0: a signal while the writer is held, with a positive timeout: the
-    phase leaves Running, so no cleaner starts and no notice is printed."""
+def c10_failed_write():
+    """C10: a signal while the writer is held ends the writer, the write fails,
+    and no cleaner is ever scheduled (what used to be called t0)."""
     for sig in SIGS:
         def expect(ctx, obs, sig=sig):
             o = obs[0]
@@ -312,11 +366,36 @@ def t0():
             E.no_pending(ctx, o)
             E.clipboard_writes(ctx, o, [])
 
-        scenario("cl6-t0-signal-writer-held-%s" % sig.name.lower(),
+        scenario("c10-no-cleaner-after-failed-write-%s" % sig.name.lower(),
                  setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
                  calls=[Call([b"--timeout=5", b"alpha"], tools={"pbcopy": {"default": {"hold": "held"}}},
                              steps=[Step("wait_hold", "held"), Step("signal", int(sig))])],
-                 expect=expect, sides=PORT, tags=("E8", "CL6"))
+                 expect=expect, sides=PORT, tags=("E8", "C10"))
+
+
+c10_failed_write()
+
+
+def t0(runs=10):
+    """t0 (#54 ruling): no start once the spawner is closed. The writer is held;
+    SIGTERM to the command; the cleanup asks the writer to stop, and it waits
+    300 ms and then reports success, so the main thread goes on to start the
+    cleaner after the spawner was closed: the start is refused, nothing is
+    printed, the command ends by the signal, no cleaner exists. A build whose
+    spawner never closes starts one (l1-spawner-never-closes)."""
+    def expect(ctx, obs):
+        for i, o in enumerate(obs):
+            E.status(ctx, o, "signal", int(signal.SIGTERM), i)
+            E.stderr(ctx, o, b"", i)
+            E.no_pending(ctx, o, i)
+            E.clipboard_writes(ctx, o, [], i)
+
+    scenario("cl6-t0-closed-spawner-refuses-cleaner", setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
+             calls=[Call([b"--timeout=5", b"alpha"],
+                         tools={"pbcopy": {"default": {"hold": "held", "term_exit": {"code": 0, "after_ms": 300}}}},
+                         steps=[Step("wait_hold", "held"), Step("signal", int(signal.SIGTERM))], settle=1)
+                    for _ in range(runs)],
+             expect=expect, sides=PORT, tags=("E8", "CL6"))
 
 
 t0()
@@ -467,21 +546,41 @@ t2("cl6-t2-cleaner-dies-during-handoff", kill_stopped, ("exit", 0),
    rb"\AWarning: could not schedule clipboard clear: [^\n]+\n\Z", "the cleaner killed while the parent writes")
 
 
-def t4():
-    """t4: a signal right after the notice: the cleaner, detached, survives
-    and clears at its deadline. The parent may have ended on its own first."""
-    def expect(ctx, obs):
-        o = obs[0]
-        if o["status"] not in (["exit", 0], ["signal", int(signal.SIGTERM)]):
-            ctx.fail("status %r" % o["status"])
-        E.stderr(ctx, o, b"Clipboard will be cleared in 1s.\n")
-        E.clipboard_writes(ctx, o, [ctx.value(b"alpha"), b""])
+def cleaner_started(ctx):
+    """An until-step: the binary's cleaner exists (a child running the hidden entry)."""
+    def fn(binary_pid):
+        for c in procs.children(binary_pid):
+            p = procs.info(c)
+            if p is not None and p.argv[1:] == [ARG]:
+                ctx.notes["cleaner"] = c
+                return True
+        return False
+    return fn
 
-    scenario("cl6-t4-signal-after-notice", setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
-             calls=[Call([b"--timeout=1", b"alpha"], settle=6,
-                         steps=[Step("wait_stderr", rb"Clipboard will be cleared"),
-                                Step("signal", int(signal.SIGTERM), optional=True)])],
-             expect=expect, sides=PORT, tags=("E8", "CL6"))
+
+def t4():
+    """t4 (V-1): the signal lands while the parent, already detached from its
+    cleaner, is alive: its stderr pipe is full before the start, so its notice
+    blocks. Once the cleaner exists the handoff (a few bytes) is complete
+    within a moment, and the parent stays blocked. Outcome: the command ends by
+    the signal and prints nothing; the cleaner survives and clears at its
+    deadline. A build that does not detach the cleaner loses it to the
+    cleanup (cl6-no-detach)."""
+    for sig in SIGS:
+        def expect(ctx, obs, sig=sig):
+            o = obs[0]
+            E.status(ctx, o, "signal", int(sig))
+            E.stderr(ctx, o, b"")
+            if len(o["pending"]) != 1 or o["pending"][0]["argv"][1:] != ["--internal-clipboard-cleaner"]:
+                ctx.fail("expected the detached cleaner pending, got %r" % [p["argv"] for p in o["pending"]])
+            E.clipboard_writes(ctx, o, [ctx.value(b"alpha"), b""])
+
+        scenario("cl6-t4-signal-to-detached-parent-%s" % sig.name.lower(),
+                 setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
+                 calls=lambda ctx, sig=sig: [Call([b"--timeout=2", b"alpha"], full_stderr=True, settle=7,
+                                                  steps=[Step("until", cleaner_started(ctx), timeout=30),
+                                                         Step("sleep", 0.3), Step("signal", int(sig))])],
+                 expect=expect, sides=PORT, tags=("E8", "CL6"))
 
 
 t4()

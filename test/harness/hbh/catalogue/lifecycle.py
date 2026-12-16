@@ -124,6 +124,38 @@ reveal_clears("c12-timeout-zero-no-cleaner", [b"--timeout=0", b"alpha"], notice=
               expect_writes=lambda ctx: [ctx.value(b"alpha")], children=["pbcopy"])
 
 
+BACKENDS = {
+    # label: (substitutes, environment) choosing that backend on both sides
+    "pb": (("pbcopy", "pbpaste"), {}),
+    "wl": (("wl-copy", "wl-paste"), {"WAYLAND_DISPLAY": "hb-fake-wayland"}),
+    "xclip": (("xclip",), {"DISPLAY": ":1999"}),
+    "xsel": (("xsel",), {"DISPLAY": ":1999"}),
+}
+
+
+def backend_clears(label):
+    """V-9: the cleaner's reader and writer for each backend, compared with
+    1.1.0's (arguments, stdio, environment) at the deadline."""
+    tools, env = BACKENDS[label]
+
+    def expect(ctx, obs):
+        o = obs[0]
+        E.exit_ok(ctx, o)
+        E.stderr(ctx, o, b"Clipboard will be cleared in 1s.\n")
+        E.clipboard_writes(ctx, o, [ctx.value(b"alpha"), b""])
+        late = [c["tool"] for c in o["children"] if not c["parent_is_binary"] and c["tool"] not in ("age", "age-keygen")]
+        if len(late) != 2:
+            ctx.fail("expected the cleaner's reader and writer, got %r" % late)
+
+    scenario("c12-backend-%s-clears" % label, setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
+             calls=[Call([b"--timeout=1", b"alpha"], subst=tools + ("age", "age-keygen"), env=env, settle=6)],
+             expect=expect)
+
+
+for _b in BACKENDS:
+    backend_clears(_b)
+
+
 def empty_secret_cleaner_ends():
     """C-1: with an empty secret both versions schedule a cleaner, and it ends
     at once: a second after the reveal, with a 9 s timeout, none is pending."""
