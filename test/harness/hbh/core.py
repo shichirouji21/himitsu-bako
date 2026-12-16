@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import glob
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import stat
+import subprocess
 import sys
 import time
 import traceback
@@ -20,7 +23,7 @@ from typing import Callable
 
 from . import fixtures, runner, snapshot
 from .sandbox import (FAKE_DISPLAY, Refusal, Root, Tools, base_env, fresh_root, install_substitutes,
-                      remove_tree, require_class_i, set_clipboard, write_config)
+                      remove_tree, require_class_i, safe4_check, set_clipboard, write_config)
 
 
 def sha(data: bytes) -> str:
@@ -225,11 +228,67 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
     }
     if "procsig" in rec:
         view["procsig"] = rec["procsig"]
+    if view["tool"] in ("age", "age-keygen"):
+        # Lifetimes of age children (A6's bound); E3 does not compare age children.
+        oc0 = rec.get("outcome", {})
+        view["t_start"], view["t_end"] = oc0.get("t_start"), oc0.get("t_end")
     oc = rec.get("outcome", {})
-    for k in ("role", "in_len", "in_sha256", "out_len", "out_sha256", "exit", "lines_hex", "chosen_hex", "call"):
+    for k in ("role", "in_len", "in_sha256", "out_len", "out_sha256", "exit", "lines_hex", "chosen_hex", "call", "step"):
         if k in oc:
             view[k] = oc[k]
     return view
+
+
+AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
+
+
+def age_child_problems(c: dict, key_lines: list[bytes]) -> list[str]:
+    """E7 (2) and A2 for one age or age-keygen child: the fixed vector of its
+    step (§5.1), the command's own environment byte for byte, stdio on pipes
+    (age's stderr captured, never passed through), no other descriptor, and on
+    stdin nothing but a first key line of the store (by digest)."""
+    t, a = c["tool"], c["args"]
+    if t == "age":
+        # The record's path as the store path makes it: relative stores and A9's
+        # store beginning with "-" included ("--" ends age's options).
+        decrypt = len(a) == 5 and a[:4] == ["-d", "-i", "-", "--"] and re.search(r"(^|/)secrets/[^/]+$", a[4]) is not None
+        encrypt = len(a) == 3 and a[:2] == ["-e", "-r"] and AGE_RECIPIENT.fullmatch(a[2]) is not None
+        ok = decrypt or encrypt
+        keyed = decrypt
+    elif t == "age-keygen":
+        ok = a in ([], ["-y"])
+        keyed = a == ["-y"]
+    else:
+        return []
+    probs = []
+    if not ok:
+        probs.append("%s started with arguments %r" % (t, a))
+    if c["env_delta"]:
+        probs.append("%s environment differs from the command's: %r" % (t, c["env_delta"]))
+    if (c["stdin"], c["stdout"], c["stderr"]) != ("fifo", "fifo", "fifo") or c["extra_fds"]:
+        probs.append("%s descriptors %r" % (t, (c["stdin"], c["stdout"], c["stderr"], c["extra_fds"])))
+    if c["parent_is_binary"] and (c["session"], c["pgroup"]) != ("binary", "binary"):
+        probs.append("%s session %s, process group %s" % (t, c["session"], c["pgroup"]))
+    if keyed and "in_sha256" in c and c["in_sha256"] not in [sha(k + b"\n") for k in key_lines]:
+        probs.append("%s %r received %d bytes on stdin that are no first key line of the store" % (t, a[:2], c.get("in_len", -1)))
+    return probs
+
+
+def store_key_lines(ctx: Ctx, o: dict) -> list[bytes]:
+    """The key lines a correct binary may hand to age in this scenario: the
+    fixture identities and the first key line of every identity.txt present
+    now under the root."""
+    keys = [ctx.ident.key_line, ctx.other_ident.key_line]
+    for dirpath, dirnames, filenames in os.walk(ctx.root.path):
+        if "identity.txt" in filenames:
+            try:
+                with open(os.path.join(dirpath, "identity.txt"), "rb") as f:
+                    k = fixtures.first_key_line(f.read())
+                if k:
+                    keys.append(k)
+            except OSError:
+                pass
+    return keys
 
 
 def canary_forms(secret: bytes) -> list[bytes]:
@@ -371,6 +430,31 @@ def build_env(ctx: Ctx, call: Call) -> dict[bytes, bytes]:
     return env
 
 
+def run_aside(ctx: Ctx, call: Call, argv: list[bytes], stdin: bytes = b"", timeout: float = 30.0) -> dict:
+    """A second invocation of the binary under test while the call's own one
+    runs (E6's race), from a step. Same staged executable, the call's
+    environment (SAFE-4 checked again), its own session; the run's SAFE-7
+    accounting covers it through the run's markers. Returns status, stdout
+    and stderr."""
+    exe = glob.glob(ctx.root.p("sub", "exe", "*"))
+    if len(exe) != 1:
+        raise RuntimeError("run_aside: expected one staged binary, found %r" % exe)
+    env = build_env(ctx, call)
+    cwd = call.cwd or ctx.root.p("cwd")
+    safe4_check(ctx.root, ctx.tools, env, os.fsencode(cwd))
+    p = subprocess.Popen([call.argv0] + argv, executable=exe[0], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, env=env, cwd=cwd, start_new_session=True, close_fds=True,
+                         umask=call.umask)
+    try:
+        out, err = p.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, err = p.communicate()
+        return {"status": ["timeout", None], "stdout": out, "stderr": err}
+    rc = p.returncode
+    return {"status": ["exit", rc] if rc >= 0 else ["signal", -rc], "stdout": out, "stderr": err}
+
+
 SUITE_SALT = os.urandom(16)  # one per harness invocation: both sides of a scenario share its canary
 
 
@@ -414,8 +498,11 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
         sc.setup(ctx)
         for call in sc.calls(ctx):
             shutil.rmtree(root.bindir, ignore_errors=True)
+            # By default age and age-keygen are recording substitutes in front of
+            # the pinned tools (E7 (2), A2); never where the call removes age.
             install_substitutes(root, tools, call.subst if call.subst is not None else
-                                ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel", "fzf"))
+                                ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel", "fzf")
+                                + (("age", "age-keygen") if call.with_age else ()))
             write_config(root, tools, call.tools)
             for d in ("records", "calls", "holding", "release"):
                 for n in os.listdir(os.path.join(root.sub, d)):
@@ -456,6 +543,12 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 ctx.fail("call %d: processes survived the final kill: %s" % (i, [l["argv"] for l in o["survivors"]]))
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
+            keys = None
+            for c in o["children"]:
+                if c["tool"] in ("age", "age-keygen"):
+                    keys = keys if keys is not None else store_key_lines(ctx, o)
+                    for prob in age_child_problems(c, keys):
+                        ctx.fail("call %d: %s" % (i, prob))
     except Exception:
         error = traceback.format_exc()
     finally:

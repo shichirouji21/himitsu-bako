@@ -39,7 +39,10 @@ def main():
     config = load_json(os.path.join(sub, "config.json"), {})
     call = claim_call(sub, tool)
     out["call"] = call
-    action = pick_action(config, tool, call)
+    step = age_step(tool, args)
+    if step:
+        out["step"] = step
+    action = pick_action(config, tool, call, step)
     out["action"] = action
 
     def finish(code, **extra):
@@ -223,14 +226,39 @@ def claim_call(sub, tool):
             n += 1
 
 
-def pick_action(config, tool, call):
+def age_step(tool, args):
+    """Which step of the port an age call is: encrypt, verify (a decrypt of
+    the port's temporary file, P1), decrypt; for age-keygen generate or
+    recipient. None for other tools."""
+    if tool == "age":
+        if b"-e" in args:
+            return "encrypt"
+        if args and os.path.basename(args[-1]).startswith(b".hb-new-"):
+            return "verify"
+        return "decrypt"
+    if tool == "age-keygen":
+        return "recipient" if b"-y" in args else "generate"
+    return None
+
+
+def pick_action(config, tool, call, step=None):
+    """The action for this call: by step if the tool's spec names the step
+    (each step numbers its own calls), else by the tool's call number."""
     tools = config.get("tools", {})
     spec = tools.get(tool)
     if spec is None and tool.startswith("age-plugin-"):
         spec = tools.get("age-plugin-*")
     if spec is None:
         return {}
+    if step and step in spec.get("steps", {}):
+        spec = spec["steps"][step]
+        call = step_call(tool, step)
     return spec.get("calls", {}).get(str(call), spec.get("default", {}))
+
+
+def step_call(tool, step):
+    sub = os.path.dirname(os.path.dirname(sys.argv[2]))
+    return claim_call(sub, "%s.%s" % (tool, step))
 
 
 def read_record(path):

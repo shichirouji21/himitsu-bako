@@ -10,6 +10,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Paths may hold any bytes: never let printing them end the run.
+sys.stdout.reconfigure(errors="backslashreplace")
+sys.stderr.reconfigure(errors="backslashreplace")
 
 from hbh import compare, core, expect as E, fixtures, sandbox  # noqa: E402
 from hbh.catalogue import load_all  # noqa: E402
@@ -26,6 +29,7 @@ def main():
     os.makedirs(a.work, mode=0o700, exist_ok=True)
     work = os.path.realpath(a.work)
     ident, other = fixtures.new_identity(tools), fixtures.new_identity(tools)
+    fixtures.MEMO = {}  # as in E3: both runs of a scenario get the same fixture bytes
     cat = {s.name: s for s in load_all()}
     results = []
 
@@ -55,11 +59,13 @@ def main():
             same = False
             print("     %s observation lists differ in length: %d vs %d" % (n, len(r1.observations), len(r2.observations)))
             continue
+        carried = set()
         for i, (x, y) in enumerate(zip(r1.observations, r2.observations)):
-            d = compare.compare(x, y)
+            d, _ = compare.compare(x, y, (), frozenset(carried))
+            carried |= compare.fresh_paths(x) | compare.fresh_paths(y)
             if d:
                 same = False
-                print("     %s call %d differs in %s" % (n, i, [k for k, _, _ in d]))
+                print("     %s call %d differs in %s" % (n, i, [k for k, _, _, _ in d]))
     control("two runs give identical observations (%d scenarios)" % len(names), same)
 
     # 2. A planted difference is detected, in each kind of field.
@@ -76,8 +82,45 @@ def main():
     for field, plant in plants.items():
         planted = copy.deepcopy(base)
         plant(planted)
-        d = compare.compare(base, planted)
-        control("planted difference in %s is detected" % field, any(k.split(":")[0] == field for k, _, _ in d))
+        d, _ = compare.compare(base, planted)
+        control("planted difference in %s is detected" % field, any(k.split(":")[0] == field for k, _, _, _ in d))
+
+    # 2b. Allowances let through exactly their own difference (E3).
+    def entry(**kw):
+        return dict({"row": "D0", "scenario": ".", "why": "control"}, **kw)
+    rw = entry(rewrite={"field": "stderr", "from": "AAA", "to": "BBB"})
+    a_obs, b_obs = copy.deepcopy(base), copy.deepcopy(base)
+    a_obs["stderr"], b_obs["stderr"] = b"x AAA y", b"x BBB y"
+    d, used = compare.compare(a_obs, b_obs, [(0, rw)])
+    control("a rewrite allowance covers its exact text", not d and used == {0}, repr(d))
+    b_obs["stderr"] = b"x BBB y!"
+    d, _ = compare.compare(a_obs, b_obs, [(0, rw)])
+    control("a rewrite allowance leaves any other change in the field", [k for k, _, _, c in d] == ["stderr"], repr(d))
+    d, used = compare.compare(base, base, [(0, rw)])
+    control("a rewrite allowance that changes nothing is not used", not d and not used, repr(used))
+    ch = entry(child={"tool": base["children"][0]["tool"], "key": "env_delta", "baseline": [], "port": ["~TMPDIR"]})
+    b_obs = copy.deepcopy(base)
+    b_obs["children"][0]["env_delta"] = ["~TMPDIR"]
+    d, used = compare.compare(base, b_obs, [(0, ch)])
+    control("a child allowance covers its exact value", not d and used == {0}, repr(d))
+    b_obs["children"][0]["env_delta"] = ["~TMPDIR", "~HOME"]
+    d, _ = compare.compare(base, b_obs, [(0, ch)])
+    control("a child allowance leaves another value", [k for k, _, _, c in d] == ["children"], repr(d))
+    fl = entry(fields="status")
+    b_obs = copy.deepcopy(base)
+    b_obs["status"], b_obs["stderr"] = ["exit", 1], base["stderr"] + b"x"
+    d, used = compare.compare(base, b_obs, [(0, fl)])
+    control("a fields allowance covers only its fields",
+            sorted((k, c) for k, _, _, c in d) == [("status", 0), ("stderr", None)] and used == {0}, repr(d))
+    try:
+        import json as _json
+        bad = os.path.join(work, "bad-allowances.json")
+        with open(bad, "w") as f:
+            _json.dump([{"scenario": ".", "why": "no row", "fields": "status"}], f)
+        compare.load_allowances(bad, core.MACHINE)
+        control("an allowance without a D-row is rejected", False)
+    except ValueError:
+        control("an allowance without a D-row is rejected", True)
 
     # 3. A scenario that hangs is reported as a failure, not as a missing result.
     def setup(ctx):

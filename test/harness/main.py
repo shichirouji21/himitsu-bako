@@ -17,8 +17,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Paths may hold any bytes: never let printing them end the run.
+sys.stdout.reconfigure(errors="backslashreplace")
+sys.stderr.reconfigure(errors="backslashreplace")
 
-from hbh import core, fixtures, sandbox  # noqa: E402
+from hbh import compare, core, fixtures, sandbox  # noqa: E402
 from hbh.catalogue import load_all  # noqa: E402
 
 MACHINE = "darwin" if sys.platform == "darwin" else "linux"
@@ -51,6 +54,9 @@ def main():
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--class-i", action="store_true", help="isolated build: run SAFE-9 first and allow class-I scenarios")
+    ap.add_argument("--compare", action="store_true",
+                    help="E3: run baseline and port on each scenario at one root path and compare every field")
+    ap.add_argument("--allowances", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "allowances.json"))
     a = ap.parse_args()
 
     if a.class_i:
@@ -79,6 +85,12 @@ def main():
     work = os.path.realpath(a.work)
     ident = fixtures.new_identity(tools)
     other = fixtures.new_identity(tools)
+
+    if a.compare:
+        if not (a.baseline and a.port):
+            print("--compare needs both --baseline and --port (E3 fails without the baseline)")
+            return 1
+        return run_compare(a, sel, tools, work, ident, other)
 
     sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port), ("spike", a.spike)) if b]
     jobs = [(s, n, b) for s in sel for n, b in sides if n in s.sides]
@@ -126,6 +138,80 @@ def main():
                 "failures": r.failures, "error": r.error, "seconds": r.seconds,
                 "observations": [{k: v for k, v in o.items() if k != "tree"} for o in r.observations],
             } for r in results]), f, indent=1)
+    return 1 if failed else 0
+
+
+def run_compare(a, sel, tools, work, ident, other):
+    """E3: each scenario on both binaries, one after the other at the same root
+    path and from the same fixture bytes; every recorded field compared;
+    allowed differences come from the allowances file (data). A side that does
+    not run, or fails its own expectations, fails the comparison."""
+    import hashlib
+    allowances = compare.load_allowances(a.allowances, MACHINE)
+    fixtures.MEMO = {}
+    used = set()
+    cmp_sel = [s for s in sel if "baseline" in s.sides and "port" in s.sides]
+    root_work = os.path.join(work, "cmp")
+    os.makedirs(root_work, mode=0o700, exist_ok=True)
+    ids = {}
+    for side, b in (("baseline", a.baseline), ("port", a.port)):
+        with open(b, "rb") as f:
+            ids[side] = hashlib.sha256(f.read()).hexdigest()
+    print("binary identities: baseline sha256 %s, port sha256 %s" % (ids["baseline"], ids["port"]))
+    t0 = time.monotonic()
+
+    def go(sc):
+        rb = core.run_scenario(sc, "baseline", a.baseline, tools, root_work, ident, other, keep=False)
+        rp = core.run_scenario(sc, "port", a.port, tools, root_work, ident, other, keep=False)
+        diffs, problems, hits = [], [], set()
+        if rb.error or rp.error:
+            problems.append("a side did not run: %s" % ((rb.error or rp.error).strip().splitlines()[-1]))
+        elif len(rb.observations) != len(rp.observations) or not rb.observations:
+            problems.append("observation lists differ: %d vs %d" % (len(rb.observations), len(rp.observations)))
+        else:
+            carried = set()
+            for i, (ob, op) in enumerate(zip(rb.observations, rp.observations)):
+                if "refused" in ob or "refused" in op:
+                    if ob.get("refused_clause") != op.get("refused_clause"):
+                        diffs.append((i, "refused", ob.get("refused_clause"), op.get("refused_clause"), None))
+                    continue
+                found, u = compare.compare(ob, op, compare.applicable(allowances, sc.name, i), frozenset(carried))
+                hits |= u
+                diffs += [(i,) + d for d in found]
+                carried |= compare.fresh_paths(ob) | compare.fresh_paths(op)
+        return sc, rb, rp, diffs, problems, hits
+
+    with ThreadPoolExecutor(max(1, a.jobs)) as pool:
+        results = list(pool.map(go, [s for s in cmp_sel if "serial" not in s.tags]))
+    results += [go(s) for s in cmp_sel if "serial" in s.tags]
+
+    failed = 0
+    report = []
+    for sc, rb, rp, diffs, problems, hits in results:
+        used |= hits
+        unallowed = [d for d in diffs if d[4] is None]
+        own = ["baseline: " + f for f in rb.failures] + ["port: " + f for f in rp.failures]
+        ok = not unallowed and not problems and not own
+        failed += not ok
+        print("%-4s %-62s %5.2fs" % ("ok" if ok else "FAIL", sc.name, rb.seconds + rp.seconds))
+        for p in problems + own:
+            print("       ! " + p)
+        for (i, field, vb, vp, _) in unallowed:
+            print("       - call %d %s: baseline %s | port %s" % (i, field, compare.short(vb), compare.short(vp)))
+        report.append({"scenario": sc.name, "ok": ok, "problems": problems, "own_failures": own,
+                       "differences": [[i, f, compare.short(vb, 2000), compare.short(vp, 2000),
+                                        None if k is None else allowances[k]["row"]] for i, f, vb, vp, k in diffs],
+                       "allowances_used": sorted(hits)})
+    stale = [k for k in range(len(allowances)) if k not in used]
+    if not a.only:
+        # A full run must use every allowance: an unused one hides nothing and is removed.
+        for k in stale:
+            print("FAIL allowance %d (%s) was not used: %s" % (k, allowances[k]["row"], allowances[k]["scenario"]))
+        failed += len(stale)
+    print("%d scenarios compared, %d failed, %.1fs, machine %s" % (len(results), failed, time.monotonic() - t0, MACHINE))
+    if a.report:
+        with open(a.report, "w", errors="backslashreplace") as f:
+            json.dump(jsonable({"binaries": ids, "results": report, "stale_allowances": stale}), f, indent=1)
     return 1 if failed else 0
 
 

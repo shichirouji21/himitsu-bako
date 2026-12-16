@@ -8,6 +8,7 @@ import re
 from . import scenario
 from ..core import Call
 from .. import expect as E
+from .. import fixtures
 
 PLUGIN_SUBST = ("pbcopy", "pbpaste", "fzf", "age-plugin-pq", "age-plugin-tag", "age-plugin-tagpq",
                 "age-plugin-batchpass", "age-plugin-yubikey", "age-plugin-foo")
@@ -116,9 +117,7 @@ def plugin_line(ctx):
 
 
 def pq_line(ctx):
-    import subprocess
-    p = subprocess.run([ctx.tools.real_age_keygen(), "-pq"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={})
-    key = [l for l in p.stdout.splitlines() if l.startswith(b"AGE-SECRET-KEY-")][0]
+    key = fixtures.pq_key_line(ctx.tools)
     ctx.write(ctx.path("store", "identity.txt"), key + b"\n" + ctx.ident.key_line + b"\n")
 
 

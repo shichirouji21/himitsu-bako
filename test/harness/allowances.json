@@ -1,0 +1,107 @@
+[
+ {
+  "row": "D2",
+  "scenario": ".",
+  "why": "Windows paths removed; the reader message names four tools",
+  "rewrite": {
+   "field": "stderr",
+   "from": "no clipboard reader found. Install pbpaste, wl-paste, xclip, xsel, or run from Windows with powershell.exe available\n",
+   "to": "no clipboard reader found. Install pbpaste, wl-paste, xclip, or xsel\n"
+  }
+ },
+ {
+  "row": "D2",
+  "scenario": ".",
+  "why": "Windows paths removed; the writer message names four tools",
+  "rewrite": {
+   "field": "stderr",
+   "from": "no clipboard writer found. Install pbcopy, wl-copy, xclip, xsel, or run from Windows with powershell.exe/clip.exe available\n",
+   "to": "no clipboard writer found. Install pbcopy, wl-copy, xclip, or xsel\n"
+  }
+ },
+ {
+  "row": "D10",
+  "scenario": ".",
+  "why": "version 2.0.0",
+  "rewrite": {
+   "field": "stdout",
+   "from": "himitsu-bako 1.1.0\n",
+   "to": "himitsu-bako 2.0.0\n"
+  }
+ },
+ {
+  "row": "D11",
+  "scenario": ".",
+  "why": "the synopsis puts [--timeout=N] first; the rest of the help is unchanged",
+  "rewrite": {
+   "field": "stderr",
+   "from": "Usage: himitsu-bako [-s|-d|-r|name] [--timeout=N]\n",
+   "to": "Usage: himitsu-bako [--timeout=N] [-s|-d|-r|name]\n"
+  }
+ },
+ {
+  "row": "D8",
+  "scenario": "^c1msg-failed-to-rename-unwritable-dir$",
+  "why": "the path in the OS error names the port's temporary file (.hb-new-<16>) where the baseline's is .secret.<8>.age",
+  "rewrite": {
+   "field": "stderr",
+   "regex": "/\\.secret\\.<new[0-9]+>\\.age: ",
+   "to": "/.hb-new-<tmp>: "
+  }
+ },
+ {
+  "row": "D15",
+  "scenario": "^(backend-wl-over-x11|c13-relative-entry-skips-tool)$",
+  "why": "wl-copy writing a non-empty secret gets TMPDIR = the user's runtime directory",
+  "child": {
+   "tool": "wl-copy",
+   "key": "env_delta",
+   "baseline": [],
+   "port": [
+    "~TMPDIR"
+   ]
+  }
+ },
+ {
+  "row": "D3",
+  "scenario": "^backend-d3-state-baseline-order$",
+  "why": "wl-clipboard and xclip both present, WAYLAND_DISPLAY unset, DISPLAY set, no wayland-0: the port uses xclip",
+  "fields": "children"
+ },
+ {
+  "row": "D4",
+  "scenario": "^identity-missing-save$",
+  "why": "identity missing while secrets exist: the port refuses and writes nothing",
+  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ },
+ {
+  "row": "D5",
+  "scenario": "^(d5-never-offered-line-delete|d5-offered-path-other-name|c4-stored-name-with-tab-fzf)$",
+  "why": "the fzf line's path must be an offered record and that record's name is used",
+  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ },
+ {
+  "row": "D6",
+  "scenario": "^(d6-dangling-identity-link-save|c1msg-failed-to-write-age-identity)$",
+  "why": "a dangling link at identity.txt in a store without secrets: the port refuses and leaves the link",
+  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ },
+ {
+  "row": "D7",
+  "scenario": "^d7-glob-store-path-reveal$",
+  "why": "the store path is not a pattern: the port reads the named directory",
+  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ },
+ {
+  "row": "D12",
+  "scenario": "^d12-fifo-record-name$",
+  "why": "a FIFO in secrets/ is unreadable for the port; the baseline blocks on it",
+  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ },
+ {
+  "row": "D12",
+  "scenario": "^save-recipient-link-to-identity$",
+  "why": "recipient.txt and identity.txt the same file: the port refuses (W3); the baseline overwrites the key",
+  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
+ }
+]

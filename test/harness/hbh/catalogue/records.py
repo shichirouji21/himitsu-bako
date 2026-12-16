@@ -20,6 +20,12 @@ def warn(ctx, rel):
     return b"Warning: skipping unreadable secret file " + E.goq(ctx.root.pb(rel)) + b"\n"
 
 
+def kids(o):
+    """The children other than age and age-keygen, in start order: in the
+    port, age runs as recorded children (E7 (2)); the baseline has none."""
+    return [c for c in o["children"] if c["tool"] not in ("age", "age-keygen")]
+
+
 def fzf_lines(ctx, entries):
     """fzf input: name TAB path, sorted bytewise by name."""
     return [(n + b"\t" + ctx.root.pb("store", "secrets", f)).hex() for n, f in sorted(entries)]
@@ -42,7 +48,7 @@ def reveal_fzf_basic():
         E.clipboard(ctx, o, ctx.value(b"mid dle"))
         E.unchanged(ctx, o)
         E.children(ctx, o, ["fzf", "pbcopy"])
-        f = o["children"][0]
+        f = kids(o)[0]
         if f["args"] != FZF_ARGS("secret> "):
             ctx.fail("fzf args %r" % f["args"])
         names = [b"zulu", b"Alpha", "émile".encode(), b"alpha", b"Zulu", b"mid dle"]
@@ -52,7 +58,7 @@ def reveal_fzf_basic():
                                                      [bytes.fromhex(x) for x in want]))
         if (f["session"], f["pgroup"], f["stdin"], f["stdout"], f["stderr"]) != ("binary", "binary", "fifo", "fifo", "binary-stderr"):
             ctx.fail("fzf process facts %r" % ((f["session"], f["pgroup"], f["stdin"], f["stdout"], f["stderr"]),))
-        w = o["children"][1]
+        w = kids(o)[1]
         if (w["args"], w["stdin"], w["stdout"], w["stderr"]) != ([], "fifo", "binary-stdout", "binary-stderr"):
             ctx.fail("writer facts %r" % ((w["args"], w["stdin"], w["stdout"], w["stderr"]),))
 
@@ -174,8 +180,8 @@ def unreadable_cases():
             E.clipboard(ctx, o, ctx.value(b"bravo"))
             E.unchanged(ctx, o)
             want = fzf_lines(ctx, [(b"alpha", "secret.Fixt0001.age"), (b"bravo", "secret.Fixt0002.age")])
-            if o["children"][0].get("lines_hex") != want:
-                ctx.fail("fzf input %r" % o["children"][0].get("lines_hex"))
+            if kids(o)[0].get("lines_hex") != want:
+                ctx.fail("fzf input %r" % kids(o)[0].get("lines_hex"))
 
         scenario("unreadable-%s-fzf" % label, setup=setup, calls=[Call([b"--timeout=0"], tools=pick(b"bravo"))],
                  expect=expect_fzf)
@@ -263,7 +269,7 @@ def discovery_variants():
         E.clipboard(ctx, o, ctx.value(b"linked"))
         want = fzf_lines(ctx, [(b"dotted", ".secret.Left0001.age"), (b"plain", "secret.Fixt0001.age"),
                                (b"odd", "x.age"), (b"linked", "secret.Link0001.age")])
-        got = o["children"][0].get("lines_hex")
+        got = kids(o)[0].get("lines_hex")
         if got != want:
             ctx.fail("fzf input %r, expected %r" % ([bytes.fromhex(x) for x in got or []], [bytes.fromhex(x) for x in want]))
 
@@ -306,8 +312,8 @@ def delete_basic():
         E.stderr(ctx, o, b"Deleted " + E.goq("日本 \"q\"".encode()) + b".\n")
         E.tree_changes(ctx, o, removed=[rb"store/secrets/secret\.Fixt0002\.age"])
         E.children(ctx, o, ["fzf"])
-        if o["children"][0]["args"] != FZF_ARGS("delete secret> "):
-            ctx.fail("fzf args %r" % o["children"][0]["args"])
+        if kids(o)[0]["args"] != FZF_ARGS("delete secret> "):
+            ctx.fail("fzf args %r" % kids(o)[0]["args"])
 
     scenario("delete-basic", setup=setup, calls=[Call([b"-d"], tools=pick("日本 \"q\"".encode()))], expect=expect)
 
@@ -405,8 +411,8 @@ def rename_case(name, new_stdin, *, status=0, stderr, changed=(), records=None, 
         if records:
             E.records(ctx, o, records(ctx))
         E.children(ctx, o, ["fzf"])
-        if o["children"][0]["args"] != FZF_ARGS("rename secret> "):
-            ctx.fail("fzf args %r" % o["children"][0]["args"])
+        if kids(o)[0]["args"] != FZF_ARGS("rename secret> "):
+            ctx.fail("fzf args %r" % kids(o)[0]["args"])
 
     scenario(name, setup=setup, calls=[Call([b"-r"], stdin=new_stdin, tools=pick(pick_name))], expect=expect)
 
@@ -607,7 +613,11 @@ def fifo_record():
             E.exit_ok(ctx, o)
             E.clipboard(ctx, o, ctx.value(b"bravo"))
 
-    scenario("d12-fifo-record-name", setup=setup, calls=[Call([b"--timeout=0", b"bravo"], deadline=4)], expect=expect,
+    # The baseline blocks for ever: a short deadline. The port must finish; its
+    # deadline only bounds a run on a loaded machine.
+    scenario("d12-fifo-record-name", setup=setup,
+             calls=lambda ctx: [Call([b"--timeout=0", b"bravo"], deadline=4 if ctx.side == "baseline" else 20)],
+             expect=expect,
              tags=("d-row", "D12", "baseline_timeout"))
 
 
@@ -645,7 +655,7 @@ def locale_flows():
             E.exit_ok(ctx, obs[3], 3)
             E.stderr(ctx, obs[3], w + b"New secret name: Renamed " + E.goq(names[3]) + b" to " + E.goq(names[3] + b"-\xe9") + b".\n", 3)
             want = fzf_lines(ctx, [(n, "secret.Fixt%04d.age" % (i + 1)) for i, n in enumerate(names)])
-            got = obs[1]["children"][0].get("lines_hex")
+            got = kids(obs[1])[0].get("lines_hex")
             if got != want:
                 ctx.fail("fzf input under %s differs" % ctx.scenario.name)
 

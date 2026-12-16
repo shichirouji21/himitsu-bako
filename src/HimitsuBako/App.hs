@@ -281,7 +281,7 @@ rename ctx st = do
       recipient <- recipientOf (cSpawner ctx) tools key `orFail` AgeFailed
       writeRecord ctx tools key (secretsDir st) (recordPath r) new secret recipient
         `catchApp` \e -> case e of
-          AgeFailed c -> failWith (RenameFailed (storedBytes old) c)
+          AgeFailed c -> failWith (RenameFailed (storedBytes old) (BC.pack "age failed: " <> c))
           RawFailure c -> failWith (RenameFailed (storedBytes old) c)
           other -> failWith other
       say (BC.pack "Renamed " <> goQuote (storedBytes old) <> BC.pack " to " <> goQuote (storedBytes new) <> BC.pack ".\n")

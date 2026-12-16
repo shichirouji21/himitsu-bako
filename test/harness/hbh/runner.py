@@ -238,6 +238,9 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                 if time.monotonic() - exited_at > inv.drain_after_exit:
                     break
             pump(0.01)
+        if steps:
+            # A step list that did not run to its end proves nothing about the steps it skipped.
+            step_failures.append("steps not reached before the binary ended: %s" % [(st.kind, st.arg) for st in steps])
         pipes_held = bool(sel.get_map()) and any(k.fd != master for k in sel.get_map().values())
         if after_exit is not None:
             after_exit()

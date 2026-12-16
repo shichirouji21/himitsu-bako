@@ -191,8 +191,12 @@ def forking_writer():
         o = obs[0]
         E.exit_ok(ctx, o)
         E.clipboard(ctx, o, ctx.value(b"alpha"))
-        if o["elapsed"] > 4.0:
-            ctx.fail("the command waited for the background writer: %.2fs" % o["elapsed"])
+        # The command did not wait: the background writer (alive 8 s) was still
+        # running when the command ended. Independent of machine load.
+        bg = [p for p in o["pending"] if any(a.endswith("/pbcopy") for a in p["argv"])]
+        if not bg or o["elapsed"] >= 8.0:
+            ctx.fail("the command waited for the background writer: %.2fs, background alive at exit: %s"
+                     % (o["elapsed"], bool(bg)))
         if not o["pipes_held"]:
             ctx.fail("the background writer was expected to keep the descriptors (control)")
 

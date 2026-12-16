@@ -9,6 +9,7 @@ import hashlib
 import os
 import stat
 import subprocess
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 from . import snapshot
@@ -45,12 +46,42 @@ def new_identity(tools: Tools) -> Identity:
     return Identity(key, r.stdout.strip())
 
 
+# E3 compares two binaries on the same inputs, but age's output is random per
+# call. While MEMO is a dict (compare mode), each distinct request is made once
+# and both sides of every scenario get the same bytes.
+MEMO: dict | None = None
+_MEMO_LOCK = threading.Lock()
+
+
+def memo(key, make):
+    if MEMO is None:
+        return make()
+    with _MEMO_LOCK:
+        if key in MEMO:
+            return MEMO[key]
+    value = make()
+    with _MEMO_LOCK:
+        return MEMO.setdefault(key, value)
+
+
 def encrypt(tools: Tools, recipient: bytes, payload: bytes, armor=False) -> bytes:
-    args = [b"-e", b"-r", recipient] + ([b"-a"] if armor else [])
-    p = _age(tools, "age", args, payload)
-    if p.returncode != 0:
-        raise RuntimeError("age -e failed: %r" % p.stderr)
-    return p.stdout
+    def make():
+        args = [b"-e", b"-r", recipient] + ([b"-a"] if armor else [])
+        p = _age(tools, "age", args, payload)
+        if p.returncode != 0:
+            raise RuntimeError("age -e failed: %r" % p.stderr)
+        return p.stdout
+    return memo(("encrypt", recipient, payload, armor), make)
+
+
+def pq_key_line(tools: Tools) -> bytes:
+    """A post-quantum (plugin) secret key line, made by the pinned age-keygen."""
+    def make():
+        p = _age(tools, "age-keygen", [b"-pq"], b"")
+        if p.returncode != 0:
+            raise RuntimeError("age-keygen -pq failed: %r" % p.stderr)
+        return [l for l in p.stdout.splitlines() if l.startswith(b"AGE-SECRET-KEY-")][0]
+    return memo(("age-keygen-pq",), make)
 
 
 def first_key_line(identity_file: bytes) -> bytes | None:
