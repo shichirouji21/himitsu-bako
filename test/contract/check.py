@@ -29,15 +29,18 @@ SKIP_DIRS = {".git", "dist-newstyle", "__pycache__"}
 # Contract families; E and the single letters take one or two digits (a linter code such as E402 is not one).
 LABEL = re.compile(r"(?<![\w])(CL\d+|INV-\d+|SAFE-\d+|[ACDEPRW]\d{1,2})(?![\w])")
 DEFINITION = re.compile(r"^- \*\*(CL\d+|INV-\d+|SAFE-\d+|[ACDEPRW]\d+)\*\*", re.M)
+# A cited range ("D1-D18", "INV-01–INV-08", "CL1-CL8"): every label inside it counts as cited.
+RANGE = re.compile(r"(?<![\w])(CL|INV-|SAFE-|[ACDEPRW])(\d{1,2})\s*[-–]\s*(?:\1)?(\d{1,2})(?![\w])")
 
 PROCESS = [
-    ("message", r"\b(?:Lead|Operator|Advisor|Engineer)\s+(?:event\s+)?#\d+|(?<![\w&/#])#\d{2,3}\b"),
+    ("message or role", r"\b(?:Lead|Operator|Advisor|Engineer)\b|(?<![\w&/#])#\d{2,3}\b"),
     ("checkpoint", r"\bcp-(?:baseline|store|cleaner)\b|\bcheckpoint\b"),
     ("ruling", r"\b[Rr]ulings?\b|\bhold #"),
     ("review item", r"\b(?:PD|ST|EV)-\d+\b|\bV-\d+\b|\bS-1\b|\bL-4\b|\bK-\d\b"),
-    ("plan", r"\b[Pp]lan section\b|\b[Pp]lan \d|\bthe plan\b|\bplan's\b|\bsection \d|§|\b[Dd]ecision \d"),
-    ("question or headline", r"(?<![\w-])(?:Q\d+|H[1-7]|N[1-9])\b"),
-    ("notes or machine", r"\bdesign note\b|cleaner-design|\bvenue\b"),
+    ("plan", r"\b[Pp]lan section\b|\b[Pp]lan \d|\bthe plan\b|\bplan's\b|\b[Aa]pproved plan\b|\bsection \d|§"
+             r"|\b[Dd]ecision \d|\brows? [CD]\d"),
+    ("question or headline", r"(?<![\w-])(?:Q\d+|H[1-7]|N[1-9])\b|\b(?:hb)?q\d+[-_]"),
+    ("notes, machine or history", r"\bdesign note\b|cleaner-design|\bvenue\b|\bused to be called\b"),
 ]
 
 
@@ -77,11 +80,21 @@ def defined(contract_text):
     return set(DEFINITION.findall(contract_text))
 
 
+def cited_in(line):
+    """The labels a line cites: each one written, and each one inside a written range."""
+    labs = LABEL.findall(line)
+    for fam, a, b in RANGE.findall(line):
+        lo, hi = int(a), int(b)
+        if lo < hi <= lo + 40:
+            labs += [("INV-%02d" % n) if fam == "INV-" else "%s%d" % (fam, n) for n in range(lo, hi + 1)]
+    return labs
+
+
 def undefined_labels(path, text, known):
     """(path, line number, label) for each citation of a label not in known."""
     out = []
     for no, line in enumerate(text.splitlines(), 1):
-        for lab in LABEL.findall(line):
+        for lab in dict.fromkeys(cited_in(line)):
             if lab not in known:
                 out.append((path, no, lab))
     return out
@@ -105,7 +118,7 @@ def scan(rev):
     for path, text in sorted(tree.items()):
         bad_labels += undefined_labels(path, text, known)
         refs += process_refs(path, text)
-        cited |= set(LABEL.findall(text))
+        cited |= {lab for line in text.splitlines() for lab in cited_in(line)}
     return known, cited, bad_labels, refs
 
 
@@ -113,7 +126,10 @@ def plants():
     known = {"C14", "D18", "CL4", "INV-07", "SAFE-9"}
     cases = [
         ("an undefined label is red", undefined_labels("x.hs", "-- the rule of C15 holds", known), True),
-        ("an undefined label in a range is red", undefined_labels("x.hs", "-- (C14-C15)", known), True),
+        ("an undefined label at a range's end is red", undefined_labels("x.hs", "-- (C14-C15)", known), True),
+        ("an undefined label inside a range is red", undefined_labels("x.md", "D1–D18", known | {"D1"}), True),
+        ("a range of defined labels passes", undefined_labels("x.md", "INV-06–INV-07, D17-D18",
+                                                              known | {"INV-06", "D17"}), False),
         ("defined labels pass", undefined_labels("x.hs", "-- C14, D18, CL4, INV-07, SAFE-9; +RTS -N2", known), False),
         ("a message number is red", process_refs("x.py", "# as Lead #30 said"), True),
         ("a checkpoint is red", process_refs("x.py", "# added at cp-store"), True),
@@ -122,6 +138,11 @@ def plants():
         ("a plan section is red", process_refs("x.py", "# plan section 8"), True),
         ("a plan number is red", process_refs("x.md", "(plan 5.1)"), True),
         ("a question is red", process_refs("x.sh", "# Q10: what wl-copy writes"), True),
+        ("a question's name is red", process_refs("x.py", 'scenario("q9-real-fzf-reveal")'), True),
+        ("a role is red", process_refs("x.md", "as the Operator accepted"), True),
+        ("the approved plan is red", process_refs("x.md", "as the approved plan says"), True),
+        ("a plan row is red", process_refs("x.md", "(row D18)"), True),
+        ("a former name is red", process_refs("x.py", "(what used to be called t0)"), True),
         ("ordinary text passes", process_refs("x.hs", "-- the duplicate rule of C8; +RTS -N2 -RTS; #!/bin/sh"), False),
     ]
     fail = 0

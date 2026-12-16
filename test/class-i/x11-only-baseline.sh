@@ -3,7 +3,7 @@
 # XDG_RUNTIME_DIR (no wayland-0). Never passes --clear-after; --timeout=0 on
 # every reveal, so no cleaner is started.
 
-Q=$W/q1
+Q=$W/x11
 mkdir -p "$Q/home" "$Q/tmp" "$Q/xonly"
 mkdir -m 0700 "$Q/run"
 STORE=$Q/store
@@ -22,8 +22,8 @@ hb_say "  its wrapper's PATH prefix: $(grep -a -o -E '/nix/store/[a-z0-9]+-(fzf|
 hb_say "unwrapped baseline: $HB_UNWRAPPED"
 hb_say "control PATH: $Q/xonly -> $(ls -l "$Q/xonly" | tail -n +2 | sed -E 's/.* (xclip -> .*)/\1/')"
 
-# q1_run label stdin cmd...: run with the given stdin, outputs to files.
-q1_run() {
+# x11_run label stdin cmd...: run with the given stdin, outputs to files.
+x11_run() {
   local label=$1 input=$2
   shift 2
   hb_say "\$ $*"
@@ -35,19 +35,19 @@ q1_run() {
   hb_show "$label stderr" "$out/io/$label.err" 20
 }
 
-# q1_xout label: what the X clipboard holds now, read with real xclip.
-q1_xout() {
-  q1_run "$1" "" timeout 10 "${xenv[@]}" "$HB_XCLIP" -selection clipboard -out
+# x11_xout label: what the X clipboard holds now, read with real xclip.
+x11_xout() {
+  x11_run "$1" "" timeout 10 "${xenv[@]}" "$HB_XCLIP" -selection clipboard -out
 }
 
-q1_owners() { hb_pids_matching xclip | tr '\n' ' '; }
+x11_owners() { hb_pids_matching xclip | tr '\n' ' '; }
 
-q1_stop_owners() {
+x11_stop_owners() {
   local p
   for p in $(hb_pids_matching xclip); do hb_stop "$p" "xclip owner: $(hb_cmdline "$p")"; done
 }
 
-q1_traced() {
+x11_traced() {
   local label=$1 input=$2 tf=$out/traces/$1.trace
   shift 2
   hb_say "\$ (traced) strace -f -s 256 -e trace=execve -o $tf $*"
@@ -59,29 +59,29 @@ q1_traced() {
   hb_show "$label stderr" "$out/io/$label.err" 12
 }
 
-V=hbq1-$(hb_hex)
+V=hbx11-$(hb_hex)
 hb_say "synthetic value: $V; secret name: name"
 
 hb_say "== S1: real xclip round trip"
-q1_run s1-xclip-in "$V" "${xenv[@]}" "$HB_XCLIP" -selection clipboard -in
+x11_run s1-xclip-in "$V" "${xenv[@]}" "$HB_XCLIP" -selection clipboard -in
 s1_in=$Q_ST
 sleep 0.5
-q1_xout s1-xclip-out
+x11_xout s1-xclip-out
 s1_out=$Q_ST
 s1_match=no
 cmp -s <(printf '%s' "$V") "$out/io/s1-xclip-out.out" && s1_match=yes
-hb_say "  round trip matches the value: $s1_match; xclip owners now: $(q1_owners)"
+hb_say "  round trip matches the value: $s1_match; xclip owners now: $(x11_owners)"
 
 hb_say "== S2: wrapped baseline, save (himitsu-bako -s, stdin 'name\\n'); the X clipboard holds the value"
-q1_run s2-wrapped-save $'name\n' "${wrapped_env[@]}" "$HB_WRAPPED" -s
+x11_run s2-wrapped-save $'name\n' "${wrapped_env[@]}" "$HB_WRAPPED" -s
 s2=$Q_ST
 find "$STORE" -printf '%M %p\n' 2>&1 | sort -k2 > "$S/s2.store"
 hb_show "store after S2" "$S/s2.store" 20
 s2_secrets=$(find "$STORE/secrets" -name '*.age' 2>/dev/null | wc -l)
-q1_traced s2t-wrapped-save-traced $'name\n' "$HB_WRAPPED" -s
+x11_traced s2t-wrapped-save-traced $'name\n' "$HB_WRAPPED" -s
 
 hb_say "== S3: control, unwrapped baseline with PATH holding only xclip, saves the same clipboard"
-q1_run s3-control-save $'name\n' "${control_env[@]}" "$HB_UNWRAPPED" -s
+x11_run s3-control-save $'name\n' "${control_env[@]}" "$HB_UNWRAPPED" -s
 s3=$Q_ST
 find "$STORE" -printf '%M %p\n' 2>&1 | sort -k2 > "$S/s3.store"
 hb_show "store after S3" "$S/s3.store" 20
@@ -95,31 +95,31 @@ fi
 hb_say "  the secret exists with payload 'name\\n<value>': $s3_payload"
 
 hb_say "== S4: the xclip owner is stopped; the X clipboard has no owner"
-q1_stop_owners
-q1_xout s4-xclip-out-empty
+x11_stop_owners
+x11_xout s4-xclip-out-empty
 
 hb_say "== S5: wrapped baseline, reveal by name (himitsu-bako --timeout=0 name)"
-q1_run s5-wrapped-reveal "" "${wrapped_env[@]}" "$HB_WRAPPED" --timeout=0 name
+x11_run s5-wrapped-reveal "" "${wrapped_env[@]}" "$HB_WRAPPED" --timeout=0 name
 s5=$Q_ST
 sleep 0.5
-q1_xout s5-xclip-out
+x11_xout s5-xclip-out
 s5_out=$Q_ST
 s5_match=no
 cmp -s <(printf '%s' "$V") "$out/io/s5-xclip-out.out" && s5_match=yes
-hb_say "  X clipboard holds the value after the wrapped reveal: $s5_match; xclip owners: [$(q1_owners)]; wl-copy processes: [$(hb_pids_matching wl-copy | tr '\n' ' ')]"
-q1_traced s5t-wrapped-reveal-traced "" "$HB_WRAPPED" --timeout=0 name
+hb_say "  X clipboard holds the value after the wrapped reveal: $s5_match; xclip owners: [$(x11_owners)]; wl-copy processes: [$(hb_pids_matching wl-copy | tr '\n' ' ')]"
+x11_traced s5t-wrapped-reveal-traced "" "$HB_WRAPPED" --timeout=0 name
 
 hb_say "== S6: control, unwrapped baseline with PATH holding only xclip, reveals by name"
-q1_run s6-control-reveal "" "${control_env[@]}" "$HB_UNWRAPPED" --timeout=0 name
+x11_run s6-control-reveal "" "${control_env[@]}" "$HB_UNWRAPPED" --timeout=0 name
 s6=$Q_ST
 sleep 0.5
-q1_xout s6-xclip-out
+x11_xout s6-xclip-out
 s6_match=no
 cmp -s <(printf '%s' "$V") "$out/io/s6-xclip-out.out" && s6_match=yes
-hb_say "  X clipboard holds the value after the control reveal: $s6_match; xclip owners: [$(q1_owners)]"
+hb_say "  X clipboard holds the value after the control reveal: $s6_match; xclip owners: [$(x11_owners)]"
 
 hb_say "== S7: teardown"
-q1_stop_owners
+x11_stop_owners
 hb_stop "$HB_XVFB_PID" Xvfb
 
 ran_wl=no

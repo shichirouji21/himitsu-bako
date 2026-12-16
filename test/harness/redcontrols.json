@@ -105,15 +105,15 @@
    "failure": "fzf process facts"
   },
   {
-   "scenario": "q9-real-fzf-reveal",
+   "scenario": "real-fzf-reveal",
    "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   },
   {
-   "scenario": "q9-real-fzf-delete",
+   "scenario": "real-fzf-delete",
    "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   },
   {
-   "scenario": "q9-real-fzf-rename",
+   "scenario": "real-fzf-rename",
    "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   }
  ],

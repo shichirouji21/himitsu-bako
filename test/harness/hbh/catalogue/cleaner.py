@@ -358,7 +358,8 @@ e2e_clears("cl2-terminal-hangup-still-clears", tty=True, tags=("pty",))
 
 def c10_failed_write():
     """C10: a signal while the writer is held ends the writer, the write fails,
-    and no cleaner is ever scheduled (what used to be called t0)."""
+    and no cleaner is ever scheduled: the start of a cleaner is never reached
+    (unlike t0, where the start is reached and refused)."""
     for sig in SIGS:
         def expect(ctx, obs, sig=sig):
             o = obs[0]

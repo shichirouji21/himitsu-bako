@@ -6,9 +6,12 @@ comparison tests build as the baseline (`nix/baseline.nix`). This document state
 the invariants that hold across them (INV-01–INV-08), and the verification items (E1–E14) and safety rules
 (SAFE-1–SAFE-10) its tests are organised by.
 
-Source comments and tests cite these labels. Every label cited anywhere in the repository is defined here, and
-`test/contract/check.py` fails on one that is not. Anything observable that differs from 1.1.0 and is not listed
-under D1–D18 is a regression.
+Source comments and tests cite these labels. Every label cited anywhere in the repository is defined here:
+`test/contract/check.py` fails on a label that is cited and not defined, a label inside a cited range such as
+`D1–D18` included. Anything observable that differs from 1.1.0 is a regression unless it is listed under D1–D18
+or stated as a limitation in `docs/maintainer.md`: what remains at the command's own end (its account of
+`Signals`), and its list of known limitations (descriptors 0–2 closed at start, a line being written when a signal
+lands, files left after SIGKILL, and the others there).
 
 ## Preserved behaviour
 
@@ -22,8 +25,11 @@ under D1–D18 is a regression.
   checks, name validation. `+RTS`, `-RTS`, `--RTS` and the `GHCRTS` variable have no special meaning.
 - **C2** Exit status 0 or 1 as the baseline. Stdout carries only the `--version` line and whatever a clipboard
   writer prints. Prompts, usage, notices, warnings and errors go to stderr. `-h` prints usage on stderr with
-  status 0. SIGINT, SIGTERM or SIGHUP ends the command by that same signal with no further output; D17 and D18
-  are the exceptions.
+  status 0. SIGINT, SIGTERM or SIGHUP ends the command by that same signal with no further output. The
+  exceptions: D17 and D18; and at the command's own end, after its final text, a signal caught but not handed to
+  its handler within the final 5 ms wait is lost, and during that wait a later, different signal can end the
+  process before the first one's handler does, so that the process ends by a signal it was sent but not
+  necessarily the first (`docs/maintainer.md`, the command's own end).
 - **C3** Messages are reproduced byte for byte: every text authored in the baseline's own source, prompts
   without a newline included; the Go `flag` package's error lines followed by the usage and the `Error:` line;
   `exit status N` for a failed clipboard tool; `open <path>: no such file or directory` or `permission denied`
@@ -156,7 +162,8 @@ under D1–D18 is a regression.
   ignore for these two signals and passes it on to its tools. (For SIGTERM both versions end.)
 - **D18** A SIGINT that arrives while the Haskell runtime is still starting (the first few milliseconds after
   launch, before the command has read a file or started a program) ends the command with exit status 252 and the
-  single line `himitsu-bako: interrupted` on stderr, instead of by the signal. Version 1.1.0 ends by SIGINT with
+  single line `<program name>: interrupted` on stderr, instead of by the signal; the runtime prints the name the
+  program was invoked by (`himitsu-bako: interrupted` when it is run as `himitsu-bako`). Version 1.1.0 ends by SIGINT with
   no output. SIGTERM and SIGHUP end the command by the signal at every instant, the start included. In that
   window nothing has been read, written or started: no child, no file, store and clipboard untouched.
 
@@ -166,6 +173,9 @@ clearing a second reveal of the same secret at its own deadline; no lock around 
 (see W1–W3).
 
 ## The age tools
+
+2.0.0 runs the official `age` and `age-keygen` executables. Every fact below was established with age 1.3.1, the
+version in the pinned nixpkgs that the package uses; no other version is claimed.
 
 - **A1** Secrets, payloads and private keys never appear in the argv or environment of any child, and never in a
   file made for a child to read. They travel on pipes.
@@ -263,7 +273,10 @@ or PATH, re-executed in a hidden mode (`docs/maintainer.md` describes the entry 
   different bytes than were written means nothing is cleared; no memory zeroization.
 
 The start of a cleaner, instant by instant, against a signal to the parent (the lifecycle of C2) and the parent's
-own end. Tests name these instants.
+own end. Tests exercise t0, t1, t2 and t4 (the scenarios `cl6-t0-*`, `cl6-t1-*`, `cl6-t2-*` and `cl6-t4-*`, and
+the random signal series). No test reaches t3, a moment between two statements of the parent: its row rests on the
+code, in which the cleanup stops every child still in the spawner's set and the cleaner leaves that set only after
+the handoff is closed. t5 is the ordinary reveal with a timeout (`c12-*`).
 
 | Instant | A signal to the parent | The parent's own end |
 |---|---|---|
@@ -317,7 +330,10 @@ for the product code, and E2 checks them mechanically:
   line.
 - **INV-08** No test, benchmark or probe reaches the real store, the live clipboard or a real desktop session,
   even when the binary under test misreads its arguments or takes a wrong branch (the run classes and SAFE rules
-  below). Against code that goes around its environment the protection is R2–R4 and SAFE-10.
+  below). Against code that goes around its environment the protection is R2–R4 and SAFE-10. What remains: on
+  macOS, where tests run without a sandbox, a class-S run is kept from the real clipboard and home by the
+  environment it builds, by R2–R4 and by SAFE-10 alone, so a mistake in starting a process that shows only on
+  macOS could still reach the real clipboard once, with synthetic data.
 
 ## Verification items
 
@@ -333,9 +349,11 @@ for the product code, and E2 checks them mechanically:
   store as INV-01 says.
 - **E6** Identity safety (INV-02, W2, W3, D4, D6).
 - **E7** Neither the program nor the `age` tools stage or disclose plaintext (INV-04, A1, CL1, R1, R2): canary
-  scans of every file, argv and environment a run leaves or starts, and system-call traces on Linux.
+  scans of every file, argv and environment a run leaves or starts, and system-call traces on Linux. The proof is
+  the structure first (R1 and R2, checked by E2), then tests that catch honest mistakes; they are not built
+  against code written to evade them, and there is no system-call trace on macOS.
 - **E8** Cleaner behaviour (INV-05, CL1–CL8): through the hidden entry with sub-second delays and end to end,
-  including the instants t0–t5.
+  including the instants t0, t1, t2 and t4 of a cleaner's start (CL6).
 - **E9** Build and packaging: the package builds, every output evaluates for the four systems, the runtime
   closure holds neither GHC nor Go, `flake.lock` is unchanged from 1.1.0's, and the wrapped binary answers
   `--help` and `--version` (`test/e9/run.sh`, `nix/class-i.nix`).
@@ -350,8 +368,11 @@ for the product code, and E2 checks them mechanically:
   environment; modes under both umasks; the same results under both locales; no exception text on stderr.
 - **E14** Real fzf works with the binary (C9), driven on a pseudo-terminal (`test/harness/hbh/catalogue/realfzf.py`).
 
-Every check that claims to catch a defect is shown red on a mutant built with that defect (`test/mutants`,
-`test/harness/redcontrols.json`).
+Every check that claims to catch a defect is shown red on a control. The controls are of three kinds: a mutant,
+the product built with that defect (`test/mutants`, `test/harness/redcontrols.json`); a planted violation (E2's
+`test/e2/plants`, the plants of E11 and of the contract check); and 1.1.0 itself, its tree or its binary (E11's
+control, E9's control on the comparison's closure, scenarios that 1.1.0 fails). E4, E9, E11 and E12 have no
+mutant.
 
 ## Test safety
 
@@ -361,7 +382,8 @@ Every run of a binary under test is one of two classes:
   harness created, plus the pinned `age`, and, in the pseudo-terminal tests only, the pinned `fzf`. `HOME`,
   `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR` and `SECRET_STORE_DIR` lie inside a fresh temporary directory.
   `DISPLAY` and `WAYLAND_DISPLAY` are unset or name no server. Clipboard tool names resolve to substitutes or to
-  nothing.
+  nothing; the one exception is an installed, wrapped binary under SAFE-5, whose wrapper puts the real tools
+  first and which runs in class S only for `--help`, `--version` and wrapper inspection.
 - Class I, isolated run (Linux only). Inside a sandboxed Nix build, after the check of SAFE-9. Only here may a run
   use real clipboard tools, against a display server the test started; exercise an installed, wrapped package
   beyond `--help` and `--version`; or take PATH or `HOME` away.

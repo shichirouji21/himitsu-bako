@@ -11,9 +11,9 @@ module HimitsuBako.Shell.Clipboard
   ) where
 
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar)
 import Control.Monad (unless)
-import Control.Exception (IOException, evaluate, finally, onException, try)
+import Control.Exception (IOException, evaluate, finally, onException, try, uninterruptibleMask_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hGetContents, hPut)
 import qualified Data.ByteString.Char8 as BC (pack)
@@ -43,12 +43,17 @@ resolveTool env role = do
 
 -- | Run `wait` within the bound (milliseconds), or end the child and fail.
 -- Interrupted from outside (the cleaner's shared budget), it ends the child
--- before passing the interruption on. The child is stopped at most once: an
--- interruption that comes after the bound's own stop does not stop it again.
+-- before passing the interruption on. The child is stopped at most once: the
+-- flag is set before the stop, and both happen inside one uninterruptible
+-- mask, so an interruption that arrives during the bound's own stop reaches
+-- the handler only after the flag is set, and the handler finds it set. Only
+-- this thread uses the flag.
 bounded :: Spawner -> Child -> Maybe Int -> IO (Either ToolFailure a) -> IO (Either ToolFailure a)
 bounded sp c bound wait = do
   stopped <- newMVar False
-  let stopOnce = modifyMVar_ stopped (\done -> unless done (stopOne sp c) >> pure True)
+  let stopOnce = uninterruptibleMask_ $ do
+        done <- swapMVar stopped True
+        unless done (stopOne sp c)
       run = case bound of
         Nothing -> wait
         Just ms -> do

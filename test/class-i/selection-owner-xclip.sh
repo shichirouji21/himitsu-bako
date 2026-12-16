@@ -1,7 +1,7 @@
 # What real xclip writes while it owns the selection. Throwaway
 # Xvfb; the copy runs under strace -f with a unique synthetic canary on stdin.
 
-Q=$W/q10x
+Q=$W/ownerx
 mkdir -p "$Q/home" "$Q/tmp"
 mkdir -m 0700 "$Q/run"
 TR=trace=%file,%desc,%process,memfd_create,bind,connect

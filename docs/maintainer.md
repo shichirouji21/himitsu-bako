@@ -10,8 +10,9 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
 - `docs/contract.md` states the contract: what 2.0.0 keeps from 1.1.0, where it differs, and the rules and
   invariants the code and tests cite by label (C2, D15, CL4, R1, ...). `test/contract/check.py` fails on a
   label cited and not defined there.
-- `src/HimitsuBako/Shell/*` does the effects, each in one place: `Files` is the only module that opens files for
-  writing (R1); `Process.spawn` is the only process start, without a shell (R2); `Process.endChildren` and
+- `src/HimitsuBako/Shell/*` does the effects, each in one place: `Files` is the only module that creates, writes,
+  renames or removes files (R1; the one other write-open is the null device `Process.spawn` gives the cleaner as
+  its stdout and stderr); `Process.spawn` is the only process start, without a shell (R2); `Process.endChildren` and
   `Signals.dieBy` are the only places that send signals, always to one process id (R3); `Platform` is the only
   platform-conditional module. `test/e2/check.py` checks these rules mechanically (`nix flake check` runs it),
   with a planted violation per rule under `test/e2/plants`. The product has one foreign declaration, the C
@@ -38,7 +39,7 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
 ## Trade-offs
 
 - **age as executables (A1-A9).** Encryption, decryption and identity creation run the official `age` and
-  `age-keygen` (1.3.x). Only the identity's first key line reaches `age`, on its standard input, never a file
+  `age-keygen` (tested with 1.3.1, the version in the pinned nixpkgs that the package uses; no other version is claimed). Only the identity's first key line reaches `age`, on its standard input, never a file
   or an argument; a line that is not an X25519 key is refused before `age` sees it, because `age -d -i -` would
   start an `age-plugin-*` from PATH for a plugin line. Every new ciphertext is decrypted again before it is
   committed. The price is speed: listing decrypts each record with its own `age` process (at most eight at a
@@ -75,13 +76,13 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
 ## Known limitations
 
 - A SIGINT in the first few milliseconds, while GHC's runtime is still starting and before any code of the
-  program runs, ends the command with status 252 and `himitsu-bako: interrupted` (row D18). It cannot be closed in Haskell: the runtime's own handler runs before any Haskell code. The runtime
+  program runs, ends the command with status 252 and `himitsu-bako: interrupted` (D18 in docs/contract.md). It cannot be closed in Haskell: the runtime's own handler runs before any Haskell code. The runtime
   switch that would remove that handler (`-with-rtsopts=--install-signal-handlers=no`, commit 299cc61) made every
   run on macOS abort at the first `installHandler` with `ACQUIRE_LOCK failed (rts/posix/Signals.c:376): 22` (the
   runtime then never initialises its signal mutex; glibc's zeroed mutex happens to work), and was reverted in
   1b6f56b. A C entry point that blocks SIGINT until the handler is installed would close it.
 - A SIGINT or SIGHUP ignored when the command starts still ends it, and the tools it starts get the default
-  disposition (row D17); 1.1.0 kept the ignore and passed it on.
+  disposition (D17 in docs/contract.md); 1.1.0 kept the ignore and passed it on.
 - With descriptor 0, 1 or 2 closed at start, the runtime may reuse the number for its own files.
 - A signal that lands while a line is being written may leave that line, which was decided before the signal.
 - After SIGKILL, `.hb-new-*` or `.hb-identity-*` files may remain in the store; they are never listed or used
