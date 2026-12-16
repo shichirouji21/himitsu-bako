@@ -1,0 +1,6 @@
+{
+  "spawn": "Main.spawn",
+  "signals": [],
+  "modules": {"Main": {}},
+  "secret_types": []
+}
