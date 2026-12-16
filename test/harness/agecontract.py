@@ -23,7 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hbh.sandbox import remove_tree  # noqa: E402
+from hbh.sandbox import invocation_dir, mark_owned, remove_tree  # noqa: E402
 
 HEADER = b"age-encryption.org/v1\n"
 CHUNK = 64 * 1024
@@ -190,10 +190,11 @@ def main() -> int:
     a = ap.parse_args()
 
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    scratch = os.path.join(os.path.realpath(a.work), "agecontract")
-    if os.path.lexists(scratch):
-        remove_tree(scratch)
+    # One work directory per invocation, marked as the harness's own (remove_tree
+    # removes nothing else).
+    scratch = os.path.join(invocation_dir(a.work, "age"), "agecontract")
     os.makedirs(scratch, mode=0o700)
+    mark_owned(scratch)
     S = lambda *p: os.path.join(scratch, *p)  # noqa: E731
     r = Runner(os.path.abspath(a.age_dir), scratch)
 
