@@ -108,6 +108,22 @@ in
     HB_PYTHON = "${harness.python}/bin/python3";
   };
 
+  # E10 at real-tool level: the installed package saves, reveals and
+  # auto-clears through real xclip (Xvfb, no Wayland socket) and real
+  # wl-clipboard (headless sway, no DISPLAY); N3 and D15 observed there.
+  e10-x11 = probe "e10-x11" ../test/class-i/e10-real.sh (xvfb // xclip // {
+    HB_E10_BACKEND = "x11";
+    HB_WRAPPED = "${himitsu-bako}/bin/himitsu-bako";
+    HB_AGE = "${harness.age}/bin/age";
+    HB_COREUTILS = "${pkgs.coreutils}";
+  });
+  e10-wayland = probe "e10-wayland" ../test/class-i/e10-real.sh (sway // wl // {
+    HB_E10_BACKEND = "wayland";
+    HB_WRAPPED = "${himitsu-bako}/bin/himitsu-bako";
+    HB_AGE = "${harness.age}/bin/age";
+    HB_COREUTILS = "${pkgs.coreutils}";
+  });
+
   # Q10: what wl-copy and xclip write while they own the selection.
   q10-wl-copy = probe "q10-wl-copy" ../test/class-i/q10-wl-copy.sh (sway // wl // strace);
   q10-xclip = probe "q10-xclip" ../test/class-i/q10-xclip.sh (xvfb // xclip // strace);
