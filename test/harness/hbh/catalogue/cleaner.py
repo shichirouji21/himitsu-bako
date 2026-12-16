@@ -331,6 +331,34 @@ def t1():
 
 t1()
 
+
+def t1_removed():
+    """t1 with the executable removed (an upgrade replaced it meanwhile): the
+    cleaner cannot start, whether the path cannot be read (macOS) or the
+    start fails (Linux): CL6's warning, status 0, no notice, no cleaner. Port
+    only: the cause text is each runtime's own."""
+    def calls(ctx):
+        def remove():
+            for n in os.listdir(ctx.path("sub", "exe")):
+                p = ctx.path("sub", "exe", n)
+                if os.path.isfile(p):
+                    os.remove(p)
+        return [Call([b"--timeout=5", b"alpha"], tools={"pbcopy": {"default": {"hold": "held"}}},
+                     steps=[Step("wait_hold", "held"), Step("call", remove), Step("release", "held")], settle=1)]
+
+    def expect(ctx, obs):
+        o = obs[0]
+        E.exit_ok(ctx, o)
+        E.stderr_re(ctx, o, rb"\AWarning: could not schedule clipboard clear: [^\n]+\n\Z")
+        E.clipboard(ctx, o, ctx.value(b"alpha"))
+        E.no_pending(ctx, o)
+
+    scenario("cl6-t1-executable-removed", setup=lambda ctx: ctx.standard_store(names=(b"alpha",)), calls=calls,
+             expect=expect, sides=PORT, tags=("E8", "CL6"))
+
+
+t1_removed()
+
 BIG = 16 << 20  # far above any pipe buffer: the parent blocks in the handoff while the cleaner is stopped
 
 
