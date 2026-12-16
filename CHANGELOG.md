@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.0
+
+* Rewritten in Haskell. The command line, the messages and the store format are those of 1.1.0, apart from the differences below.
+* Platforms: macOS and Linux. Windows is no longer supported (the PowerShell and `clip.exe` paths and `%AppData%` are gone); the messages naming clipboard tools now read `no clipboard reader found. Install pbpaste, wl-paste, xclip, or xsel` and `no clipboard writer found. Install pbcopy, wl-copy, xclip, or xsel`.
+* Security: the auto-clear no longer writes the revealed secret to a temporary file. The cleaner receives it through a pipe only, and the hidden `--clear-after` entry of 1.1.0 is gone.
+* `age` and `age-keygen` are now runtime dependencies (the Nix package includes them). A command that needs one that is missing says `age is not installed. Install age, for example: brew install age, apt install age, or dnf install age`. A failing `age` ends the command with `Error: age failed: …`. Listing secrets is slower than in 1.1.0, since every record is decrypted by an `age` process.
+* Clipboard tools: in an X11 session where `wl-clipboard` is also installed, the X11 tool is used (the exact rule is in the README); `wl-copy` is started with `TMPDIR` set to the session's runtime directory, so its buffer file stays out of the disk's temporary directory.
+* Safer writes: a save or rename writes a new file, checks that it decrypts to the intended value and only then moves it into place, so an interrupted or failed save never damages a secret; `identity.txt` is created complete or not at all and is never replaced; a save refuses when `identity.txt` is missing but secrets exist, when `identity.txt` is a dangling link, or when `recipient.txt` and `identity.txt` are the same file.
+* A save removes an older record of the same name only after decrypting it again and finding the same name, so a record renamed meanwhile survives.
+* `fzf` results must name a secret that was offered; anything else is `invalid secret selection`. Equal names are listed in path order.
+* The store path is no longer interpreted as a pattern (`*`, `?`, `[`, backslash).
+* Wording: after a fixed message prefix, the system's description of an error (the operation, the path and the system message, or the name of a signal that ended a tool) can be worded differently, and `%q`-style quoting can differ for some recent Unicode characters. Stream and status are unchanged.
+* The usage line reads `Usage: himitsu-bako [--timeout=N] [-s|-d|-r|name]`, the order that works.
+* A hung clipboard tool in the cleaner is stopped within a few seconds; a `--timeout` too large for 1.1.0 (which then cleared at once) is waited out in full.
+* Process-level: writing to a closed stdout or stderr ends the command with a non-zero status and no message (1.1.0 died of SIGPIPE); a directory entry in `secrets/` that is not a regular file (a FIFO, say) is unreadable instead of blocking; a SIGINT or SIGHUP that was ignored when the command started still ends it; a Ctrl-C in the first few milliseconds after the start ends it with status 252 and `himitsu-bako: interrupted`.
+* Unchanged: help on standard error; flags after the first name are not read; `.secret.*.age` leftovers of interrupted 1.1.0 saves count as records; an earlier cleaner may clear a second reveal of the same secret at its own deadline; concurrent updates of one secret are not locked.
+* Upgrading: install 2.0.0; the existing store and `identity.txt` work unchanged. Cleaners started by 1.1.0 finish on their own. If a 1.1.0 cleaner was ever killed, its `$TMPDIR/himitsu-bako-clear-*` file holds a revealed secret in plain text: delete such files.
+* Rolling back: the store works with both versions, so rolling back is reinstalling 1.1.0: with Nix, `github:shichirouji21/himitsu-bako/46ffcb663fe17e85b259850c56b34d0529a7c406`, or the tag `v1.1.0`, which predates `overlays.default`.
+
 ## 1.1.0
 
 * Delete saved secrets with `-d` (`--delete`) instead of `-r`.
