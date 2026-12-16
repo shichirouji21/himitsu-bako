@@ -1,5 +1,5 @@
 {
- "_doc": "Red controls (plan section 10): each mutant build in test/mutants must make every listed scenario fail, with a failure matching the pattern. 'machines' limits an entry; 'class_i' entries run in the isolated build only. The real executable passes the same scenarios in the ordinary runs.",
+ "_doc": "Red controls (docs/contract.md, Verification items): each mutant build in test/mutants must make every listed scenario fail, with a failure matching the pattern. 'machines' limits an entry; 'class_i' entries run in the isolated build only. The real executable passes the same scenarios in the ordinary runs.",
  "w1-no-cleanup-on-signal": [
   {
    "scenario": "e5-save-sigterm-held-at-verify",
@@ -244,6 +244,28 @@
   {
    "scenario": "c12-clears-after-timeout",
    "failure": "clipboard writes"
+  }
+ ],
+ "c2-default-before-final-wait": [
+  {
+   "scenario": "lt-exit-sweep-sigterm",
+   "failure": "signals lost before the exit"
+  },
+  {
+   "scenario": "lt-exit-sweep-sigint",
+   "failure": "signals lost before the exit"
+  }
+ ],
+ "c2-no-reset-before-final-wait": [
+  {
+   "scenario": "trace-exit-reset-help",
+   "failure": "no default disposition for SIGINT, SIGTERM, SIGHUP",
+   "class_i": true
+  },
+  {
+   "scenario": "trace-exit-reset-usage-error",
+   "failure": "no default disposition for SIGINT, SIGTERM, SIGHUP",
+   "class_i": true
   }
  ]
 }

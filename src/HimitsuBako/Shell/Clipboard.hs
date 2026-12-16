@@ -11,7 +11,8 @@ module HimitsuBako.Shell.Clipboard
   ) where
 
 import Control.Concurrent (forkIO)
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent.MVar (modifyMVar_, newEmptyMVar, newMVar, putMVar, takeMVar)
+import Control.Monad (unless)
 import Control.Exception (IOException, evaluate, finally, onException, try)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hGetContents, hPut)
@@ -41,18 +42,21 @@ resolveTool env role = do
     _ -> Nothing
 
 -- | Run `wait` within the bound (milliseconds), or end the child and fail.
--- Interrupted from outside (the cleaner's shared budget, CL4), it ends the
--- child before passing the interruption on.
+-- Interrupted from outside (the cleaner's shared budget), it ends the child
+-- before passing the interruption on. The child is stopped at most once: an
+-- interruption that comes after the bound's own stop does not stop it again.
 bounded :: Spawner -> Child -> Maybe Int -> IO (Either ToolFailure a) -> IO (Either ToolFailure a)
-bounded sp c bound wait = run `onException` stopOne sp c
-  where
-    run = case bound of
-      Nothing -> wait
-      Just ms -> do
-        r <- timeout (ms * 1000) wait
-        case r of
-          Just x -> pure x
-          Nothing -> stopOne sp c >> pure (Left TimedOut)
+bounded sp c bound wait = do
+  stopped <- newMVar False
+  let stopOnce = modifyMVar_ stopped (\done -> unless done (stopOne sp c) >> pure True)
+      run = case bound of
+        Nothing -> wait
+        Just ms -> do
+          r <- timeout (ms * 1000) wait
+          case r of
+            Just x -> pure x
+            Nothing -> stopOnce >> pure (Left TimedOut)
+  run `onException` stopOnce
 
 -- | The clipboard's content (a Secret). A reader whose output cannot be read
 -- has failed: never "clipboard is empty" (A5).

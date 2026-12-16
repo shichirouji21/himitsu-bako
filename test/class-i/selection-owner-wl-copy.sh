@@ -1,4 +1,4 @@
-# Q10 (wl-copy): what real wl-copy writes while it owns the selection, and
+# What real wl-copy writes while it owns the selection, and
 # whether its buffer file goes where TMPDIR says. Headless sway-unwrapped;
 # each copy runs under strace -f with a unique synthetic canary on stdin.
 
@@ -7,7 +7,7 @@ mkdir -m 0700 "$RT"
 mkdir -p "$W/q10-home"
 TR=trace=%file,%desc,%process,memfd_create,bind,connect
 hb_say "XDG_RUNTIME_DIR=$RT (mode $(stat -c '%a' "$RT"))"
-hb_say "filesystem types inside the sandbox (not the venue's session): /tmp $(stat -f -c %T /tmp), $NIX_BUILD_TOP $(stat -f -c %T "$NIX_BUILD_TOP"), XDG_RUNTIME_DIR $(stat -f -c %T "$RT")"
+hb_say "filesystem types inside the sandbox (not a desktop session's): /tmp $(stat -f -c %T /tmp), $NIX_BUILD_TOP $(stat -f -c %T "$NIX_BUILD_TOP"), XDG_RUNTIME_DIR $(stat -f -c %T "$RT")"
 hb_say "wl-copy: $HB_WLCOPY ($(head -c 2 "$HB_WLCOPY" | grep -q '#!' && echo "a script: $(grep -a -E '^exec|PATH' "$HB_WLCOPY" | head -n 3 | tr '\n' ' ')" || echo binary))"
 
 hb_start_sway "$RT" || hb_infra_fail "sway-unwrapped did not start headless"
@@ -199,7 +199,7 @@ hb_say "== teardown"
 hb_stop "$HB_SWAY_PID" sway
 chmod 0700 "$W/q10-ro"
 
-hb_say "SUMMARY Q10 wl-copy (exit = the wl-copy command's own end; owner = background pid; paste = wl-paste status; match = pasted bytes equal the canary):"
+hb_say "SUMMARY wl-copy (exit = the wl-copy command's own end; owner = background pid; paste = wl-paste status; match = pasted bytes equal the canary):"
 hb_say "  A TMPDIR unset:            $A_RES"
 hb_say "  B TMPDIR=fresh dir:        $B_RES"
 hb_say "  C TMPDIR=XDG_RUNTIME_DIR:  $C_RES"

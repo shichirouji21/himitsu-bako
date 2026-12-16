@@ -7,7 +7,7 @@ module HimitsuBako.App
   ( main
   ) where
 
-import Control.Exception (AsyncException (UserInterrupt), SomeException, fromException, throwIO, try)
+import Control.Exception (AsyncException (UserInterrupt), SomeException, fromException, try)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hPut)
@@ -124,7 +124,7 @@ main = do
   mapM_ (`hSetBuffering` NoBuffering) [stdout, stderr]
   args <- Env.getArgs
   vars <- parseEnviron <$> Env.getEnvironmentPrim
-  -- The hidden entry of the cleaner (section 5.3): argv exactly one argument.
+  -- The hidden entry of the cleaner (CL1): argv exactly one argument.
   when (args == [cleanerArgument]) $ do
     c <- try (runCleaner sp (`lookup` vars))
     case c of
@@ -139,8 +139,6 @@ main = do
     Right (prog, Right ShowHelp) -> finish life (B.hPut stderr (usage prog)) ExitSuccess
     Right (prog, Left e) -> finish life (B.hPut stderr (renderError prog e)) (ExitFailure 1)
     Left (ex :: SomeException)
-      -- A quiet end (a closed stdout or stderr, D12) leaves as it is.
-      | Just (code :: ExitCode) <- fromException ex -> throwIO code
       | Just UserInterrupt <- fromException ex -> interrupted life
       | otherwise -> finish life (B.hPut stderr (renderError (BC.pack "himitsu-bako") Internal)) (ExitFailure 1)
 
@@ -162,7 +160,7 @@ request ctx platform args = case interpret args of
 
 -- ---------------------------------------------------------------- shared steps
 
--- | D9 as ruled at cp-store (e): a command fails with D9's message only for
+-- | D9: a command fails with D9's message only for
 -- a tool it runs; each is looked up where the command first needs it.
 needAge :: Ctx -> App Age
 needAge ctx = io (findAge (cEnv ctx)) >>= maybe (failWith AgeMissing) pure
@@ -203,7 +201,7 @@ warnUnreadable ctx d = forM_ (unreadable d) $ \p ->
   say ctx (BC.pack "Warning: skipping unreadable secret file " <> goQuote p <> BC.pack "\n")
 
 -- | fzf over the readable records (C9, D5). Rename also needs age-keygen,
--- checked before fzf starts (ruling (e)).
+-- checked before fzf starts (D9).
 choose :: Ctx -> StoreLayout -> ByteString -> Bool -> App (Age, KeyLine, Record)
 choose ctx st promptText alsoKeygen = do
   (paths, key) <- openForRead st
@@ -327,7 +325,7 @@ writeRecord ctx age key dir target name secret recipient = do
 save :: Ctx -> StoreLayout -> App ()
 save ctx st = do
   ensureStoreDirs st `orFail` CreateStoreDir
-  -- Ruling (e): a save runs both tools; both are checked here, after C7's
+  -- D9: a save runs both tools; both are checked here, after C7's
   -- directory step and before anything is created or prompted.
   age <- needAge ctx
   keygen <- needKeygen ctx

@@ -1,4 +1,4 @@
-"""E8: the clipboard cleaner (H4, INV-05, CL1-CL8; plan section 5.3).
+"""E8: the clipboard cleaner (INV-05, CL1-CL8).
 
 Process tests through the port's hidden entry: the harness is the parent and
 writes the handoff itself, with sub-second delays; outcomes are polled under a
@@ -7,8 +7,8 @@ sibling that clears (cl3-clears). CL4's "exits in time" is measured against a
 reader that hangs, a writer that hangs and tools that ignore SIGTERM; each
 measurement is recorded in the observation ("cl4_after_deadline") and printed
 by the run's summary. End-to-end: the parent's stdout a pipe, a terminal that
-hangs up (Q9's pseudo-terminal), overlapping cleaners (CL7), and the instants
-of the cleaner-design note: t0 (no cleaner once the command ends), t1 (the
+hangs up (a pseudo-terminal), overlapping cleaners (CL7), and the instants
+of a cleaner's start (docs/contract.md, CL6): t0 (no cleaner once the command ends), t1 (the
 start fails), t2 (a signal or the parent's death during the handoff, a
 cleaner that dies during it) and t4 (a signal after the notice)."""
 
@@ -101,10 +101,10 @@ decision("cl3-clears", clip=SECRET, secret=SECRET, clears=True, note="the siblin
 decision("cl3-changed-kept", clip=lambda ctx: b"something else", secret=SECRET, clears=False)
 decision("cl3-prefix-kept", clip=lambda ctx: ctx.value(b"alpha")[:-1], secret=SECRET, clears=False)
 decision("cl3-longer-kept", clip=lambda ctx: ctx.value(b"alpha") + b"\n", secret=SECRET, clears=False)
-# V-4: the same length with one byte flipped (a comparison by length would clear).
+# The same length with one byte flipped (a comparison by length would clear).
 decision("cl3-one-byte-flipped-kept", clip=lambda ctx: ctx.value(b"alpha")[:-1] + bytes([ctx.value(b"alpha")[-1] ^ 1]),
          secret=SECRET, clears=False)
-# V-7: the reader prints exactly the secret but exits non-zero: the read did not succeed.
+# The reader prints exactly the secret but exits non-zero: the read did not succeed.
 decision("cl3-reader-prints-secret-then-fails-kept", clip=SECRET, secret=SECRET, clears=False,
          tools={"pbpaste": {"default": {"do": "output_exit", "code": 1}}})
 decision("cl3-empty-clipboard-kept", clip=lambda ctx: b"", secret=SECRET, clears=False)
@@ -209,7 +209,8 @@ for sig in SIGS:
         if after > 0.5:
             ctx.fail("the cleaner ended %.3f s after the signal" % after)
 
-    # V-3: the signal goes only once the cleaner has read its whole handoff (it is then in its wait).
+    # The signal goes only once the cleaner has read its whole handoff (it is then in its wait),
+    # never after a fixed sleep.
     scenario("cl5-signal-during-wait-%s" % sig.name.lower(), setup=clip_store(SECRET),
              calls=lambda ctx, sig=sig: [entry(handoff(20000, ctx.value(b"alpha")),
                                                steps=[Step("stdin_drained", timeout=30),
@@ -377,7 +378,8 @@ c10_failed_write()
 
 
 def t0(runs=10):
-    """t0 (#54 ruling): no start once the spawner is closed. The writer is held;
+    """t0: no start once the spawner is closed (a start already under way completes, is detached and
+    survives: t4). The writer is held;
     SIGTERM to the command; the cleanup asks the writer to stop, and it waits
     300 ms and then reports success, so the main thread goes on to start the
     cleaner after the spawner was closed: the start is refused, nothing is
@@ -513,7 +515,7 @@ def t2(name, action, expect_status, expect_stderr_re, note, gone_before_resume=T
         E.clipboard_writes(ctx, o, [big_value(ctx)])
         if o["leftovers"]:
             ctx.fail("a cleaner was left: %r" % [p["argv"] for p in o["leftovers"]])
-        # V-6: when the parent's cleanup ends the stopped cleaner, it is gone before the harness
+        # When the parent's cleanup ends the stopped cleaner, it is gone before the harness
         # would continue it; when the parent is killed outright, it is still there, stopped.
         if ctx.notes.get("alive_before_resume") == gone_before_resume:
             ctx.fail("the stopped cleaner was %s before the harness continued it"
@@ -559,7 +561,7 @@ def cleaner_started(ctx):
 
 
 def t4():
-    """t4 (V-1): the signal lands while the parent, already detached from its
+    """t4: the signal lands while the parent, already detached from its
     cleaner, is alive: its stderr pipe is full before the start, so its notice
     blocks. Once the cleaner exists the handoff (a few bytes) is complete
     within a moment, and the parent stays blocked. Outcome: the command ends by

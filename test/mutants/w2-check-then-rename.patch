@@ -9,7 +9,7 @@
  import System.Posix.Directory.ByteString (closeDirStream, createDirectory, openDirStream, readDirStream)
  import System.Posix.Files.ByteString
    ( createLink
-@@ -308,7 +308,10 @@
+@@ -309,7 +309,10 @@
                case w of
                  Left e -> pure (Left (renderOs e))
                  Right () -> do

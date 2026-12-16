@@ -56,7 +56,7 @@ def main():
 
     term_exit = action.get("term_exit")
     if term_exit is not None:
-        # A tool that, asked to stop, waits a moment and then reports success (V-2).
+        # A tool that, asked to stop, waits a moment and then reports success (t0 of a cleaner's start).
         def on_term(signum, frame):
             time.sleep(term_exit.get("after_ms", 0) / 1000.0)
             out.update(exit=term_exit.get("code", 0), term_exit=True, t_end=time.time())

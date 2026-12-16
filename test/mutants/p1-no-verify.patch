@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -378,7 +378,7 @@
+@@ -379,7 +379,7 @@
                  case w of
                    Left e -> pure (Left (renderOs e))
                    Right () -> do

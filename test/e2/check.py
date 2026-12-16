@@ -1,10 +1,11 @@
-"""E2: a mechanical check of the Haskell sources against the plan's structural
-rules (section 5.4: R1 files, R2 processes, R3 signals, R4 locations) and the
-purity rules of the core (H1, H4).
+"""E2: a mechanical check of the Haskell sources against the structural rules
+of docs/contract.md (R1 files, R2 processes, R3 signals, R4 locations), the
+purity of the core, and that secret types cannot be shown.
 
   python3 -I -B check.py PROFILE.json [--cabal FILE.cabal] FILE.hs...
 
-It decides mainly by what a module may import (cp-baseline review, #23 D5):
+It decides mainly by what a module may import, which a lexical check cannot
+see around:
 
 * every module belongs to a class (profile "modules": by module-name
   "pattern", or by "path" pattern for files whose module is Main, such as
@@ -21,7 +22,10 @@ It decides mainly by what a module may import (cp-baseline review, #23 D5):
 * no product module re-exports an external module or a capability name;
 * lexically, on top: the one process-starting function (R2), where signals
   may be sent and never to a group, 0 or -1 (R3), unsafe escapes and foreign
-  calls, Prelude IO names in core modules, `IO` in core modules, absolute
+  declarations and Foreign modules (one declaration is admitted: the
+  profile's "foreign_exception", by its exact text, in its one module, with
+  exactly the Foreign names it needs, used in one function only; foreign
+  sources and a foreign entry point in the Cabal file are refused), Prelude IO names in core modules, `IO` in core modules, absolute
   tool paths and fixed temporary locations (R4), platform-conditional code
   outside the named modules (CPP, System.Info, Cabal conditionals), platform
   modules that mention a secret type, and types that hold secret bytes
@@ -31,8 +35,8 @@ It decides mainly by what a module may import (cp-baseline review, #23 D5):
   each function the profile names (spawn, signals, write_open_in) is defined
   by its module when that module is scanned. No module at all is a failure.
 
-It is a check against honest mistakes in ordinary Haskell (plan decision 8),
-not against code written to evade it. Each rule has a plant in plants/, run
+It is a check against honest mistakes in ordinary Haskell, not against code
+written to evade it. Each rule has a plant in plants/, run
 by test_plants.py, which asserts the rule's id in the output.
 """
 
@@ -337,6 +341,8 @@ def grant_for(external: dict, mod: str):
 
 
 def check(profile: dict, modules: list[Module], cabal: str | None, profile_path: str = "profile") -> list[str]:
+    fx = profile.get("foreign_exception") or {}
+    fx_name = re.search(r"\)?\s*(\w+)\s*::", fx["declaration"].split('"')[-1]).group(1) if fx else None
     errs = []
     prefix = profile.get("product_prefix", "")
     seeds = profile.get("secret_types", [])
@@ -375,6 +381,12 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 allowed = rules.get("product", [])
                 if not any(fnmatch.fnmatchcase(mod, p) for p in allowed):
                     err(no, "product-import", "%s may not import %s" % (cls, mod))
+                continue
+            if fx and m.name == fx["module"] and mod in fx["imports"]:
+                need = set(fx["imports"][mod])
+                if lst is None or hiding or not {re.sub(r"\s+", "", nm) for nm in lst} <= need:
+                    err(no, "forbidden-module", "%s: only %s, by an explicit list, for the one foreign declaration"
+                        % (mod, sorted(need)))
                 continue
             if any(mod == f.rstrip(".") or mod.startswith(f) for f in FORBIDDEN_MODULES) and mod not in external:
                 err(no, "forbidden-module", "%s is forbidden" % mod)
@@ -438,6 +450,7 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
         # Function-level rules.
         spawn = profile.get("spawn")
         sig_allowed = set(profile.get("signals", []))
+        foreign_seen = False
         for no, binding, text in m.bindings():
             qual = "%s.%s" % (m.name, binding)
             if no in m.import_lines:
@@ -453,13 +466,20 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 if base in GROUP_SIGNAL:
                     err(no, "R3-group", "signal to a process group: %s" % ident)
             if re.search(r"\bforeign\s+(import|export)\b", text):
-                err(no, "foreign", "foreign call")
+                raw = m.src.split("\n")[no - 1].strip()
+                if fx and m.name == fx["module"] and raw == fx["declaration"] and not foreign_seen:
+                    foreign_seen = True
+                else:
+                    err(no, "foreign", "foreign call (the one admitted is %s's %r)"
+                        % (fx.get("module"), fx.get("declaration")))
+            elif fx and m.name == fx["module"] and fx_name in IDENT.findall(text) and qual != fx["used_in"]:
+                err(no, "foreign", "%s used outside %s" % (fx_name, fx["used_in"]))
             if re.search(r"\bsignalProcess\s+\S+\s+\(?\s*(-\s*1|0)\s*\)?(?![\w.])", text):
                 err(no, "R3-target", "signal to 0 or -1")
             if cls in profile.get("pure_classes", []) and CORE_IO.search(text):
                 err(no, "core-io", "IO in a core module")
         # R1: the one write-open outside the files module (the null device) belongs to R2's function,
-        # and there it names the null device literally (ST-5).
+        # and there it names the null device literally, so it cannot be pointed at another file.
         only_in = profile.get("write_open_in", {}).get(m.name)
         if only_in:
             write_names = {n for mod in CAPS for n, k in CAPS[mod].items() if k == FILE_WRITE}
@@ -481,7 +501,7 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                         if not literal:
                             err(no, "R1-null", "%s in %s.%s does not name \"/dev/null\" literally"
                                 % (mo.group(1), m.name, only_in))
-        # R2: no shell anywhere, the process-starting function included (ST-5).
+        # R2: no shell anywhere, the process-starting function included.
         for no, binding, text in m.bindings():
             if no in m.import_lines:
                 continue
@@ -527,6 +547,8 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
         for no, line in enumerate(open(cabal).read().split("\n"), 1):
             if re.match(r"\s*if\s", line) and not profile.get("cabal_conditionals_allowed"):
                 errs.append("%s:%d: [cabal] platform: conditional section %r" % (cabal, no, line.strip()))
+            if re.match(r"\s*(c|cxx|asm|cmm|js)-sources\s*:|\s*foreign-library\b", line, re.I) or "-no-hs-main" in line:
+                errs.append("%s:%d: [cabal] foreign: foreign sources or entry point %r" % (cabal, no, line.strip()))
     return errs
 
 
@@ -605,6 +627,12 @@ def main(argv):
     errs = check(profile, modules, cabal, profile_path)
     for e in errs:
         print(e)
+    fx = profile.get("foreign_exception")
+    if fx:
+        present = sum(1 for m in modules if m.name == fx["module"]
+                      for line in m.src.split("\n") if line.strip() == fx["declaration"])
+        print("E2: the one foreign declaration admitted: %s, used in %s only: %s (present %d time(s))"
+              % (fx["module"], fx["used_in"], fx["declaration"], present))
     print("E2: %d module(s), %d violation(s)" % (len(modules), len(errs)))
     return 1 if errs else 0
 

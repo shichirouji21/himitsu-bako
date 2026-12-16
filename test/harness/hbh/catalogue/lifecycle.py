@@ -1,5 +1,5 @@
-"""C2 signals, C12 auto-clear and the cleaner's observable results, Q11,
-and C6 store location."""
+"""C2 signals, C12 auto-clear and the cleaner's observable results, an
+unusable secrets/ (C8), and C6 store location."""
 
 import os
 import signal
@@ -136,7 +136,7 @@ BACKENDS = {
 
 
 def backend_clears(label):
-    """V-9: the cleaner's reader and writer for each backend, compared with
+    """The cleaner's reader and writer for each backend, compared with
     1.1.0's (arguments, stdio, environment) at the deadline."""
     tools, env = BACKENDS[label]
 
@@ -286,31 +286,31 @@ scheduling_fails("c12-schedule-fails-tmpdir-readonly", lambda ctx: os.chmod(ctx.
                  lambda ctx: rb"Warning: could not schedule clipboard clear: open " + ctx.root.pb("tmp").replace(b".", rb"\.")
                  + rb"/himitsu-bako-clear-[0-9]+: permission denied\n")
 
-# ------------------------------------------------------------ Q11: secrets/ unlistable or not a directory
+# ------------------------------------------------------------ C8: secrets/ unlistable or not a directory
 
-Q11_CMDS = {"name": ([b"--timeout=0", b"alpha"], b""), "fzf": ([b"--timeout=0"], b""),
+UNUSABLE_CMDS = {"name": ([b"--timeout=0", b"alpha"], b""), "fzf": ([b"--timeout=0"], b""),
             "delete": ([b"-d"], b""), "rename": ([b"-r"], b"renamed\n"), "save": ([b"-s"], b"alpha\n")}
 
 
-def q11(label, make):
-    for cmd, (argv, stdin) in Q11_CMDS.items():
+def unusable_secrets(label, make):
+    for cmd, (argv, stdin) in UNUSABLE_CMDS.items():
         def setup(ctx, make=make):
             ctx.standard_store()
-            ctx.clipboard(ctx.canary + b"-q11")
+            ctx.clipboard(ctx.canary + b"-unusable")
             make(ctx)
 
-        scenario("q11-%s-%s" % (label, cmd), setup=setup,
+        scenario("c8-secrets-%s-%s" % (label, cmd), setup=setup,
                  calls=[Call(argv, stdin=stdin, tools={"fzf": {"default": {"do": "select_name", "name_hex": b"alpha".hex()}}})],
-                 expect=lambda ctx, obs, cmd=cmd, label=label: q11_expect(ctx, obs[0], cmd, label), tags=("Q11",))
+                 expect=lambda ctx, obs, cmd=cmd, label=label: unusable_expect(ctx, obs[0], cmd, label), tags=("C8",))
 
 
-def q11_expect(ctx, o, cmd, label):
+def unusable_expect(ctx, o, cmd, label):
     if label == "unlistable-0300":
         if cmd == "save":
             # The baseline sets secrets/ to 0700 before listing: an ordinary overwrite.
             E.exit_ok(ctx, o)
             E.stderr(ctx, o, b'Secret name: Saved "alpha".\n')
-            E.records(ctx, o, {b"alpha": ctx.canary + b"-q11", b"bravo": ctx.value(b"bravo")})
+            E.records(ctx, o, {b"alpha": ctx.canary + b"-unusable", b"bravo": ctx.value(b"bravo")})
             E.mode(ctx, o, b"store/secrets", "0700")
         else:
             E.exit_fail(ctx, o)
@@ -331,8 +331,8 @@ def make_file(ctx):
     ctx.write(ctx.secrets, b"not a directory\n")
 
 
-q11("unlistable-0300", lambda ctx: os.chmod(ctx.secrets, 0o300))
-q11("regular-file", make_file)
+unusable_secrets("unlistable-0300", lambda ctx: os.chmod(ctx.secrets, 0o300))
+unusable_secrets("regular-file", make_file)
 
 # ------------------------------------------------------------ C6: store location
 
@@ -421,7 +421,7 @@ glob_store_reveal()
 
 
 # ------------------------------------------------------------ class I: PATH or HOME taken away (SAFE-3)
-# These run only inside an isolated build on the Linux venue (main.py --class-i).
+# These run only inside an isolated build on Linux (main.py --class-i).
 
 def path_gone(name, path_value, argv, stdin, message, children=()):
     def setup(ctx):

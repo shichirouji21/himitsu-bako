@@ -1,4 +1,4 @@
-# Class-I runs (plan section 8): sandboxed Nix builds on the Linux venue that
+# Class-I runs (docs/contract.md, Test safety): sandboxed Nix builds on Linux that
 # use real clipboard tools against display servers they start themselves.
 #
 # Every builder first runs the SAFE-9 inside check (test/class-i/lib.sh) and
@@ -41,21 +41,15 @@ in
   # The SAFE-9 check refuses when a path it is given is reachable.
   safe9-refusal = probe "safe9-refusal" ../test/class-i/safe9-refusal.sh { };
 
-  # Q1: the wrapped baseline in an X11-only session.
-  q1-x11-baseline = probe "q1-x11-baseline" ../test/class-i/q1-x11-baseline.sh
+  # The wrapped baseline in an X11-only session with wl-clipboard installed: it
+  # fails to save and to reveal where 2.0.0 uses xclip (D3).
+  x11-only-baseline = probe "x11-only-baseline" ../test/class-i/x11-only-baseline.sh
     (xvfb // xclip // strace // {
       HB_WRAPPED = "${baseline.wrapped}/bin/himitsu-bako";
       HB_UNWRAPPED = "${baseline.unwrapped}/bin/himitsu-bako";
       HB_AGE = "${harness.age}/bin/age";
       HB_COREUTILS = "${pkgs.coreutils}";
     });
-
-  # Q2: real wl-copy/wl-paste against a headless sway-unwrapped.
-  q2-wayland-headless = probe "q2-wayland-headless" ../test/class-i/q2-wayland-headless.sh
-    (sway // wl);
-
-  # Q8: a system-call trace inside the sandbox.
-  q8-strace = probe "q8-strace" ../test/class-i/q8-strace.sh strace;
 
   # The whole scenario catalogue against the unwrapped baseline inside the
   # sandbox, class-I scenarios included (PATH or HOME taken away). main.py runs
@@ -90,7 +84,7 @@ in
     ${harness.python}/bin/python3 -I -B redcontrols.py --class-i ${pkgs.lib.escapeShellArgs harness.toolArgs} \
       --strace ${pkgs.strace}/bin/strace --work "$TMPDIR/red" \
       ${pkgs.lib.concatMapStringsSep " " (n: "--mutant ${n}=${mutants.${n}}/bin/himitsu-bako")
-          [ "w1-remove-before-rename" "w2-check-then-rename" "w2-truncate-identity" ]} \
+          [ "w1-remove-before-rename" "w2-check-then-rename" "w2-truncate-identity" "c2-no-reset-before-final-wait" ]} \
       > $out/redcontrols.txt 2>&1
     red=$?
     set -e
@@ -110,7 +104,8 @@ in
 
   # E10 at real-tool level: the installed package saves, reveals and
   # auto-clears through real xclip (Xvfb, no Wayland socket) and real
-  # wl-clipboard (headless sway, no DISPLAY); N3 and D15 observed there.
+  # wl-clipboard (headless sway, no DISPLAY); the wrapped package's pending
+  # cleaner and D15 observed there.
   e10-x11 = probe "e10-x11" ../test/class-i/e10-real.sh (xvfb // xclip // {
     HB_E10_BACKEND = "x11";
     HB_WRAPPED = "${himitsu-bako}/bin/himitsu-bako";
@@ -124,7 +119,7 @@ in
     HB_COREUTILS = "${pkgs.coreutils}";
   });
 
-  # Q10: what wl-copy and xclip write while they own the selection.
-  q10-wl-copy = probe "q10-wl-copy" ../test/class-i/q10-wl-copy.sh (sway // wl // strace);
-  q10-xclip = probe "q10-xclip" ../test/class-i/q10-xclip.sh (xvfb // xclip // strace);
+  # What wl-copy and xclip write while they own the selection (D15, CL8).
+  selection-owner-wl-copy = probe "selection-owner-wl-copy" ../test/class-i/selection-owner-wl-copy.sh (sway // wl // strace);
+  selection-owner-xclip = probe "selection-owner-xclip" ../test/class-i/selection-owner-xclip.sh (xvfb // xclip // strace);
 }

@@ -11,6 +11,8 @@ in
       $(find src app tests -name '*.hs' | sort)
     ${py} -I -B test/e2/test_plants.py
     ${py} -I -B test/mutants/make.py --check
+    ${py} -I -B test/contract/check.py
+    ${py} -I -B test/contract/check.py --plants
     touch $out
   '';
 

@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Age.hs
 +++ b/src/HimitsuBako/Shell/Age.hs
-@@ -88,7 +88,7 @@
+@@ -87,7 +87,7 @@
      HeaderUnreadable e -> pure (DecryptUnreadable (renderOsError e))
      HeaderFailure e -> pure (DecryptFailure (renderOsError e))
      HeaderOk -> do

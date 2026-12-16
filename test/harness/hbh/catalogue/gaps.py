@@ -1,7 +1,7 @@
-"""Scenarios added at the cp-baseline review (Lead event #23, items C1-C8):
-baseline messages no scenario reached, check order, Go-rejected argument
-forms, C13 lookups that actually happen, identity variants, leftover and link
-records, tools that exit without reading, records that vanish."""
+"""Scenarios that close gaps in the comparison: baseline messages no other
+scenario reached, check order, Go-rejected argument forms, C13 lookups that
+actually happen, identity variants, leftover and link records, tools that
+exit without reading, records that vanish."""
 
 import os
 import re

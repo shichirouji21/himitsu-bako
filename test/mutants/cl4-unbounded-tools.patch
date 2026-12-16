@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Cleaner.hs
 +++ b/src/HimitsuBako/Shell/Cleaner.hs
-@@ -85,12 +85,12 @@
+@@ -86,12 +86,12 @@
      Just (_, secret) | secretNull secret -> pure ()
      Just (delayMs, secret) -> do
        mapM_ threadDelay (delayChunks delayMs)

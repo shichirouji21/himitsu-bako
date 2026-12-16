@@ -1,6 +1,6 @@
-# Helpers for the class-I probes of nix/class-i.nix (plan section 8).
+# Helpers for the class-I probes of nix/class-i.nix (docs/contract.md, Test safety).
 #
-# Sourced by the builder of a sandboxed Nix build on the Linux venue, never
+# Sourced by the builder of a sandboxed Nix build on Linux, never
 # anywhere else. The builder calls hb_safe9 before anything else, then
 # hb_begin; every tool is started by absolute path with an environment built
 # by `env -i`; evidence goes to $out/report.txt and to the build log.

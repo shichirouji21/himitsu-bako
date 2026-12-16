@@ -1,7 +1,8 @@
-"""E11: removals and vocabulary (plan section 10).
+"""E11: removals and vocabulary (docs/contract.md).
 
   python3 -I -B test/e11/check.py [--rev REV]     # the tree at REV (default: the index's HEAD files)
   python3 -I -B test/e11/check.py --control BASE  # each class, and each README line BASE has, is red there
+  python3 -I -B test/e11/check.py --plants        # a Go build instruction in src or tests stays red
 
 No tracked *.go, go.mod or go.sum. Every tracked file is searched for each
 vocabulary class; an occurrence passes only where an entry below permits it,
@@ -22,6 +23,16 @@ CLASSES = {
     "platforms": r"platforms\.unix",
 }
 
+# A line that names a behaviour of Go's library which 1.1.0 had and 2.0.0 reproduces ("as Go renders it",
+# "Go's strings.TrimSpace", "forms Go rejects"), and carries no Go command or toolchain word.
+GO_BEHAVIOUR = (r"^(?!.*\bgo (?:build|install|run|test|mod|env|vet|get)\b)"
+                r"(?!.*(?:golang|GOBIN|GOPATH|gopls|filippo\.io|buildGoModule|vendorHash))"
+                r".*(?:\bGo(?:'s\b|:| (?:renders|writes|reads|names|keeps|rejects|%q)\b)|\bfor Go\b)")
+
+# A line with no Go command or toolchain word.
+NO_GO_TOOLING = (r"^(?!.*\bgo (?:build|install|run|test|mod|env|vet|get)\b)"
+                 r"(?!.*(?:golang|GOBIN|GOPATH|gopls|filippo\.io|buildGoModule|vendorHash|not required at runtime))")
+
 # (path regex, classes, line regex or None, reason)
 PERMITTED = [
     (r"CHANGELOG\.md", {"windows", "go"}, r"^\* (Remove the old|Encrypt secrets with `filippo\.io/age`|Cross-platform clipboard support)",
@@ -29,11 +40,14 @@ PERMITTED = [
     (r"CHANGELOG\.md", {"windows"}, r"^\* Platforms: macOS and Linux\. Windows is no longer supported",
      "the 2.0.0 note: Windows discontinued"),
     (r"nix/baseline\.nix", {"go"}, None, "the pinned baseline 1.1.0 (built from Go at 46ffcb6)"),
+    (r"docs/contract\.md", {"go"}, NO_GO_TOOLING + r".*\bGo\b",
+     "the contract states 1.1.0's behaviour, Go's library behaviour among it, and what E9 and E11 exclude"),
+    (r"docs/contract\.md", {"windows"}, r"^- \*\*(D2|E11)\*\*", "D2 (Windows removed) and E11's own statement"),
     (r"docs/maintainer\.md", {"go"}, r"Go (modules|toolchain)",
      "how the comparison builds the pinned baseline"),
-    (r"src/HimitsuBako/.*\.hs", {"go"}, None,
+    (r"src/HimitsuBako/.*\.hs", {"go"}, GO_BEHAVIOUR,
      "comments naming the Go library behaviour of 1.1.0 that the port reproduces (TrimSpace, flag, %q, ...)"),
-    (r"tests/Unit\.hs", {"go"}, None, "unit tests of that reproduced behaviour, named after it"),
+    (r"tests/Unit\.hs", {"go"}, GO_BEHAVIOUR, "unit tests of that reproduced behaviour, named after it"),
     (r"test/harness/.*", {"go", "windows"}, None,
      "the comparison harness and its evidence, describing the pinned baseline (D2's removed Windows paths among it)"),
     (r"test/e9/run\.sh", {"go"}, None, "E9 checks that no Go is in the closure"),
@@ -80,11 +94,34 @@ def permitted(hit):
     return None
 
 
+def plants():
+    """A Go build instruction in the product's sources or tests stays red; a named behaviour passes."""
+    cases = [
+        ("src/HimitsuBako/Core/X.hs", "-- build it with: go build ./...", False),
+        ("src/HimitsuBako/Core/X.hs", "-- Build with Go 1.22 or later", False),
+        ("tests/Unit.hs", '    , testCase "golang flag forms" $ do', False),
+        ("src/HimitsuBako/Core/X.hs", "-- | An OS error as Go renders it: \"op path: cause\".", True),
+        ("tests/Unit.hs", '    , testCase "forms Go rejects" $ do', True),
+    ]
+    fail = 0
+    for path, line, ok in cases:
+        hits = [(path, 1, cls, line) for cls, rx in CLASSES.items() if re.search(rx, line)]
+        passes = bool(hits) and all(permitted(h) is not None for h in hits)
+        good = passes == ok
+        print("%-4s plant: %s %s: %s" % ("ok" if good else "FAIL", path, "passes" if ok else "is red", line.strip()))
+        fail += 0 if good else 1
+    print("plants: %d cases, %d failures" % (len(cases), fail))
+    return 1 if fail else 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rev")
     ap.add_argument("--control")
+    ap.add_argument("--plants", action="store_true")
     a = ap.parse_args()
+    if a.plants:
+        return plants()
     if a.control:
         hits = scan(a.control)
         bad = [h for h in hits if permitted(h) is None]

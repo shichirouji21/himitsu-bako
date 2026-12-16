@@ -140,7 +140,7 @@ def relative_path_entry():
     def calls(ctx):
         from ..sandbox import install_substitutes
         install_substitutes(ctx.root, ctx.tools, names=("pbcopy", "pbpaste"), bindir=ctx.path("cwd", "relbin"))
-        # Their recorder writes beside them: a start through the relative entry leaves a record (Lead #23 D4).
+        # Their recorder writes beside them: a start through the relative entry leaves a record.
         for d in ("records", "calls"):
             os.makedirs(ctx.path("cwd", d), exist_ok=True)
         path = b"relbin:" + ctx.root.pb("sub", "bin") + b":" + os.fsencode(ctx.tools.age_dir)

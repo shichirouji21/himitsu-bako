@@ -140,7 +140,8 @@ statSecretsDir :: ByteString -> IO (Either OsError ())
 statSecretsDir p = either (Left . osError (BC.pack "stat") p) (const (Right ())) <$> try' (getFileStatus p)
 
 -- | Every entry of secrets/ ending in ".age", in bytewise path order. A
--- directory that cannot be listed gives none (C8, Q11 ruling (a)).
+-- directory that cannot be listed gives none (C8: the baseline's listing
+-- error is not reported either).
 listRecords :: ByteString -> IO [ByteString]
 listRecords dir = do
   r <- try' (bracket (openDirStream dir) closeDirStream readAll)
@@ -251,7 +252,7 @@ writeRecipient st recipient = do
     render e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
 
 -- | W3's comparison. Only "recipient.txt does not exist" skips it; any other
--- failure to compare refuses the save (PD-9).
+-- failure to compare refuses the save (W3).
 data Sameness = Same | NotSame | RecipientAbsent | Unknown OsError
 
 sameFile :: ByteString -> ByteString -> IO Sameness

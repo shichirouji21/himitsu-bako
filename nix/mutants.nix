@@ -1,5 +1,5 @@
 # Deliberately wrong builds: red controls for gates that must fail on them
-# (plan section 10). Each applies one patch from test/mutants to the real
+# (docs/contract.md, Verification items). Each applies one patch from test/mutants to the real
 # source; a patch that no longer applies fails the build and never yields the
 # real program. Test-only, reached through legacyPackages.hbtest.mutants.
 { pkgs, himitsu-bako }:

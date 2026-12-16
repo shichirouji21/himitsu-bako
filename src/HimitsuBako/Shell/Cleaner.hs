@@ -1,6 +1,7 @@
--- | The clipboard cleaner (section 5.3, CL1-CL8): the parent's handoff and the
+-- | The clipboard cleaner (CL1-CL8): the parent's handoff and the
 -- cleaner process itself (the hidden entry). Its lifetime against signals and
--- the command's end is the lifecycle's (Shell.Signals): see the design note.
+-- the command's end is the lifecycle's (Shell.Signals); docs/contract.md
+-- (CL6) lists the instants of a start.
 module HimitsuBako.Shell.Cleaner
   ( scheduleClear
   , runCleaner
@@ -28,10 +29,10 @@ import HimitsuBako.Shell.Process (In (..), Out (..), Spawner, childIn, detach, s
 --   the reader runs at most readerBoundMs (4.5 s), reader and writer together
 --   at most toolsBudgetMs (6 s); a tool past either is stopped by stopOne:
 --   SIGTERM, at most 1 s, SIGKILL, at most 1 s to be reaped, uninterruptibly,
---   so the budget running out during a stop waits for it and does not start
---   it again. One stop at most ends the phase (a stopped reader leaves no
---   writer). Worst case: 6 s + 2 s = 8 s (a reader stopped at 4.5 s ends by
---   6.5 s), plus the cleaner's own exit: under CL4's 10 s on every path,
+--   so the budget running out during a stop waits for it, and each tool is
+--   stopped at most once. One stop at most ends the phase (a stopped reader
+--   leaves no writer). Worst case: 6 s + 2 s = 8 s (a reader stopped at 4.5 s
+--   ends by 6.5 s), plus the cleaner's own exit: under 10 s on every path,
 --   whatever a stopped tool does. A machine slowed down for a few seconds
 --   still leaves the tools time to start (3 s per tool did not).
 readerBoundMs, toolsBudgetMs :: Int

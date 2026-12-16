@@ -1,4 +1,4 @@
--- | The official age tools as child processes (section 5.1, A1-A9). Secrets,
+-- | The official age tools as child processes (A1-A9). Secrets,
 -- payloads and keys travel on pipes only; age's stderr is captured, never
 -- passed through.
 module HimitsuBako.Shell.Age
@@ -39,8 +39,7 @@ newtype Age = Age ByteString
 -- | The resolved `age-keygen` (C13).
 newtype AgeKeygen = AgeKeygen ByteString
 
--- | Ruling (e) of the cp-store review: each tool is looked up where a command
--- needs it; Nothing gives D9's message.
+-- | D9: each tool is looked up where a command needs it; Nothing gives D9's message.
 findAge :: (ByteString -> Maybe ByteString) -> IO (Maybe Age)
 findAge env = fmap Age <$> lookPath env (BC.pack "age")
 

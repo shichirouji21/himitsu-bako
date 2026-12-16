@@ -256,7 +256,7 @@ def recipient_written_on_existing_identity():
 recipient_written_on_existing_identity()
 
 
-# ------------------------------------------------------------ C11's trim is Go's strings.TrimSpace (Lead #30 PD-4)
+# ------------------------------------------------------------ C11's trim is Go's strings.TrimSpace
 # Unicode white space by rune at both ends; a byte that does not begin a valid
 # rune is not white space (and makes the key line "mixed case" for age).
 

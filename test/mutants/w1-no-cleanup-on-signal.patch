@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -386,7 +386,7 @@
+@@ -387,7 +387,7 @@
              )
                `onException` discard
            case result of
@@ -11,7 +11,7 @@
  -- ---------------------------------------------------------------- removals
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -116,7 +116,7 @@
+@@ -127,7 +127,7 @@
        then pure (st, Nothing)
        else do
          x <- create

@@ -1,4 +1,4 @@
-"""Tests of the real age 1.3.1 command-line contract the port relies on (Q4).
+"""Tests of the real age 1.3.1 command-line contract the port relies on (A1-A5).
 
   python3 -I -B agecontract.py --age-dir A --python P --work DIR [--keep]
 

@@ -4,8 +4,9 @@
 -- Every child starts here, by an absolute path (C13-resolved, or the path the
 -- operating system reports for this executable), with the command's own
 -- environment; D15's single override is applied here and nowhere else.
--- There is no shell. Ruling (b) of the cp-baseline review: the process
--- library's descriptor-closing loop is not used; instead, under one lock held
+-- There is no shell. The process library's descriptor-closing loop is not
+-- used (it tries every possible descriptor, which is slow with a high limit);
+-- instead, under one lock held
 -- across both steps, every open descriptor above 2 is marked close-on-exec
 -- from the operating system's own listing, then the child is started. If the
 -- listing cannot be read, no child is started.
@@ -58,7 +59,7 @@ import HimitsuBako.Core.Error (ioCause)
 import HimitsuBako.Core.FsString (toFsString)
 import HimitsuBako.Core.Location (parseEnviron)
 
--- | The lock of ruling (b), whether children may still start (False once the
+-- | The lock held across the close-on-exec pass and the start, whether children may still start (False once the
 -- command is ending), and the children alive (for C2's cleanup, A7).
 data Spawner = Spawner
   { spLock :: MVar Bool
@@ -133,7 +134,7 @@ spawn sp exe args override i o e newSession
                   forM_ pid $ \p -> modifyMVar_ (spLive sp) (pure . Map.insert p ph)
                   pure (Right (Child hi ho he ph pid))
       pure $ case r of
-        -- Go's form for a start that fails (PD-5): "fork/exec <path>: <cause>".
+        -- Go's form for a start that fails (C10, D8): "fork/exec <path>: <cause>".
         Left err -> Left (BC.pack "fork/exec " <> exe <> BC.pack ": " <> ioCause (show (err :: IOException)))
         Right x -> x
 

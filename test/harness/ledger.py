@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The difference ledger (D8, D9, ruling (d) of the cp-baseline review),
+"""The difference ledger (D1, D8, D9, D18),
 made from the runs' own reports:
 
     ledger.py --compare COMPARE.json --port PORT.json > ledger.md
@@ -8,7 +8,7 @@ Part 1: every difference the comparison allowed, by D-row and scenario, with
 the field and both texts (the baseline's after the harness's normalisation of
 random names). Part 2: every error text the port printed in a scenario only
 the port runs (age missing or failing, faults, races), with the scenario as
-its trigger. Part 3: the entries that are rulings rather than observations.
+its trigger. Part 3: the entries stated rather than observed.
 """
 
 from __future__ import annotations
@@ -82,8 +82,8 @@ def main():
         out.append("- `%s`\n  - triggered by: %s" % (text(t, 300), ", ".join("`%s`" % s for s in scs[:8])
                                                      + (" and %d more" % (len(scs) - 8) if len(scs) > 8 else "")))
     out.append("")
-    out.append("## 3. Entries from rulings\n")
-    out.append("- D1 (ruling (d) of the cp-baseline review): the baseline's `Warning: could not schedule clipboard "
+    out.append("## 3. Entries stated rather than observed\n")
+    out.append("- D1: the baseline's `Warning: could not schedule clipboard "
                "clear: …` when it cannot create its temporary file in `$TMPDIR` has no counterpart in the port, which "
                "stages nothing; the warning text stays for CL6. The read-only world's baseline control "
                "(`e7-world-control-baseline-timeout`) shows the baseline's side.")
@@ -91,7 +91,7 @@ def main():
            for o in r.get("observations", [])[:1] if "startup_outcomes" in o]
     counts = ("in this run of `lt-signal-at-start-sigint`: %d runs ended by SIGINT with no output (1.1.0's outcome), "
               "%d with D18's" % (d18[0]["signal"], d18[0]["runtime-252"])) if d18 else "the witness was not in this run"
-    out.append("- D18 (Operator #45, Lead #47): a SIGINT that arrives while the runtime is still starting (the first "
+    out.append("- D18: a SIGINT that arrives while the runtime is still starting (the first "
                "few milliseconds, before the command has read a file or started a program) ends the command with "
                "status 252 and the line `himitsu-bako: interrupted` on stderr instead of by the signal; 1.1.0 ends by "
                "SIGINT with no output. SIGTERM and SIGHUP end it by the signal at every instant. Both outcomes, "

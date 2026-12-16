@@ -72,7 +72,7 @@ def normalize(obs: dict, carried: set = frozenset()) -> dict:
         "diff": {k: sorted(_norm_path(p, tokens) for p in v) for k, v in obs["diff"].items()},
         "tree": tree,
         "recovered": rec,
-        # age and age-keygen: library calls in the baseline, children in the port (§5.1).
+        # age and age-keygen: library calls in the baseline, children in the port (A1-A9).
         "children": [dict(c) for c in obs["children"] if c["tool"] not in ("age", "age-keygen")],
         "pending": len(obs["pending"]),
         "leftovers": len(obs["leftovers"]),

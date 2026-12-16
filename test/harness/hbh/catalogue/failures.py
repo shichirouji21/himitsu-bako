@@ -1,8 +1,8 @@
-"""Failures of the command's own channels and starts (Lead #30): a tool that
-resolves but cannot be started (PD-5: Go's "fork/exec <path>: <cause>"), a
-stdout or stderr whose reader is gone (PD-6, D12: a non-zero status and no
-trace), recipient.txt that cannot be compared with identity.txt (PD-9: the
-save refuses), and an environment entry without '=' (PD-10)."""
+"""Failures of the command's own channels and starts: a tool that resolves
+but cannot be started (C10, D8: Go's "fork/exec <path>: <cause>"), a stdout
+or stderr whose reader is gone (D12: a non-zero status and no trace),
+recipient.txt that cannot be compared with identity.txt (W3: the save
+refuses), and an environment entry without '=' (C6, D15)."""
 
 import os
 
@@ -26,7 +26,7 @@ def pick(name):
     return {"fzf": {"default": {"do": "select_name", "name_hex": name.hex()}}}
 
 
-# ------------------------------------------------------------ PD-5: a start that fails
+# ------------------------------------------------------------ a start that fails
 
 def cannot_start(label, argv, stdin, broken, message, sides=("baseline", "port"), tools=None):
     def expect(ctx, obs):
@@ -57,7 +57,7 @@ cannot_start("age-keygen", [b"-s"], b"gamma\n", ("age-keygen",),
              lambda ctx: E.err(b"age failed: " + fork_exec(ctx, "age-keygen")), sides=PORT)
 
 
-# ------------------------------------------------------------ PD-6: stdout or stderr with no reader
+# ------------------------------------------------------------ stdout or stderr with no reader
 
 def dead_channel(label, argv, stdin, dead, status, setup=store_ab, tools=None, changes=None):
     def calls(ctx):
@@ -95,7 +95,7 @@ dead_channel("reveal-quiet", [b"--timeout=0", b"alpha"], b"", "stderr", 0,
              changes=lambda ctx, o: (E.unchanged(ctx, o), E.clipboard(ctx, o, ctx.value(b"alpha"))))
 
 
-# ------------------------------------------------------------ PD-9: W3 cannot compare
+# ------------------------------------------------------------ W3 cannot compare
 
 def recipient_loop():
     """recipient.txt is a link to itself: the comparison with identity.txt
@@ -122,7 +122,7 @@ def recipient_loop():
 recipient_loop()
 
 
-# ------------------------------------------------------------ PD-10: an environment entry without '='
+# ------------------------------------------------------------ an environment entry without '='
 
 def env_without_equals(label, argv, stdin, tools, expect_ok):
     def expect(ctx, obs):
@@ -139,7 +139,7 @@ env_without_equals("save", [b"-s"], b"gamma\n", {},
                    lambda ctx, o: (E.exit_ok(ctx, o), E.stderr(ctx, o, b'Secret name: Saved "gamma".\n')))
 
 
-# ------------------------------------------------------------ SIGCHLD ignored on entry (Lead #30, notes)
+# ------------------------------------------------------------ SIGCHLD ignored on entry (A7)
 
 def sigchld_ignored(label, argv, stdin, tools, ok):
     """The binary inherits SIGCHLD as ignored (the kernel may then reap its

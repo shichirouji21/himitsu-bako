@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/App.hs
 +++ b/src/HimitsuBako/App.hs
-@@ -353,8 +353,7 @@
+@@ -351,8 +351,7 @@
    -- D16: each further duplicate is looked at again and removed only if it
    -- still decrypts to the saved name; otherwise it stays.
    forM_ (drop 1 matches) $ \dup -> do

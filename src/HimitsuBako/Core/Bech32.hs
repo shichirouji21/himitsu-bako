@@ -87,7 +87,7 @@ convertBits = go 0 0 []
 -- | Go's strings.ToLower / ToUpper over bytes (age compares s with both):
 -- every rune mapped by Unicode's simple case mapping; a byte that does not
 -- begin a valid rune becomes U+FFFD, so a key line holding one is "mixed
--- case" (Lead #30 PD-4).
+-- case", as age 1.3.1 itself decides (C11).
 goCase :: (Char -> Char) -> ByteString -> ByteString
 goCase f s
   | B.all (< 0x80) s = B.map (\w -> fromIntegral (ord (f (chr (fromIntegral w))))) s

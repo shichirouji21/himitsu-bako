@@ -7,28 +7,43 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
 - `src/HimitsuBako/Core/*` is pure: argument interpretation, name rules, payload encoding, store location,
   tool selection, record ordering and duplicates, the clear decision and the cleaner's wire format, quoting and
   messages. Secrets are typed (`Secret`, `Payload`) and have no `Show` instance.
+- `docs/contract.md` states the contract: what 2.0.0 keeps from 1.1.0, where it differs, and the rules and
+  invariants the code and tests cite by label (C2, D15, CL4, R1, ...). `test/contract/check.py` fails on a
+  label cited and not defined there.
 - `src/HimitsuBako/Shell/*` does the effects, each in one place: `Files` is the only module that opens files for
   writing (R1); `Process.spawn` is the only process start, without a shell (R2); `Process.endChildren` and
   `Signals.dieBy` are the only places that send signals, always to one process id (R3); `Platform` is the only
   platform-conditional module. `test/e2/check.py` checks these rules mechanically (`nix flake check` runs it),
-  with a planted violation per rule under `test/e2/plants`.
+  with a planted violation per rule under `test/e2/plants`. The product has one foreign declaration, the C
+  library's `signal` in `Signals` (below); the check admits exactly that text in that module, used in `finish`
+  only, and refuses any other foreign declaration, `Foreign` import, C source or entry point.
 - `Signals` owns the command's lifetime: one state under one lock decides that the command ends, either by the
   first caught SIGINT, SIGTERM or SIGHUP (close the spawner, stop every child, remove temporary files, end by
-  that signal, print nothing more) or by the command's own end. After its own end the command waits 5 ms for a
-  signal delivered just then (GHC runs a caught signal's handler in a thread of its own, a moment later), then
-  exits at once: during the runtime's own shutdown no handler would run.
+  that signal, print nothing more) or by the command's own end.
+- The command's own end. After its cleanup and its final text, `finish` sets the kernel's disposition of SIGINT,
+  SIGTERM and SIGHUP to the default with the C library's `signal`, waits 5 ms, and exits at once (during the
+  runtime's own shutdown no handler would run). A signal that arrives after the reset is the kernel's: it ends
+  the process by that signal. One that arrived just before was caught by the runtime, which hands it to the
+  program's handler in a thread of its own a moment later; the wait gives that thread the time to end the
+  command by the signal. The unix library's `installHandler` cannot do the reset: setting `Default` it also
+  empties the runtime's dispatch entry, so a signal caught but not yet handed over would be dropped (measured:
+  signals lost up to 5 ms before the exit; the mutant `c2-default-before-final-wait` keeps that build red).
+  What remains: a signal caught but not handed to its handler within the 5 ms, and the kernel's own exit
+  instant, where even SIGKILL finds the process already exiting. During the wait a later, different signal can
+  end the process before the first one's handler does; the command still ends by a signal it was sent, with no
+  output.
 - `App` wires the commands; the hidden cleaner entry is `himitsu-bako --internal-clipboard-cleaner`, recognised
   before argument interpretation (an undefined flag for the public grammar).
 
 ## Trade-offs
 
-- **age as executables (plan 5.1).** Encryption, decryption and identity creation run the official `age` and
+- **age as executables (A1-A9).** Encryption, decryption and identity creation run the official `age` and
   `age-keygen` (1.3.x). Only the identity's first key line reaches `age`, on its standard input, never a file
   or an argument; a line that is not an X25519 key is refused before `age` sees it, because `age -d -i -` would
   start an `age-plugin-*` from PATH for a plugin line. Every new ciphertext is decrypted again before it is
   committed. The price is speed: listing decrypts each record with its own `age` process (at most eight at a
   time), about 0.1 s for 100 records.
-- **The cleaner (plan 5.3).** The cleaner is the running executable (the path the system reports, never argv[0]
+- **The cleaner (CL1-CL8).** The cleaner is the running executable (the path the system reports, never argv[0]
   or PATH), in a session of its own, stdin a pipe, stdout and stderr the null device. The parent writes
   `HBC1 <delay ms> <length>\n` and the secret, closes the pipe, and only then removes the cleaner from its set of
   children (detaches it); the "will be cleared" notice comes after that. Before detachment a signal's cleanup or
@@ -37,13 +52,16 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
   at most an hour), reads the clipboard once and writes empty content only if the read exited 0 and returned
   exactly the non-empty secret. Given an empty secret it ends at once.
 - **The cleaner's bounds (CL4).** After the deadline the reader may run 4.5 s and reader and writer together 6 s;
-  a tool past either bound gets SIGTERM, 1 s, SIGKILL and 1 s to be reaped, and that stop cannot be interrupted.
-  Worst case 8 s after the deadline (measured about 7.1 s on Linux, 7.4 s on macOS), inside the 10 s ceiling.
+  a tool past either bound gets SIGTERM, 1 s, SIGKILL and 1 s to be reaped, and that stop cannot be interrupted;
+  each tool is stopped at most once, and a stopped reader leaves no writer. Worst case 8 s after the deadline
+  (a writer that starts just before 4.5 s and hangs: stopped at 6 s, gone by 8 s) (measured about 7.1 s on Linux, 7.4 s on macOS), inside the 10 s ceiling.
   A tool that has not finished within its bound counts as failed and nothing is cleared: on a machine slowed
   down for longer than that, the clipboard keeps the secret. (3 s per tool proved too short under load.)
 - **wl-copy's buffer (D15).** `wl-copy` keeps the copied text in a buffer file while it owns the selection; for a
   non-empty secret it is started with `TMPDIR` set to `XDG_RUNTIME_DIR` when that is an absolute directory the
-  user owns and can write. The clear is written without that change.
+  user owns and can write. The clear is written without that change. When the override applies, the
+  environment is rebuilt from its variables, so an entry without `=` (which no variable lookup sees) does not
+  reach that `wl-copy`.
 
 ## Concurrency
 
@@ -57,8 +75,7 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
 ## Known limitations
 
 - A SIGINT in the first few milliseconds, while GHC's runtime is still starting and before any code of the
-  program runs, ends the command with status 252 and `himitsu-bako: interrupted` (row D18, accepted by the
-  Operator). It cannot be closed in Haskell: the runtime's own handler runs before any Haskell code. The runtime
+  program runs, ends the command with status 252 and `himitsu-bako: interrupted` (row D18). It cannot be closed in Haskell: the runtime's own handler runs before any Haskell code. The runtime
   switch that would remove that handler (`-with-rtsopts=--install-signal-handlers=no`, commit 299cc61) made every
   run on macOS abort at the first `installHandler` with `ACQUIRE_LOCK failed (rts/posix/Signals.c:376): 22` (the
   runtime then never initialises its signal mutex; glibc's zeroed mutex happens to work), and was reverted in
@@ -98,5 +115,5 @@ sandbox. It needs network access to GitHub and the Go module proxy and a nixpkgs
 reason 2.0.0 exists); on macOS that build is not sandboxed. A plain `nix flake check` neither fetches 1.1.0 nor
 builds the comparison. To remove it, delete `nix/baseline.nix` and `nix/compare.nix`, the `baseline` and `compare`
 attributes of `legacyPackages.hbtest` in `flake.nix`, and in `nix/class-i.nix` what takes `baseline`
-(`harness-baseline`, `q1-x11-baseline` and the baseline controls of `traces`); `flake.lock`, the package and
+(`harness-baseline`, `x11-only-baseline` and the baseline controls of `traces`); `flake.lock`, the package and
 `nix flake check` do not depend on them.

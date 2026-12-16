@@ -56,7 +56,7 @@ encodePayload :: StoredName -> Secret -> Payload
 encodePayload name (Secret s) = Payload (storedBytes name <> B.singleton 10 <> s)
 
 -- | A decrypted payload: Nothing without an LF or with an empty first line.
--- The name is a copy, so that keeping it keeps no plaintext (C14, PD-8).
+-- The name is a copy, so that keeping it keeps no plaintext (C14).
 decodePayload :: Payload -> Maybe (StoredName, Secret)
 decodePayload (Payload p) =
   let (first, rest) = B.break (== 10) p

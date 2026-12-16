@@ -1,4 +1,4 @@
-"""C1 coverage of the baseline's own messages (cp-baseline review, item C1).
+"""C3 coverage of the baseline's own messages: every text its source authors.
 
   python3 -I -B literals.py --source <baseline>/main.go --report R.json [--report R2.json ...]
                             [--class-s-only]
@@ -31,7 +31,7 @@ UNREACHABLE = {
 # Reachable only in a class-I run on macOS (HOME taken away), which never happens on the Mac.
 CLASS_I_ONLY = {
     "could not resolve user config directory: %w":
-        "on macOS only with HOME unset (class I, venue-only); on Linux reached in class S by a relative XDG_CONFIG_HOME",
+        "on macOS only with HOME unset (class I, Linux only); on Linux reached in class S by a relative XDG_CONFIG_HOME",
 }
 
 

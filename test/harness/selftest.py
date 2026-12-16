@@ -44,7 +44,7 @@ def main():
     names = ["smoke-save-new-store", "smoke-reveal-by-name", "save-overwrite", "save-duplicates-removed",
              "reveal-fzf-order-and-facts", "unreadable-armored-fzf", "delete-basic", "rename-basic",
              "identity-invalid-save", "c12-clears-after-timeout", "backend-xclip-over-xsel", "tools-reader-exit-3",
-             "c2-sigterm-at-save-prompt", "q11-unlistable-0300-save", "c6-env-store-relative", "cli-undefined-flag"]
+             "c2-sigterm-at-save-prompt", "c8-secrets-unlistable-0300-save", "c6-env-store-relative", "cli-undefined-flag"]
     # Both runs use the same root path, one after the other, as E3 does for the two binaries.
     first = {n: run(cat[n], "-det") for n in names}
     second = {n: run(cat[n], "-det") for n in names}
@@ -87,7 +87,7 @@ def main():
 
     # 2b. Allowances let through exactly their own difference (E3).
     def entry(**kw):
-        return dict({"row": "D0", "scenario": ".", "why": "control"}, **kw)
+        return dict({"row": "control-row", "scenario": ".", "why": "control"}, **kw)
     rw = entry(rewrite={"field": "stderr", "from": "AAA", "to": "BBB"})
     a_obs, b_obs = copy.deepcopy(base), copy.deepcopy(base)
     a_obs["stderr"], b_obs["stderr"] = b"x AAA y", b"x BBB y"
@@ -116,7 +116,7 @@ def main():
     control("GHC exception text is detected (INV-07)",
             bool(core.ghc_exception_text(b"himitsu-bako: /s/identity.txt: openFile: does not exist (No such file or directory)\n"))
             and not core.ghc_exception_text(b"Error: open /s/identity.txt: no such file or directory\n"))
-    # S-1: a remembered pid that is not (or no longer) the run's is never signalled.
+    # A remembered pid that is not (or no longer) the run's is never signalled.
     import subprocess as _sp, time as _t
     from hbh import runner as _runner, procs as _procs
     stranger = _sp.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], start_new_session=True, env={})
@@ -124,10 +124,10 @@ def main():
         _t.sleep(0.2)
         root0 = sandbox.fresh_root(work, "s1-control")
         confirmed, unconfirmed = _runner.confirm_ours(root0, -1, [stranger.pid], {stranger.pid: [b"remembered"]})
-        control("S-1: a remembered process that is not the run's is reported, not confirmed",
+        control("a remembered process that is not the run's is reported, not confirmed",
                 not confirmed and len(unconfirmed) == 1 and unconfirmed[0]["unconfirmed"] == "no longer the run's",
                 repr(unconfirmed))
-        control("S-1: and it was not signalled", _procs.alive(stranger.pid))
+        control("and it was not signalled", _procs.alive(stranger.pid))
         sandbox.remove_tree(root0.path)
     finally:
         stranger.kill()

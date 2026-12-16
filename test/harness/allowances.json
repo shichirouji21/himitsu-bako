@@ -147,13 +147,13 @@
  {
   "row": "D9",
   "scenario": "^d9-only-age-keygen-missing-rename$",
-  "why": "ruling (e): rename runs age-keygen; with it missing the port stops before fzf with D9's message; the scenario's port expectation asserts each field named",
+  "why": "D9: rename runs age-keygen; with it missing the port stops before fzf with D9's message; the scenario's port expectation asserts each field named",
   "fields": "status|stderr|diff|recovered|children"
  },
  {
   "row": "D9",
   "scenario": "^d9-only-age-keygen-missing-save$",
-  "why": "ruling (e): save runs age-keygen; with it missing the port stops after the directory step with D9's message; the scenario's port expectation asserts each field named",
+  "why": "D9: save runs age-keygen; with it missing the port stops after the directory step with D9's message; the scenario's port expectation asserts each field named",
   "fields": "status|stderr|diff|recovered|children|tree:.*"
  },
  {
@@ -178,7 +178,7 @@
   "row": "D17",
   "scenario": "^d17-(sigint|sighup)-ignored-on-entry$",
   "call": 0,
-  "why": "started with SIGINT or SIGHUP ignored, the save is signalled at its prompt: the port ends by the signal, 1.1.0 keeps the ignore and goes on (Operator #31, Lead #33)",
+  "why": "started with SIGINT or SIGHUP ignored, the save is signalled at its prompt: the port ends by the signal, 1.1.0 keeps the ignore and goes on (D17)",
   "fields": "status|stderr"
  },
  {
@@ -218,7 +218,7 @@
  {
   "row": "D1",
   "scenario": "^c12-schedule-fails-tmpdir-readonly$",
-  "why": "the baseline cannot stage the secret in an unwritable $TMPDIR and warns; the port stages nothing and schedules its clear (ruling (d))",
+  "why": "the baseline cannot stage the secret in an unwritable $TMPDIR and warns; the port stages nothing and schedules its clear (D1)",
   "fields": "stderr|pending|leftovers"
  },
  {

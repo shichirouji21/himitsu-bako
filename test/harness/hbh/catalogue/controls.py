@@ -72,7 +72,7 @@ refusal("age-outside", "age", lambda ctx: via_link(ctx, "age"))
 # Location variables, display variables, session variables.
 refusal("store-outside", "location:SECRET_STORE_DIR", lambda ctx: Call([b"--version"], env={"SECRET_STORE_DIR": outside(ctx, "store")}))
 refusal("xdg-outside", "location:XDG_CONFIG_HOME", lambda ctx: Call([b"--version"], env={"XDG_CONFIG_HOME": outside(ctx, "xdg")}))
-# Absolute, but outside the run root (Lead #30 EV-10).
+# Absolute, but outside the run root: refused as SAFE-4 refuses a tool outside it.
 refusal("home-outside", "location:HOME", lambda ctx: Call([b"--version"], env={"HOME": outside(ctx, "home")}))
 refusal("tmpdir-outside", "location:TMPDIR", lambda ctx: Call([b"--version"], env={"TMPDIR": outside(ctx, "tmp")}))
 refusal("runtime-dir-outside", "location:XDG_RUNTIME_DIR",

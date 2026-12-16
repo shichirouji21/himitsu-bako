@@ -1,5 +1,5 @@
--- | The clipboard cleaner's pure rules (section 5.3): the handoff's wire
--- format (CL1), the clear decision (CL3) and the delay in chunks (D13).
+-- | The clipboard cleaner's pure rules: the handoff's wire format (CL1), the
+-- clear decision (CL3) and the delay in chunks (D13).
 module HimitsuBako.Core.Clear
   ( cleanerArgument
   , handoffHeader

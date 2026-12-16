@@ -1,4 +1,4 @@
-# Q10 (xclip): what real xclip writes while it owns the selection. Throwaway
+# What real xclip writes while it owns the selection. Throwaway
 # Xvfb; the copy runs under strace -f with a unique synthetic canary on stdin.
 
 Q=$W/q10x
@@ -55,4 +55,4 @@ hb_trace_summary xclip-in "$tf" "$C"
 hb_stop "$HB_XVFB_PID" Xvfb
 
 creates=$(grep -E 'mkdir\(|O_CREAT|O_TMPFILE|creat\(|memfd_create|rename|link\(|bind\(' "$tf" | grep -v -E '= -1 ' | grep -c .)
-hb_say "SUMMARY Q10 xclip: copy exited [$(hb_trace_end "$tf" "$p0")]; owner [$live]; paste exit $pst match $match; successful file-creating calls in the copy's trace: $creates"
+hb_say "SUMMARY xclip: copy exited [$(hb_trace_end "$tf" "$p0")]; owner [$live]; paste exit $pst match $match; successful file-creating calls in the copy's trace: $creates"

@@ -33,7 +33,7 @@ let
       })
     { };
 
-  # No GHC in the runtime closure (Q6).
+  # No GHC in the runtime closure (E9).
   executable = pkgs.haskell.lib.justStaticExecutables unwrapped;
 
   runtimeDeps =

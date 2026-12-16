@@ -1,4 +1,4 @@
-"""Q9 / E14: the binary driven through the pinned real fzf on a pseudo-terminal
+"""E14: the binary driven through the pinned real fzf on a pseudo-terminal
 the harness made, with substitute clipboard tools and a throwaway store."""
 
 import os

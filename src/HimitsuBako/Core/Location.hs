@@ -87,8 +87,8 @@ cleanPath p
 
 -- | The process environment as Go's syscall package reads it: an entry
 -- without '=' is skipped, and the first of several entries with one name is
--- the one looked up (Lead #30 PD-10: unix's getEnvironment fails on such an
--- entry).
+-- the one looked up. (unix's getEnvironment fails on an entry without '=',
+-- so the raw entries are parsed here.)
 parseEnviron :: [ByteString] -> [(ByteString, ByteString)]
 parseEnviron = mapMaybe entry
   where

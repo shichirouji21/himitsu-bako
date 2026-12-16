@@ -52,7 +52,8 @@ class Invocation:
     allow_fzf: bool = False  # pinned fzf on PATH (pty tests)
     skip_safe4: bool = False  # class I only, after SAFE-9 passed in this process
     trace: str | None = None  # write a system-call trace here (class I only)
-    raw_env: tuple = ()  # extra environment entries passed verbatim (an entry without '=', PD-10)
+    trace_calls: tuple = ()  # further system calls to trace, with times
+    raw_env: tuple = ()  # extra environment entries passed verbatim (an entry without '=')
     ignore_signals: tuple = ()  # signals ignored on entry (inherited SIG_IGN), e.g. SIGCHLD
     dead_stdout: bool = False  # the read end of stdout is closed before the start (D12)
     dead_stderr: bool = False
@@ -152,7 +153,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         require_class_i("a traced run")
         if not tools.strace:
             raise RuntimeError("a traced run needs --strace")
-        argv = trace.strace_argv(tools.strace, inv.trace) + [inv.binary] + inv.argv
+        argv = trace.strace_argv(tools.strace, inv.trace, inv.trace_calls) + [inv.binary] + inv.argv
         executable = tools.strace
     started = time.monotonic()
     try:
@@ -466,7 +467,7 @@ def account(root: Root, binary_pid: int, settle: float = 0.0, grace: float = 0.0
 
 
 def confirm_ours(root: Root, binary_pid: int, pids: list, known: dict) -> tuple[list, list]:
-    """S-1: a pid remembered as the run's but missing from the latest
+    """A pid remembered as the run's but missing from the latest
     listing is read again; it counts as the run's (and may be signalled) only
     if it still passes the accounting's own test. One that cannot be read or
     no longer belongs is reported, never signalled."""

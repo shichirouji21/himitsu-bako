@@ -31,7 +31,7 @@ let
   };
 
   # A replica of the baseline flake's installed package, wrapper included.
-  # Only class-I tests on the Linux venue run it beyond --help/--version.
+  # Only class-I tests on Linux run it beyond --help/--version.
   wrapped = pkgs.runCommand "himitsu-bako-baseline-wrapped-1.1.0"
     { nativeBuildInputs = [ pkgs.makeBinaryWrapper ]; } ''
       mkdir -p $out/bin

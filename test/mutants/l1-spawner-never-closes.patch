@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Process.hs
 +++ b/src/HimitsuBako/Shell/Process.hs
-@@ -70,7 +70,7 @@
+@@ -71,7 +71,7 @@
  
  -- | No child starts after this returns: starts happen under the same lock.
  closeSpawner :: Spawner -> IO ()

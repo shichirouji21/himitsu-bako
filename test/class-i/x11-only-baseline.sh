@@ -1,4 +1,4 @@
-# Q1: does the baseline Nix package fail in an X11-only session because
+# Does the baseline Nix package fail in an X11-only session because
 # wl-clipboard is chosen? A throwaway Xvfb, WAYLAND_DISPLAY unset, an empty
 # XDG_RUNTIME_DIR (no wayland-0). Never passes --clear-after; --timeout=0 on
 # every reveal, so no cleaner is started.
@@ -125,10 +125,10 @@ hb_stop "$HB_XVFB_PID" Xvfb
 ran_wl=no
 grep -q -E 'wl-paste' "$S/s2t-wrapped-save-traced.ran" 2>/dev/null \
   && grep -q -E 'wl-copy' "$S/s5t-wrapped-reveal-traced.ran" 2>/dev/null && ran_wl=yes
-hb_say "SUMMARY Q1: xclip round trip in=$s1_in out=$s1_out match=$s1_match; wrapped save exit=$s2 (secrets written: $s2_secrets); control save exit=$s3 payload=$s3_payload; wrapped reveal exit=$s5 (X clipboard got the value: $s5_match); control reveal exit=$s6 (X clipboard got the value: $s6_match); traced wrapped runs executed wl-paste and wl-copy: $ran_wl"
+hb_say "SUMMARY: xclip round trip in=$s1_in out=$s1_out match=$s1_match; wrapped save exit=$s2 (secrets written: $s2_secrets); control save exit=$s3 payload=$s3_payload; wrapped reveal exit=$s5 (X clipboard got the value: $s5_match); control reveal exit=$s6 (X clipboard got the value: $s6_match); traced wrapped runs executed wl-paste and wl-copy: $ran_wl"
 if [ "$s1_match" = yes ] && [ "$s2" != 0 ] && [ "$s2_secrets" = 0 ] && [ "$s3" = 0 ] && [ "$s3_payload" = yes ] \
   && [ "$s5" != 0 ] && [ "$s5_match" = no ] && [ "$s6" = 0 ] && [ "$s6_match" = yes ]; then
-  hb_say "VERDICT Q1: confirmed. In an X11-only session the wrapped baseline fails to save and to reveal while real xclip round-trips, and the same binary with only xclip on PATH succeeds."
+  hb_say "VERDICT: confirmed. In an X11-only session the wrapped baseline fails to save and to reveal while real xclip round-trips, and the same binary with only xclip on PATH succeeds."
 else
-  hb_say "VERDICT Q1: NOT confirmed as stated; see the steps above."
+  hb_say "VERDICT: NOT confirmed as stated; see the steps above."
 fi

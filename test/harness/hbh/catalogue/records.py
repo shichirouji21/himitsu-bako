@@ -323,7 +323,7 @@ delete_basic()
 
 def never_offered_line():
     """D5 control: the baseline acts on any path fzf prints and deletes a
-    never-offered bystander file. Red on the baseline by design (P2)."""
+    never-offered bystander file. Red on the baseline by design (D5)."""
 
     def setup(ctx):
         ctx.standard_store()

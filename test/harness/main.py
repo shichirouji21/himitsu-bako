@@ -4,7 +4,7 @@
       --work DIR [--baseline BIN] [--port BIN] [--only REGEX]... [--jobs N]
       [--report FILE] [--keep] [--list]
 
-Every run is class S (plan section 8) unless a scenario says otherwise and the
+Every run is class S (docs/contract.md, Test safety) unless a scenario says otherwise and the
 harness runs inside an isolated build that passed SAFE-9.
 """
 
@@ -46,7 +46,6 @@ def main():
     ap.add_argument("--strace", help="strace, for traced scenarios (class I only)")
     ap.add_argument("--baseline")
     ap.add_argument("--port")
-    ap.add_argument("--spike", help="the throwaway spike program (scenarios tagged spike)")
     ap.add_argument("--work", required=True)
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--skip", action="append", default=[])
@@ -75,7 +74,7 @@ def main():
             print(s.name, ",".join(s.tags))
         return 0
 
-    for b in (a.baseline, a.port, a.spike):
+    for b in (a.baseline, a.port):
         if b:  # noqa: SIM102
             with open(b, "rb") as f:
                 if b"makeCWrapper" in f.read():
@@ -94,7 +93,7 @@ def main():
             return 1
         return run_compare(a, sel, tools, work, ident, other)
 
-    sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port), ("spike", a.spike)) if b]
+    sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port)) if b]
     if a.baseline and a.port:
         # E4: scenarios that use both binaries, call by call.
         sides.append(("interop", {"baseline": a.baseline, "port": a.port}))
@@ -131,6 +130,11 @@ def main():
     for side_name, _ in sides:
         failed += c1_counts([r for r in results if r.side == side_name], a.only)
     cl4_report(results)
+    sweeps = {r.scenario: r.observations[0]["exit_sweep"] for r in results
+              if r.observations and "exit_sweep" in r.observations[0]}
+    for name, c in sorted(sweeps.items()):
+        print("exit sweep %-26s by the signal %3d, ended before %3d, lost %3d at %s ms, first ended at %s ms (machine %s)"
+              % (name, c["by-signal"], c["ended-before"], c["lost"], c["lost_at_ms"][:12], c.get("first_ended_ms"), MACHINE))
     for r in results:
         if r.observations and "startup_outcomes" in r.observations[0]:
             c = r.observations[0]["startup_outcomes"]
@@ -156,7 +160,7 @@ def main():
 
 
 def l4_spread(outcomes) -> int:
-    """L-4: the random series' spread over the stages, classified from each
+    """The random series' spread over the stages, classified from each
     case's own observation; with the whole series run, a stage never hit fails."""
     from hbh.catalogue import lifetime
     rows = [(r.scenario, o["l4_stage"], o.get("l4_aim", "")) for r in outcomes for o in r.observations if "l4_stage" in o]
@@ -166,12 +170,12 @@ def l4_spread(outcomes) -> int:
     for _, stage, _ in rows:
         counts[stage] = counts.get(stage, 0) + 1
     for name, stage, aim in sorted(rows):
-        print("L-4 %-16s %-18s %s" % (name, stage, aim))
-    print("L-4 spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
+        print("series %-16s %-18s %s" % (name, stage, aim))
+    print("series spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
     whole = len({r.scenario for r in outcomes if r.scenario.startswith("lt-random-")}) == lifetime.CASES
     missing = [s for s in lifetime.STAGES if counts[s] == 0]
     if whole and (missing or counts.get("unclassified")):
-        print("FAIL L-4: stages never hit: %s; unclassified: %d" % (missing, counts.get("unclassified", 0)))
+        print("FAIL series: stages never hit: %s; unclassified: %d" % (missing, counts.get("unclassified", 0)))
         return 1
     return 0
 

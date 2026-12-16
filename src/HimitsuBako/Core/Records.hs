@@ -22,7 +22,7 @@ import HimitsuBako.Core.Name (StoredName, storedBytes)
 
 -- | A5's three outcomes for one file.
 data Outcome
-  = Decrypted !StoredName  -- ^ strict: the copied name is made when the outcome is (PD-8)
+  = Decrypted !StoredName  -- ^ strict: the copied name is made when the outcome is
   | Unreadable
   | ToolFailureOutcome ByteString  -- ^ the cause
   deriving (Eq, Show)

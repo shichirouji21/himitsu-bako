@@ -1,5 +1,5 @@
-"""Expectation helpers. Expected values come from the plan's contract
-(section 4) and the baseline's source text, written here by hand."""
+"""Expectation helpers. Expected values come from the contract
+(docs/contract.md) and the baseline's source text, written here by hand."""
 
 from __future__ import annotations
 
@@ -211,7 +211,7 @@ def no_pending(ctx: Ctx, o: dict, call=0):
 
 
 def new_identity_files(ctx, call=0, store_rel="store"):
-    """C7 (EV-1): a new identity.txt holds exactly the key line and LF; the
+    """C7: a new identity.txt holds exactly the key line and LF; the
     recipient.txt beside it holds that key's recipient (by the pinned
     age-keygen) and LF. Read at expectation time (single-call scenarios)."""
     from . import fixtures

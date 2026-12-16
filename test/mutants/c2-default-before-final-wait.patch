@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Signals.hs
++++ b/src/HimitsuBako/Shell/Signals.hs
+@@ -155,7 +155,7 @@
+       -- signal (the phase is Finishing), so this thread never wakes. Then end
+       -- at once: during the runtime's own shutdown (exitWith) no handler runs.
+       -- Output is unbuffered.
+-      forM_ handledSignals $ \s -> c_signal s nullFunPtr
++      forM_ handledSignals $ \s -> installHandler s Default Nothing
+       threadDelay 5000
+       exitImmediately status
+ 

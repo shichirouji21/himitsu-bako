@@ -7,7 +7,7 @@ is restated here from the text of D3 and D15, not taken from the code.
 D15's ownership condition (a directory another user owns) cannot be staged
 by a non-root run; it is shown on the pure decision (E1). TMPDIR unset is
 refused by SAFE-4 in class S. The cleaner's clear (where D15 never applies)
-joins at cp-cleaner."""
+is E8's (lifecycle.py, c12-backend-*)."""
 
 import os
 import subprocess

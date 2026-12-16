@@ -1,5 +1,5 @@
 """Scenarios: setup, one or more invocations, a normalized observation, and
-expectations written from the contract (plan section 4), not from the binary.
+expectations written from the contract (docs/contract.md), not from the binary.
 """
 
 from __future__ import annotations
@@ -133,13 +133,14 @@ class Call:
     after_exit: Callable | None = None  # harness action once the binary has ended, before settling
     argv0: bytes = b"himitsu-bako"
     trace: bool = False  # run under strace (class I); events in the observation's "_trace"
+    trace_calls: tuple = ()  # further system calls to trace, with times (none that carries a secret)
     by: str | None = None  # interop scenarios (E4): "baseline" or "port" runs this call
     before: Callable | None = None  # harness action before the call's own snapshot (E7 (1) locks the world)
     dead_stdout: bool = False  # D12: stdout's reader gone before the start
     dead_stderr: bool = False
-    full_stderr: bool = False  # stderr's pipe full before the start (V-1: the notice blocks)
+    full_stderr: bool = False  # stderr's pipe full before the start (the notice blocks)
     broken: tuple = ()  # substitutes installed with an interpreter that does not exist (a start that fails)
-    raw_env: tuple = ()  # extra environment entries passed verbatim through hb-envexec (PD-10)
+    raw_env: tuple = ()  # extra environment entries passed verbatim through hb-envexec (an entry without '=')
     ignore_signals: tuple = ()  # signals the binary inherits as ignored
 
 
@@ -255,7 +256,7 @@ D18_LINE = b"himitsu-bako: interrupted\n"
 
 
 def d18_outcome(o: dict) -> bool:
-    """D18 (Lead #47): a SIGINT met GHC's runtime while it was still starting.
+    """D18: a SIGINT met GHC's runtime while it was still starting.
     Exactly status 252 and the runtime's one line, nothing on stdout, and the
     run did nothing else: no child started, no change under the root, nothing
     left. Which signal was sent is the scenario's to check (SIGINT only)."""
@@ -287,7 +288,7 @@ AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
 
 def age_child_problems(c: dict, key_lines: list[bytes]) -> list[str]:
     """E7 (2) and A2 for one age or age-keygen child: the fixed vector of its
-    step (§5.1), the command's own environment byte for byte, stdio on pipes
+    step (A1-A9), the command's own environment byte for byte, stdio on pipes
     (age's stderr captured, never passed through), no other descriptor, and on
     stdin nothing but a first key line of the store (by digest)."""
     t, a = c["tool"], c["args"]
@@ -474,7 +475,7 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
         "leftovers": result.leftovers,
         "survivors": result.survivors,
         "clipboard_write_times": [round(w["t"] - result.ended_wall, 3) for w in writes],
-        # When each child started, counted from the binary's start (L-4's stage windows); not compared.
+        # When each child started, counted from the binary's start (the random series' stage windows); not compared.
         "t_children": sorted((round(r["time"] - (result.ended_wall - result.elapsed), 4), r["tool"].decode(),
                               r.get("ppid") == result.pid) for r in records if "time" in r),
         "started_wall": round(result.ended_wall - result.elapsed, 4),
@@ -577,7 +578,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
     canary = b"hbcanary" + hashlib.sha256(sc.name.encode() + SUITE_SALT).hexdigest()[:24].encode()
     ctx = Ctx(sc, root, tools, ident, other, canary, side)
     observations = []
-    ctx.observations = observations  # a call list built lazily may look at the calls before it (L-4)
+    ctx.observations = observations  # a call list built lazily may look at the calls before it (the random series)
     error = None
     try:
         if isinstance(binary, dict):
@@ -623,6 +624,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                                     umask=call.umask, tty=call.tty, steps=call.steps, deadline=call.deadline,
                                     allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4,
                                     trace=root.p("sub", "trace.txt") if call.trace else None,
+                                    trace_calls=call.trace_calls,
                                     dead_stdout=call.dead_stdout, dead_stderr=call.dead_stderr, raw_env=call.raw_env,
                                     full_stderr=call.full_stderr,
                                     ignore_signals=call.ignore_signals)
@@ -681,7 +683,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                     for t in identity_touched(o):
                         ctx.fail("call %d: %s" % (i, t))
             if side in ("baseline", "port"):
-                # A7, ruling (b): every child the binary starts holds stdin, stdout
+                # A7: every child the binary starts holds stdin, stdout
                 # and stderr and nothing else (descriptor records in every scenario).
                 for c in o["children"]:
                     if c["parent_is_binary"] and c["extra_fds"]:

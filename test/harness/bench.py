@@ -1,4 +1,4 @@
-"""Timing of the exact-name reveal at several store sizes (cp-baseline item 5).
+"""Timing of the exact-name reveal at several store sizes (E12).
 
   python3 -I -B bench.py --rec R --python P --age-dir A --binary [LABEL=]BIN [--binary ...] --work DIR
       --out FILE [--sizes 20,100,500] [--runs 15] [--warmup 1] [--keep] [--age-version v1.3.1]
@@ -14,7 +14,7 @@ any surprise stops the benchmark with exit status 1. Times are the runner's
 10 ms). For (a), `to_writer` is the time from just before the start to the
 start of the clipboard writer substitute, read from its record.
 
-Several binaries (EV-12): all run on the same store in the same run, one
+Several binaries: all run on the same store in the same run, one
 after the other within each round, so that both versions see the same store,
 the same age and the same machine state. The pinned age is asserted: the age
 that resolves on PATH is the given one and reports the given version.
@@ -122,7 +122,7 @@ def stats(samples: list[float]) -> dict:
 def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRandom) -> dict:
     load_before = os.getloadavg()
     root = sandbox.fresh_root(work, "bench-%04d" % n)
-    # Instrument variants for ruling (c) of the cp-baseline review: recording
+    # Instrument variants, to see what the instrument itself costs: recording
     # age substitutes in front of the pinned age, and substitute scripts
     # written anew before every run (as run_scenario does per call).
     names = tuple(sandbox.CLIPBOARD_TOOLS) + (("age", "age-keygen") if a.age_substitute else ())
@@ -227,7 +227,7 @@ def main() -> int:
                 print("refusing %s: it is a wrapper, the benchmark runs unwrapped executables only" % binary)
                 return 2
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir)
-    # EV-12: the pinned age, asserted (its own version line, run with an environment built from nothing).
+    # The pinned age, asserted (its own version line, run with an environment built from nothing).
     age_path = os.path.join(a.age_dir, "age")
     got = subprocess.run([age_path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30)
     age_version = got.stdout.decode("utf-8", "replace").strip()

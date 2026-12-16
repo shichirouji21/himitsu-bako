@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Cleaner.hs
 +++ b/src/HimitsuBako/Shell/Cleaner.hs
-@@ -63,7 +63,7 @@
+@@ -64,7 +64,7 @@
              _ <- try (hClose h) :: IO (Either IOException ())
              stopOne sp c
              pure (Left (BC.pack "write |1: " <> ioCause (show (e :: IOException))))

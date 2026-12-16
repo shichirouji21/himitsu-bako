@@ -73,7 +73,7 @@ nix develop -c cabal --offline test all
 nix flake check
 ```
 
-`nix flake check` runs the unit tests, the structural check of the sources and the black-box suite. The comparison with 1.1.0 is a separate test; see [docs/maintainer.md](docs/maintainer.md).
+`nix flake check` runs the unit tests, the structural check of the sources and the black-box suite. The comparison with 1.1.0 is a separate test; see [docs/maintainer.md](docs/maintainer.md). What 2.0.0 keeps from 1.1.0 and where it differs on purpose is listed in [docs/contract.md](docs/contract.md).
 
 ## Dependencies
 
@@ -153,7 +153,7 @@ By default the tool stores data in:
 
 | Platform | Directory |
 | --- | --- |
-| Linux | `$XDG_CONFIG_HOME/himitsu-bako` if `XDG_CONFIG_HOME` is set (to an absolute path), else `~/.config/himitsu-bako` |
+| Linux | `$XDG_CONFIG_HOME/himitsu-bako` if `XDG_CONFIG_HOME` is set, else `~/.config/himitsu-bako`. A relative `XDG_CONFIG_HOME` is an error: `could not resolve user config directory: path in $XDG_CONFIG_HOME is relative`. |
 | macOS | `~/Library/Application Support/himitsu-bako` (`XDG_CONFIG_HOME` is not used on macOS) |
 
 Override the location with `SECRET_STORE_DIR`:

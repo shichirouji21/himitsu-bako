@@ -1,7 +1,7 @@
 """Class-S run roots: a fresh directory per run, substitutes, an environment
 built from nothing, and the SAFE-4 refusal.
 
-Plan section 8: the environment is built from nothing. PATH names directories
+Class S (docs/contract.md, Test safety): the environment is built from nothing. PATH names directories
 the harness created, plus the store path of the pinned age unless the scenario
 removes it and, in pseudo-terminal tests only, the pinned fzf. HOME,
 XDG_CONFIG_HOME, XDG_RUNTIME_DIR, TMPDIR and SECRET_STORE_DIR lie inside the
@@ -104,7 +104,7 @@ def fresh_root(parent: str, name: str) -> Root:
 
 
 def invocation_dir(work: str, label: str) -> str:
-    """One work directory per invocation (Lead #23 D4): <work>/<label>-<pid>."""
+    """One work directory per invocation: <work>/<label>-<pid>."""
     d = os.path.join(os.path.realpath(work), "%s-%d" % (label, os.getpid()))
     os.makedirs(d, mode=0o700, exist_ok=False)
     return d

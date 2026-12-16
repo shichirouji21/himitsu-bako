@@ -9,7 +9,7 @@ $TMPDIR for its staged copy, so its second run differs.
 
 Each reveal also runs with --timeout=1: the cleaner, which needs nothing
 writable, clears in both worlds, and D15 never applies to its clear. The
-same matrix runs traced in class I (traces.py, EV-9)."""
+same matrix runs traced in class I (traces.py)."""
 
 import os
 

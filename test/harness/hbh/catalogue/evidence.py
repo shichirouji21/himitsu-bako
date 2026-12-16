@@ -1,4 +1,4 @@
-"""Evidence the cp-store review found missing (Lead #30, EV-2 to EV-7):
+"""Edge cases of the write path and of several D rows:
 a tool failure on one record among readable ones (A5); the commit's rename
 failing (E5); D4 with a dangling link; D5 for rename; D16 with three files
 of one name; D11 with a directory in argv[0]; D15 with TMPDIR equal to the
@@ -23,7 +23,7 @@ def temps(o):
     return [p for p in o["tree"] if os.path.basename(p).startswith(b".hb-")]
 
 
-# ------------------------------------------------------------ EV-2: one record's tool failure
+# ------------------------------------------------------------ one record's tool failure
 
 def store_abc(ctx):
     ctx.standard_store(names=(b"alpha", b"bravo", b"charlie"))
@@ -48,10 +48,10 @@ for label, argv, stdin, tools, prefix, kids in (
     scenario("a5-one-record-tool-failure-" + label, setup=store_abc,
              calls=[Call(argv, stdin=stdin,
                          tools=dict(tools, age={"steps": {"decrypt": {"calls": {"2": {"do": "exit", "code": 2}}}}}))],
-             expect=expect, sides=PORT, tags=("A5", "EV-2"))
+             expect=expect, sides=PORT, tags=("A5"))
 
 
-# ------------------------------------------------------------ EV-3: the commit's rename fails
+# ------------------------------------------------------------ the commit's rename fails
 
 def commit_rename_fails(command):
     """While the verification is held, the harness replaces the target with a
@@ -92,14 +92,14 @@ def commit_rename_fails(command):
         E.no_pending(ctx, o)
 
     scenario("e5-%s-commit-rename-fails" % command, setup=setup, calls=calls, expect=expect, sides=PORT,
-             tags=("E5", "EV-3"))
+             tags=("E5"))
 
 
 commit_rename_fails("save")
 commit_rename_fails("rename")
 
 
-# ------------------------------------------------------------ EV-4: D4 with a dangling link
+# ------------------------------------------------------------ D4 with a dangling link
 
 def d4_dangling_with_secrets():
     """identity.txt is a link to a missing file while secrets exist: D4 (a
@@ -129,13 +129,13 @@ def d4_dangling_with_secrets():
                        changed=[rb"store/recipient\.txt"])
 
     scenario("d4-dangling-identity-link-with-secrets", setup=setup, calls=[Call([b"-s"], stdin=b"gamma\n")],
-             expect=expect, tags=("d-row", "D4", "EV-4"))
+             expect=expect, tags=("d-row", "D4"))
 
 
 d4_dangling_with_secrets()
 
 
-# ------------------------------------------------------------ EV-5: D5 for rename; D16 with three files
+# ------------------------------------------------------------ D5 for rename; D16 with three files
 
 def d5_rename_never_offered():
     """fzf prints a path that was never offered (a ciphertext not named
@@ -161,7 +161,7 @@ def d5_rename_never_offered():
         E.stderr(ctx, o, b'New secret name: Renamed "alpha" to "gamma".\n')
         E.tree_changes(ctx, o, changed=[rb"store/secrets/secret\.Stray001\.txt"])
 
-    scenario("d5-rename-never-offered-path", setup=setup, calls=calls, expect=expect, tags=("d-row", "D5", "EV-5"))
+    scenario("d5-rename-never-offered-path", setup=setup, calls=calls, expect=expect, tags=("d-row", "D5"))
 
 
 d5_rename_never_offered()
@@ -185,13 +185,13 @@ def d16_three_files():
                        removed=[rb"store/secrets/secret\.Fixt0002\.age", rb"store/secrets/secret\.Fixt0003\.age"])
 
     scenario("d16-three-files-one-name", setup=setup, calls=[Call([b"-s"], stdin=b"dup\n")], expect=expect,
-             tags=("C8", "D16", "EV-5"))
+             tags=("C8", "D16"))
 
 
 d16_three_files()
 
 
-# ------------------------------------------------------------ EV-6: D11 and D15 edges
+# ------------------------------------------------------------ D11 and D15 edges
 
 def d11_argv0_with_directory():
     def expect(ctx, obs):
@@ -203,7 +203,7 @@ def d11_argv0_with_directory():
         E.stderr(ctx, o, E.usage(ctx.side, prog))
 
     scenario("d11-argv0-with-directory", calls=[Call([b"-h"], argv0=b"/opt/hb/bin/himitsu-bako")], expect=expect,
-             tags=("d-row", "D11", "EV-6"))
+             tags=("d-row", "D11"))
 
 
 d11_argv0_with_directory()
@@ -226,7 +226,7 @@ def d15_edge(label, env, value):
     scenario("e10-d15-" + label, setup=setup,
              calls=lambda ctx: [Call([b"--timeout=0", b"alpha"], subst=("wl-copy", "wl-paste", "age", "age-keygen"),
                                      env=env(ctx))],
-             expect=expect, tags=("E10", "D15", "EV-6"))
+             expect=expect, tags=("E10", "D15"))
 
 
 # TMPDIR already is the runtime directory: the override changes nothing.
@@ -235,7 +235,7 @@ d15_edge("tmpdir-is-runtime-dir", lambda ctx: {"TMPDIR": ctx.path("run")}, lambd
 d15_edge("empty-secret", lambda ctx: {}, lambda ctx: b"")
 
 
-# ------------------------------------------------------------ EV-7: Go's %q branches (C3)
+# ------------------------------------------------------------ Go's %q branches (C3)
 
 QUOTED = [
     ("bell", b"bell\x07"), ("backspace", b"bs\x08"), ("formfeed", b"ff\x0c"), ("vtab", b"vt\x0b"),
@@ -260,4 +260,4 @@ for label, name in QUOTED:
         E.tree_changes(ctx, o, removed=[rb"store/secrets/secret\.Fixt0001\.age"])
 
     scenario("c3-quote-%s" % label, setup=setup, calls=[Call([b"-d"], tools=pick(name))], expect=expect,
-             tags=("C3", "EV-7"))
+             tags=("C3"))

@@ -59,6 +59,8 @@ def main():
         bad += report(code == 1 and ("] %s:" % want) in out, plant, want, code, out)
     code, out = run(PLANTS, "--cabal", "conditional.cabal", *SEEDS)
     bad += report(code == 1 and "[cabal] platform:" in out, "conditional.cabal", "platform", code, out)
+    code, out = run(PLANTS, "--cabal", "foreign-sources.cabal", *SEEDS)
+    bad += report(code == 1 and "[cabal] foreign:" in out, "foreign-sources.cabal", "foreign", code, out)
     clean = sorted(os.path.relpath(p, SUPPORT) for p in
                    glob.glob(os.path.join(SUPPORT, "*.hs")) + glob.glob(os.path.join(SUPPORT, "tests", "*.hs")))
     code, out = run(SUPPORT, *clean)
@@ -66,7 +68,7 @@ def main():
                   "support/ (%d clean modules)" % len(clean), "no violation", code, out)
     code, out = run(PLANTS)
     bad += report(code not in (0, 1) and "no module" in out, "(no module given)", "refusal", code, out)
-    print("%d plants, %d not caught for their own rule" % (len(plants) + 3, bad))
+    print("%d plants, %d not caught for their own rule" % (len(plants) + 4, bad))
     return 1 if bad else 0
 
 

@@ -2,8 +2,8 @@
 # auto-clears through the real clipboard tools of one backend in a throwaway
 # display server: HB_E10_BACKEND=x11 (Xvfb, real xclip, no Wayland socket) or
 # wayland (headless sway, real wl-clipboard, no DISPLAY). The clipboard is
-# always read back with the tool itself, never through himitsu-bako. Also N3:
-# the pending cleaner of the wrapped package is the package's own executable
+# always read back with the tool itself, never through himitsu-bako. Also the
+# wrapped package's cleaner: the pending cleaner of the wrapped package is the package's own executable
 # with the wrapper's environment (its PATH), so it finds the same tools. On
 # Wayland, D15: the reveal's wl-copy keeps its buffer file in XDG_RUNTIME_DIR;
 # the cleaner's clear runs wl-copy without that override.
@@ -98,17 +98,17 @@ cp=$(cleaner_pid)
 if [ -n "$cp" ]; then
   hb_say "  pending cleaner pid $cp: argv [$(hb_cmdline "$cp")]"
   exe=$(readlink "/proc/$cp/exe")
-  hb_say "  N3: its executable $exe"
+  hb_say "  wrapped cleaner: its executable $exe"
   tr '\0' '\n' < "/proc/$cp/environ" | grep -E '^PATH=' > "$S/cleaner-path"
-  hb_say "  N3: its $(cat "$S/cleaner-path")"
+  hb_say "  wrapped cleaner: its $(cat "$S/cleaner-path")"
   read -r _ _ _ _ _ sid _ < <(cut -d' ' -f1-7 < "/proc/$cp/stat" | sed 's/([^)]*)/x/')
   hb_say "  its session $sid (its own: $([ "$sid" = "$cp" ] && echo yes || echo no)); descriptors: $(for d in /proc/$cp/fd/*; do printf '%s->%s ' "${d##*/}" "$(readlink "$d")"; done)"
   grep -qE "^PATH=/nix/store/.*/nix/store/[^:]*(xclip|wl-clipboard)[^:]*/bin.*:$HB_COREUTILS/bin\$" "$S/cleaner-path"
-  check "N3: the cleaner runs with the wrapper's PATH (the wrapper's entries, then the session's)" $?
+  check "wrapped cleaner: it runs with the wrapper's PATH (the wrapper's entries, then the session's)" $?
   target=$(grep -a -o -E '/nix/store/[a-z0-9]{32}-himitsu-bako[^/[:space:][:cntrl:]]*/bin/[^/[:space:][:cntrl:]]+' "$HB_WRAPPED" | grep -v -x "$HB_WRAPPED" | head -n1)
-  hb_say "  N3: the wrapper execs $target"
+  hb_say "  wrapped cleaner: the wrapper execs $target"
   [ -n "$target" ] && [ "$exe" = "$(readlink -f "$target")" ]
-  check "N3: the cleaner is the executable the installed wrapper runs" $?
+  check "wrapped cleaner: it is the executable the installed wrapper runs" $?
   [ "$sid" = "$cp" ]
   check "CL2: the cleaner leads its own session" $?
   wait_cleaner_gone "$cp" 14

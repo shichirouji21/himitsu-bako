@@ -34,6 +34,9 @@ import System.IO (Handle)
 import System.Posix.Process (exitImmediately)
 import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigTERM)
 
+import Foreign.C.Types (CInt (..))
+import Foreign.Ptr (FunPtr, nullFunPtr)
+
 import HimitsuBako.Shell.Process (Spawner, closeSpawner, stopAll)
 
 data Phase = Running | Stopping | Finishing
@@ -55,10 +58,18 @@ newLifecycle sp remove = do
   st <- newMVar (State Running Set.empty)
   pure (Lifecycle st sp remove)
 
--- | The signals that end the command (C2). One list, here: hold #29 (signals
--- ignored on entry) may change which of them are handled.
+-- | The signals that end the command (C2), handled whatever their disposition
+-- on entry (D17).
 handledSignals :: [Signal]
 handledSignals = [sigINT, sigTERM, sigHUP]
+
+-- | The C library's signal(2), the product's one foreign declaration. It sets
+-- the kernel's disposition and nothing else. The unix library's
+-- installHandler cannot serve where it is used ('finish'): setting Default it
+-- also empties the runtime's dispatch entry, so a signal the runtime has
+-- caught but not yet handed to its handler would be dropped. A null pointer is
+-- SIG_DFL.
+foreign import ccall unsafe "signal" c_signal :: CInt -> FunPtr (CInt -> IO ()) -> IO (FunPtr (CInt -> IO ()))
 
 -- | Also restores SIGCHLD's default: inherited as ignored, it would let the
 -- kernel reap the command's children before the command waits for them, and
@@ -136,12 +147,15 @@ finish lc final code = do
       cleanup lc ts
       r <- try final :: IO (Either IOException ())
       let status = either (const (ExitFailure 1)) (const code) r
-      -- A signal delivered just before this point is handled by a thread of
-      -- its own, which the runtime starts a moment later: give it that
-      -- moment. If it comes, it ends the command by the signal (the phase is
-      -- Finishing) and this thread never wakes. Then end at once: during the
-      -- runtime's own shutdown (exitWith) no handler runs, so a signal
-      -- arriving there was lost (lt-signal-at-end). Output is unbuffered.
+      -- From here on the kernel ends the process for any of the three signals
+      -- (the default, never the disposition inherited on entry: D17), while
+      -- the runtime keeps the handler for one it has already caught. That one
+      -- is handled by a thread of its own, which the runtime starts a moment
+      -- later: the wait gives it that moment, and it ends the command by the
+      -- signal (the phase is Finishing), so this thread never wakes. Then end
+      -- at once: during the runtime's own shutdown (exitWith) no handler runs.
+      -- Output is unbuffered.
+      forM_ handledSignals $ \s -> c_signal s nullFunPtr
       threadDelay 5000
       exitImmediately status
 

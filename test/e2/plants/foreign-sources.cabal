@@ -1,0 +1,8 @@
+cabal-version: 3.0
+name: plant
+version: 0
+
+executable plant
+  main-is: Main.hs
+  c-sources: cbits/plant.c
+  default-language: GHC2021

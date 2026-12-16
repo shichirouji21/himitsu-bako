@@ -1,4 +1,4 @@
-"""System-call traces, class I (the venue's sandbox): the shapes of W1 (E5)
+"""System-call traces, class I (the Linux sandbox): the shapes of W1 (E5)
 and W2 (E6), and E7 (3): apart from clipboard tools and substitutes, no
 process of the tree creates or opens for writing anything but the files
 W1-W3 name, the directories of C7 and the null device, anonymous files
@@ -127,7 +127,7 @@ traced("trace-delete", store_ab, Call([b"-d"], tools=pick(b"bravo")),
        lambda ctx, obs: (E.exit_ok(ctx, obs[0]), check(ctx, obs[0], "delete")))
 
 
-# ------------------------------------------------------------ EV-9: E7 (3) over E7 (1)'s matrix
+# ------------------------------------------------------------ E7: the traced shapes over the e7world matrix
 
 def e7_matrix():
     """The reveals E7 (1) names (e7world), traced in the ordinary writable
@@ -187,3 +187,23 @@ traced("trace-control-baseline-first-save", lambda ctx: ctx.clipboard(ctx.canary
 traced("trace-control-baseline-reveal-staging", store_ab, Call([b"--timeout=1", b"alpha"], settle=3),
        expect_red("reveal", r"himitsu-bako-clear-"), sides=("baseline",),
        tags=("control", "allow_secret_hits", "allow_leftovers"))
+
+
+# ------------------------------------------------------------ C2: the reset before the command's final wait
+
+
+def exit_reset(name, argv, status):
+    def expect(ctx, obs):
+        o = obs[0]
+        if o["status"] != ["exit", status]:
+            ctx.fail("status %r, expected exit %d" % (o["status"], status))
+        for p in T.exit_reset_problems(o["_trace"], staged(ctx)):
+            ctx.fail(p)
+
+    call = Call(argv)
+    call.trace_calls = T.EXIT_CALLS
+    traced(name, lambda ctx: None, call, expect, tags=("C2",))
+
+
+exit_reset("trace-exit-reset-help", [b"-h"], 0)
+exit_reset("trace-exit-reset-usage-error", [b"-no-such-flag"], 1)

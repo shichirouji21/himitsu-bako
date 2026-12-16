@@ -524,5 +524,21 @@
     "HimitsuBako.Shell.Process"
    ]
   }
+ },
+ "foreign_exception": {
+  "module": "HimitsuBako.Shell.Signals",
+  "declaration": "foreign import ccall unsafe \"signal\" c_signal :: CInt -> FunPtr (CInt -> IO ()) -> IO (FunPtr (CInt -> IO ()))",
+  "imports": {
+   "Foreign.C.Types": [
+    "CInt",
+    "CInt(..)"
+   ],
+   "Foreign.Ptr": [
+    "FunPtr",
+    "nullFunPtr"
+   ]
+  },
+  "used_in": "HimitsuBako.Shell.Signals.finish",
+  "why": "the kernel's default disposition without emptying the runtime's dispatch entry (C2 at the command's own end)"
  }
 }

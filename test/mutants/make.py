@@ -1,4 +1,4 @@
-"""Regenerate the mutant patches (red controls, plan section 10): each entry
+"""Regenerate the mutant patches (red controls, docs/contract.md): each entry
 is one edit of the real source, and its patch is the unified diff of that
 edit, computed in memory. The source files are only read, never written, so
 this is safe on any tree: python3 -I -B test/mutants/make.py [name ...]."""
@@ -75,7 +75,7 @@ M = {
     "e7-age-env": [(G,
         """  started <- spawn sp exe args Nothing InPipe OutPipe OutPipe False""",
         """  started <- spawn sp exe args (Just (BC.pack "AGE_HB_DEBUG", BC.pack "1")) InPipe OutPipe OutPipe False""")],
-    # Ruling (b): no close-on-exec pass before a start (Linux leaks the RTS pipes).
+    # A7: no close-on-exec pass before a start (Linux leaks the RTS pipes).
     "a7-no-cloexec-pass": [(P,
         """              marked <- cloexecAll""",
         """              marked <- pure (Right ()) :: IO (Either ByteString ())""")],
@@ -83,13 +83,24 @@ M = {
     "c9-fzf-own-session": [(Z,
         """  started <- spawn sp exe (fzfArgs prompt) Nothing InPipe OutPipe OutInherit False""",
         """  started <- spawn sp exe (fzfArgs prompt) Nothing InPipe OutPipe OutInherit True""")],
-    # PD-1: the spawner is never closed: children start after the cleanup began.
+    # C2: the spawner is never closed: children start after the cleanup began.
     "l1-spawner-never-closes": [(P,
         """closeSpawner sp = modifyMVar_ (spLock sp) (const (pure False))""",
         """closeSpawner _ = pure ()""")],
+    # The command's own end: the default restored through the unix library, which also empties
+    # the runtime's dispatch entry: a signal caught just before is dropped, well before the exit.
+    "c2-default-before-final-wait": [(Sg,
+        """      forM_ handledSignals $ \\s -> c_signal s nullFunPtr""",
+        """      forM_ handledSignals $ \\s -> installHandler s Default Nothing""")],
+    # The command's own end without the reset: a signal arriving during the final wait is
+    # caught and needs its handler to start before the exit (the trace shows no reset).
+    "c2-no-reset-before-final-wait": [(Sg,
+        """      forM_ handledSignals $ \\s -> c_signal s nullFunPtr
+      threadDelay 5000""",
+        """      threadDelay 5000""")],
     # SIGCHLD inherited as ignored is left so (children reaped by the kernel).
     "a7-sigchld-not-restored": [(Sg, """  _ <- installHandler sigCHLD Default Nothing\n""", "")],
-    # Ruling (e): every command that chooses with fzf demands age-keygen.
+    # D9: every command that chooses with fzf demands age-keygen.
     "d9-keygen-everywhere": [(A, """  when alsoKeygen (() <$ needKeygen ctx)""", """  () <$ needKeygen ctx""")],
     # CL2, E8: the cleaner left in the command's session (the hangup ends it).
     "cl2-cleaner-no-own-session": [(C,
@@ -112,7 +123,7 @@ M = {
         (C, """            got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)""",
             """            got <- readClipboard sp rpath (backendArgs rb) Nothing"""),
         (C, """      _ <- timeout (toolsBudgetMs * 1000) $ do""", """      _ <- fmap Just $ do""")],
-    # CL2, t4 (V-1): the cleaner is never detached, so the command's cleanup ends it.
+    # CL2, t4: the cleaner is never detached, so the command's cleanup ends it.
     "cl6-no-detach": [(C,
         """          Right () -> detach sp c >> pure (Right ())""",
         """          Right () -> pure (Right ())""")],

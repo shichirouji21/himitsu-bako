@@ -1,5 +1,5 @@
 /* hb-envexec: start a program with an environment given entry by entry,
- * verbatim, entries without '=' included (Lead #30 PD-10).
+ * verbatim, entries without '=' included (the process library cannot pass one).
  *
  *   hb-envexec [-e ENTRY]... -- PATH ARGV0 [ARG...]
  *

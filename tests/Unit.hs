@@ -1,5 +1,5 @@
 -- | E1: the pure rules, tested directly (no clipboard, file system, clock or
--- external command). Expected values come from the plan's contract and Go's
+-- external command). Expected values come from docs/contract.md and Go's
 -- documented behaviour, not from this implementation.
 {-# OPTIONS_GHC -Wno-orphans -Wno-incomplete-uni-patterns #-}
 module Main (main) where
@@ -440,7 +440,7 @@ errors =
           @?= b "flag provided but not defined: -clear-after"
     ]
 
--- ------------------------------------------------------------------ section 5.3 (CL1, CL3, D13)
+-- ------------------------------------------------------------------ the cleaner (CL1, CL3, D13)
 
 clear :: TestTree
 clear =

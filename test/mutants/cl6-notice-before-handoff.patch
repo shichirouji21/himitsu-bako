@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/App.hs
 +++ b/src/HimitsuBako/App.hs
-@@ -244,6 +244,7 @@
+@@ -242,6 +242,7 @@
    -- CL3); the notice after a complete handoff, the warning when there is
    -- none (CL6).
    when (timeout > 0) $ do

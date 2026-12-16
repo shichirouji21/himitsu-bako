@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Process.hs
 +++ b/src/HimitsuBako/Shell/Process.hs
-@@ -124,7 +124,7 @@
+@@ -125,7 +125,7 @@
            if not open
              then pure (Left (BC.pack "the command is ending"))
              else do

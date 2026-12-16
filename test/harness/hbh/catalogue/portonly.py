@@ -496,7 +496,7 @@ a6_bound()
 # ------------------------------------------------------------ E13: descriptors with many records
 
 def descriptors_many(n=500):
-    """Ruling (b) of the cp-baseline review: with 500 records, every child
+    """A7: with 500 records, every child
     (every age child of the port's discovery, the clipboard writer) holds its
     three standard descriptors and nothing else; the universal check of every
     scenario applies, and this one asserts that the children were there."""
@@ -524,7 +524,7 @@ def descriptors_many(n=500):
 descriptors_many()
 
 
-# ------------------------------------------------------------ ruling (e) of the cp-store review: D9 per tool
+# ------------------------------------------------------------ D9 per tool
 
 def keygen_missing(label, argv, stdin, tools, port_fails, normal):
     """Only age-keygen is missing (age is the recording substitute in front of

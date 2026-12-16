@@ -1,4 +1,4 @@
-"""System-call traces of a run (class I only, the venue's sandbox): strace
+"""System-call traces of a run (class I only, the Linux sandbox): strace
 output parsed into events attributed to programs, and the shape checks of
 E5 (W1), E6 (W2) and E7 (3).
 
@@ -17,11 +17,13 @@ SYSCALLS = ("execve,clone,clone3,fork,vfork,open,openat,openat2,creat,rename,ren
             "fdatasync,memfd_create")
 
 
-def strace_argv(strace: str, out: str) -> list[str]:
-    return [strace, "-f", "-qq", "-s", "4096", "-o", out, "-e", "trace=" + SYSCALLS, "--"]
+def strace_argv(strace: str, out: str, extra: tuple = ()) -> list[str]:
+    """extra: further system calls for one scenario; with them, each line carries its time."""
+    calls = SYSCALLS + "".join("," + c for c in extra)
+    return [strace, "-f", "-qq", "-s", "4096"] + (["-ttt"] if extra else []) + ["-o", out, "-e", "trace=" + calls, "--"]
 
 
-LINE = re.compile(r"^(\d+) +(.*)$")
+LINE = re.compile(r"^(\d+) +(?:(\d+\.\d+) +)?(.*)$")
 CALL = re.compile(r"^([a-z0-9_]+)\((.*)\) += (-?\d+|\?)(?: (\w+) \(.*\))?$")
 UNFINISHED = re.compile(r"^(.*) <unfinished \.\.\.>$")
 RESUMED = re.compile(r"^<\.\.\. ([a-z0-9_]+) resumed>(.*)$")
@@ -62,7 +64,7 @@ def parse(text: str) -> list[dict]:
         m = LINE.match(raw)
         if not m:
             continue
-        pid, rest = int(m.group(1)), m.group(2)
+        pid, t, rest = int(m.group(1)), (float(m.group(2)) if m.group(2) else None), m.group(3)
         if rest.startswith("+++") or rest.startswith("---"):
             continue
         u = UNFINISHED.match(rest)
@@ -77,7 +79,7 @@ def parse(text: str) -> list[dict]:
             continue
         name, args, ret, err = c.group(1), c.group(2), c.group(3), c.group(4)
         events.append({"pid": pid, "call": name, "args": args, "strings": [_unescape(s) for s in STRING.findall(args)],
-                       "ret": None if ret == "?" else int(ret), "err": err})
+                       "ret": None if ret == "?" else int(ret), "err": err, "t": t})
     return events
 
 
@@ -245,4 +247,43 @@ def e7_problems(events: list[dict], progs: set[bytes], allowed) -> list[str]:
         for p in targets(e):
             if not allowed(e["call"], p):
                 probs.append("E7: %s %s %r" % (os.path.basename(e["prog"] or b"?").decode(), e["call"], p))
+    return probs
+
+
+# ------------------------------------------------------------------ the command's own end (C2)
+
+EXIT_CALLS = ("rt_sigaction", "write", "exit_group")
+ENDING = ("SIGINT", "SIGTERM", "SIGHUP")
+NEW_ACTION = re.compile(r"\s*(SIG\w+),\s*(NULL|\{[^}]*\})")
+
+
+def exit_reset_problems(events: list[dict], binary: bytes, wait_s: float = 0.004) -> list[str]:
+    """C2 at the command's own end: after the binary's last write to stdout or
+    stderr and before its exit_group, the kernel's disposition of SIGINT,
+    SIGTERM and SIGHUP is set to the default, at least wait_s before the exit
+    (the final wait follows the reset), and nothing sets a handler again."""
+    mine = of(events, {binary})
+    out = [i for i, e in enumerate(mine) if e["call"] == "write" and e["args"].split(",")[0].strip() in ("1", "2")]
+    ends = [i for i, e in enumerate(mine) if e["call"] == "exit_group"]
+    if not out or not ends:
+        return ["the trace holds no %s of the binary" % ("write to stdout or stderr" if not out else "exit_group")]
+    last, end = out[-1], ends[-1]
+    probs, reset = [], {}
+    for e in mine[last + 1:end]:
+        m = NEW_ACTION.match(e["args"]) if e["call"] == "rt_sigaction" else None
+        if not m or m.group(1) not in ENDING or m.group(2) == "NULL":
+            continue
+        if "sa_handler=SIG_DFL" in m.group(2):
+            reset.setdefault(m.group(1), e)
+        elif m.group(1) in reset:
+            probs.append("%s is given a handler again after its reset: %s" % (m.group(1), m.group(2)))
+    missing = [s for s in ENDING if s not in reset]
+    if missing:
+        probs.append("no default disposition for %s between the last write and the exit" % ", ".join(missing))
+    elif mine[end]["t"] is None:
+        probs.append("the trace has no times")
+    else:
+        gap = mine[end]["t"] - max(e["t"] for e in reset.values())
+        if gap < wait_s:
+            probs.append("the reset comes %.2f ms before the exit, not before the final wait" % (gap * 1000))
     return probs
