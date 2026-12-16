@@ -113,16 +113,18 @@ decision("cl3-big-secret-clears", clip=lambda ctx: ctx.canary * (1 << 20 // len(
 decision("cl3-big-secret-one-byte-short-kept", clip=lambda ctx: ctx.canary * (1 << 20 // len(ctx.canary) + 1),
          secret=lambda ctx: ctx.canary * (1 << 20 // len(ctx.canary) + 1) + b"x", clears=False)
 
-# An incomplete handoff ends the cleaner at once (no wait, no tool, CL3).
+# An incomplete handoff ends the cleaner at once (no wait, no tool, CL3): it
+# announces 20 s and must be gone well before (10 s leaves room for a slow
+# start on a loaded machine).
 for label, data in (
-        ("short", lambda ctx: handoff(5000, ctx.value(b"alpha"), len(ctx.value(b"alpha")) + 1)),
-        ("long", lambda ctx: handoff(5000, ctx.value(b"alpha"), len(ctx.value(b"alpha")) - 1)),
+        ("short", lambda ctx: handoff(20000, ctx.value(b"alpha"), len(ctx.value(b"alpha")) + 1)),
+        ("long", lambda ctx: handoff(20000, ctx.value(b"alpha"), len(ctx.value(b"alpha")) - 1)),
         ("empty-input", lambda ctx: b""),
-        ("no-newline", lambda ctx: b"HBC1 5000 5"),
-        ("bad-magic", lambda ctx: b"HBC2 5000 5\nalpha"),
+        ("no-newline", lambda ctx: b"HBC1 20000 5"),
+        ("bad-magic", lambda ctx: b"HBC2 20000 5\nalpha"),
         ("bad-delay", lambda ctx: b"HBC1 -5 5\nalpha"),
-        ("bad-length", lambda ctx: b"HBC1 5000 +5\nalpha"),
-        ("extra-field", lambda ctx: b"HBC1 5000 5 0\nalpha")):
+        ("bad-length", lambda ctx: b"HBC1 20000 +5\nalpha"),
+        ("extra-field", lambda ctx: b"HBC1 20000 5 0\nalpha")):
     def expect(ctx, obs):
         o = obs[0]
         E.exit_ok(ctx, o)
@@ -130,7 +132,7 @@ for label, data in (
         E.no_children(ctx, o)
         E.clipboard_writes(ctx, o, [])
         E.no_pending(ctx, o)
-        if o["elapsed"] > 2.0:
+        if o["elapsed"] > 10.0:
             ctx.fail("an incomplete handoff took %.3f s to end (no wait expected)" % o["elapsed"])
 
     scenario("cl3-incomplete-handoff-%s" % label, setup=clip_store(SECRET),

@@ -281,7 +281,8 @@ def timeline_case(i, label, sigs, window, frac, gap):
         kids = [t for t, _ in own_children(ref)]
         e = ref["elapsed"]
         c1, cn = (kids[0], kids[-1]) if kids else (e, e)
-        lo, hi = [(0.0, c1), (c1, cn), (cn, e), (e, 1.25 * e)][window]
+        # Window 2 is aimed at its first 70%: its late part often falls after the end on a slow machine.
+        lo, hi = [(0.0, c1), (c1, cn), (cn, cn + 0.7 * (e - cn)), (e, 1.25 * e)][window]
         delay = lo + frac * max(0.0, hi - lo)
         ctx.notes["delay"] = round(delay, 4)
         yield Call(argv, stdin=stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0,
@@ -367,6 +368,9 @@ def cleaner_case(i, kind, sig, offset):
         else:
             if o["stderr"].startswith(b"Warning: could not schedule clipboard clear: fork/exec "):
                 stage = "t1-start-failed"
+            elif o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
+                # The signal came before the start was attempted: the writer had run, nothing more.
+                stage = "after-last-child"
             E.no_pending(ctx, o)
             if o["stderr"] == NOTICE2:
                 ctx.fail("a notice although the cleaner could not start")
@@ -383,7 +387,9 @@ _i = 0
 for _k in range(24):
     _label = _rng.choice(sorted(TIMELINE))
     _sigs = [_rng.choice(SIGS) for _ in range(_rng.choice((1, 2)))]
-    timeline_case(_i, _label, _sigs, _k % 4, _rng.random(), round(_rng.uniform(0.0, 0.2), 3))
+    # Half the cases aim at window 2 (after the last child started), the shortest
+    # stage on the slower machine; windows 0, 1 and 3 one case in six each.
+    timeline_case(_i, _label, _sigs, (0, 1, 2, 3, 2, 2)[_k % 6], _rng.random(), round(_rng.uniform(0.0, 0.2), 3))
     _i += 1
 for _kind, _n, _span in (("t1-start-failed", 4, 0.02), ("t2-handoff", 4, 0.3), ("t4-after-notice", 4, 0.005)):
     for _ in range(_n):

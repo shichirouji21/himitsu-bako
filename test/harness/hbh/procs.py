@@ -155,10 +155,19 @@ def _darwin_procargs(pid: int) -> tuple[bytes, list[bytes], list[bytes]] | None:
     argv = items[:argc]
     env = []
     for item in items[argc:]:
-        if item == b"":
+        # The kernel's "apple" strings follow the environment, not always
+        # after an empty string (it depends on padding, so on the strings'
+        # lengths): the first of them ends the environment too.
+        if item == b"" or _APPLE_STRING.match(item):
             break
         env.append(item)
     return exe, argv, env
+
+
+_APPLE_STRING = __import__("re").compile(
+    rb"(executable_path|executable_file|executable_cdhash|executable_boothash|executable_TeamIdentifier|dyld_file"
+    rb"|dyld_flags|ptr_munge|main_stack|malloc_entropy|stack_guard|th_port|arm64e_abi|has_sec_transition"
+    rb"|libmalloc_experiments)=")
 
 
 def _darwin_info(pid: int) -> ProcInfo | None:
