@@ -12,7 +12,7 @@ READ_ARGS = {"pbpaste": [], "wl-paste": ["--no-newline"], "xclip": ["-selection"
 WRITE_ARGS = {"pbcopy": [], "wl-copy": [], "xclip": ["-selection", "clipboard", "-in"], "xsel": ["--clipboard", "--input"]}
 
 
-def backend(label, subst, reader, writer, env=None):
+def backend(label, subst, reader, writer, env=None, port_reader=None, port_writer=None):
     """Save then reveal with only `subst` installed; the baseline picks the
     first available tool in its order, separately for reader and writer."""
 
@@ -30,7 +30,9 @@ def backend(label, subst, reader, writer, env=None):
         E.exit_ok(ctx, r, 1)
         E.records(ctx, s, {b"alpha": ctx.value(b"alpha"), b"saved": ctx.canary}, 0)
         E.clipboard(ctx, r, ctx.value(b"alpha"), 1)
-        for i, (o, tool, args, role) in enumerate(((s, reader, READ_ARGS, "read"), (r, writer, WRITE_ARGS, "write"))):
+        rd = port_reader if (ctx.side == "port" and port_reader) else reader
+        wr = port_writer if (ctx.side == "port" and port_writer) else writer
+        for i, (o, tool, args, role) in enumerate(((s, rd, READ_ARGS, "read"), (r, wr, WRITE_ARGS, "write"))):
             kids = [c for c in o["children"] if c["tool"] not in ("age", "age-keygen")]
             if len(kids) != 1 or kids[0]["tool"] != tool or kids[0]["args"] != args[tool] or kids[0].get("role") != role:
                 ctx.fail("call %d: expected %s %r, got %r" % (i, tool, args[tool], [(k["tool"], k["args"]) for k in kids]))
@@ -39,7 +41,9 @@ def backend(label, subst, reader, writer, env=None):
             want_io = ("null", "fifo", "binary-stderr") if role == "read" else ("fifo", "binary-stdout", "binary-stderr")
             if (k["stdin"], k["stdout"], k["stderr"]) != want_io or k["extra_fds"]:
                 ctx.fail("call %d: %s stdio %r extra %r" % (i, tool, (k["stdin"], k["stdout"], k["stderr"]), k["extra_fds"]))
-            if k["env_delta"] or k["session"] != "binary" or k["pgroup"] != "binary":
+            # D15: the port gives wl-copy, writing a non-empty secret, TMPDIR = the runtime directory.
+            want_env = ["~TMPDIR"] if (ctx.side == "port" and tool == "wl-copy") else []
+            if k["env_delta"] != want_env or k["session"] != "binary" or k["pgroup"] != "binary":
                 ctx.fail("call %d: %s env/session %r %s %s" % (i, tool, k["env_delta"], k["session"], k["pgroup"]))
 
     scenario("backend-%s" % label, setup=setup, calls=calls, expect=expect)
@@ -54,7 +58,7 @@ backend("mixed-reader-xsel-writer-pbcopy", ("pbcopy", "xsel"), "xsel", "pbcopy")
 # D3's state on the baseline: Wayland tools and an X11 tool, DISPLAY set, no WAYLAND_DISPLAY,
 # no wayland-0: the baseline still picks wl-clipboard (the port picks the X11 tool).
 backend("d3-state-baseline-order", ("wl-copy", "wl-paste", "xclip"), "wl-paste", "wl-copy",
-        env={"DISPLAY": ":1999"})
+        env={"DISPLAY": ":1999"}, port_reader="xclip", port_writer="xclip")
 
 
 def missing_tools(name, argv, stdin, subst, message):

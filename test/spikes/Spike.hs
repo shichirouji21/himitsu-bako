@@ -13,8 +13,8 @@ import Control.Concurrent (MVar, forkIO, newEmptyMVar, newMVar, putMVar, takeMVa
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (IOException, SomeException, bracket_, evaluate, try)
 import Control.Monad (forM, unless, void, when)
-import qualified Data.ByteString as B
-import qualified Data.ByteString.Char8 as BC
+import qualified Data.ByteString as B (ByteString, drop, getContents, hGetContents, hPut, isPrefixOf, isSuffixOf, length, null, readFile)
+import qualified Data.ByteString.Char8 as BC (dropWhile, dropWhileEnd, head, pack, replicate, split, takeWhile)
 import Data.List (isSuffixOf, sort)
 import Data.Maybe (mapMaybe)
 import Data.Time.Clock (diffUTCTime, getCurrentTime)

@@ -1,0 +1,59 @@
+cabal-version:      3.0
+name:               himitsu-bako
+version:            2.0.0
+synopsis:           Encrypted clipboard-backed secret storage using age
+description:
+  A small terminal helper that saves the clipboard as an age-encrypted secret
+  and copies revealed secrets back to the clipboard.
+homepage:           https://github.com/shichirouji21/himitsu-bako
+license:            BSD-2-Clause
+license-file:       LICENSE
+category:           Security
+build-type:         Simple
+extra-doc-files:    CHANGELOG.md README.md
+
+common shared
+  default-language: GHC2021
+  ghc-options:      -Wall -Wcompat -Wno-x-partial
+  build-depends:    base >=4.18 && <5, bytestring, containers
+
+library
+  import:           shared
+  hs-source-dirs:   src
+  exposed-modules:
+    HimitsuBako.App
+    HimitsuBako.Core.Args
+    HimitsuBako.Core.Bech32
+    HimitsuBako.Core.Error
+    HimitsuBako.Core.FsString
+    HimitsuBako.Core.Identity
+    HimitsuBako.Core.Location
+    HimitsuBako.Core.Name
+    HimitsuBako.Core.Quote
+    HimitsuBako.Core.Records
+    HimitsuBako.Core.Secret
+    HimitsuBako.Core.Tools
+    HimitsuBako.Shell.Age
+    HimitsuBako.Shell.Clipboard
+    HimitsuBako.Shell.Files
+    HimitsuBako.Shell.Fzf
+    HimitsuBako.Shell.Probe
+    HimitsuBako.Shell.Process
+    HimitsuBako.Shell.Prompt
+    HimitsuBako.Shell.Signals
+  build-depends:    directory, process, unix
+
+executable himitsu-bako
+  import:           shared
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    himitsu-bako
+  -- +RTS, -RTS and GHCRTS have no meaning (C1).
+  ghc-options:      -threaded -rtsopts=ignoreAll
+
+test-suite unit
+  import:           shared
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   tests
+  main-is:          Unit.hs
+  build-depends:    himitsu-bako, tasty, tasty-hunit, tasty-quickcheck, QuickCheck

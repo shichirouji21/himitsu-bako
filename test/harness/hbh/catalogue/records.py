@@ -561,8 +561,12 @@ def stored_name_with_tab():
 
     def expect(ctx, obs):
         o = obs[0]
-        # name "a", path "b\t<path>": the decrypt of that path fails
         E.exit_fail(ctx, o)
+        if ctx.side == "port":
+            # D5: the path after the first TAB ("b\t<path>") is no offered record.
+            E.stderr(ctx, o, E.err(b"invalid secret selection"))
+            return
+        # name "a", path "b\t<path>": the decrypt of that path fails
         E.stderr(ctx, o, b'Error: failed to decrypt "a": open b\t' + ctx.root.pb("store/secrets/secret.Fixt0001.age") + b": no such file or directory\n")
 
     scenario("c4-stored-name-with-tab-fzf", setup=setup, calls=calls, expect=expect, tags=("D5",))

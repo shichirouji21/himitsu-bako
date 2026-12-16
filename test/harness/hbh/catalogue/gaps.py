@@ -49,6 +49,12 @@ def identity_write_fails():
     def expect(ctx, obs):
         o = obs[0]
         E.exit_fail(ctx, o)
+        if ctx.side == "port":
+            # D6: a link that cannot be followed at identity.txt in a store without secrets is refused.
+            E.stderr(ctx, o, S(b"identity file " + E.goq(p(ctx, "store/identity.txt"))
+                               + b" is a symbolic link to a missing file; restore its target or remove the link"))
+            E.tree_changes(ctx, o, changed=[rb"store", rb"store/secrets"])
+            return
         E.stderr(ctx, o, b"Creating local age identity at " + p(ctx, "store/identity.txt") + b"\n"
                  + S(b"failed to write age identity: open " + p(ctx, "store/identity.txt") + b": no such file or directory"))
 
@@ -114,8 +120,10 @@ def rename_unwritable():
     def expect(ctx, obs):
         o = obs[0]
         E.exit_fail(ctx, o)
+        # The temporary file's name differs (D8): .secret.<8>.age for the baseline, .hb-new-<16> for the port.
+        tmp = rb"\.secret\.[A-Za-z0-9]{8}\.age" if ctx.side == "baseline" else rb"\.hb-new-[A-Za-z0-9]{16}"
         E.stderr_re(ctx, o, rb"New secret name: Error: failed to rename \"alpha\": open "
-                    + re.escape(p(ctx, "store/secrets")) + rb"/\.secret\.[A-Za-z0-9]{8}\.age: permission denied\n")
+                    + re.escape(p(ctx, "store/secrets")) + rb"/" + tmp + rb": permission denied\n")
         E.unchanged(ctx, o)
 
     scenario("c1msg-failed-to-rename-unwritable-dir", setup=setup,

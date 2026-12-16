@@ -1,92 +1,177 @@
-"""E2: a mechanical check of Haskell sources against the plan's structural
+"""E2: a mechanical check of the Haskell sources against the plan's structural
 rules (section 5.4: R1 files, R2 processes, R3 signals, R4 locations) and the
-purity rules for core modules.
+purity rules of the core (H1, H4).
 
-  python3 -I -B check.py PROFILE.json FILE...
+  python3 -I -B check.py PROFILE.json [--cabal FILE.cabal] FILE.hs...
 
-The profile names, per module (by its `module` line), what it may do:
-  core: true              -> may import only `core_imports`, export no IO, use no unsafe escape
-  files: true             -> the one module of R1 (file and directory effects)
-  spawn: "Module.func"    -> the one function of R2 (process starts)
-  signals: ["Module.func"]-> where R3 signal sending is allowed
-  platform: true          -> may contain platform-conditional code
-  secret_types: [...]     -> type names that must have no Show instance and appear in no exception type
+It decides mainly by what a module may import (cp-baseline review, #23 D5):
 
-The check is lexical: comments are removed, string literals are kept apart
-from code, and each top-level binding is attributed to the name that starts
-it at column 0. It is meant to catch honest mistakes (plan decision 8), not
-code written to evade it.
+* every module belongs to a class (profile "modules", by name pattern);
+* a class lists the external modules it may import; anything else is a
+  violation, so another library offering the same operation is caught;
+* an external module that carries capabilities (CAPS below) must be
+  imported with an explicit import list (no bare, no `hiding`, qualified or
+  not), and the names in the list are checked against what the class may use;
+* product modules may import only the product modules their class allows;
+* no product module re-exports an external module or a capability name;
+* lexically, on top: the one process-starting function (R2), where signals
+  may be sent and never to a group, 0 or -1 (R3), unsafe escapes and foreign
+  calls, Prelude IO names in core modules, `IO` in core modules, absolute
+  tool paths and fixed temporary locations (R4), platform-conditional code
+  outside the named modules (CPP, System.Info, Cabal conditionals), and types
+  that hold secret bytes (directly or inside another type) having Show or
+  appearing in an exception type.
+
+It is a check against honest mistakes in ordinary Haskell (plan decision 8),
+not against code written to evade it. Each rule has a plant in plants/, run
+by test_plants.py, which asserts the rule's id in the output.
 """
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import sys
 
-PROCESS_OPS = {"createProcess", "createProcess_", "spawnProcess", "spawnCommand", "readProcess",
-               "readProcessWithExitCode", "readCreateProcess", "readCreateProcessWithExitCode",
-               "callProcess", "callCommand", "system", "rawSystem", "runCommand", "runProcess",
-               "runInteractiveProcess", "runInteractiveCommand", "executeFile", "forkProcess",
-               "withCreateProcess", "posix_spawn", "posixSpawn"}
-SHELL_OPS = {"shell", "spawnCommand", "callCommand", "runCommand", "runInteractiveCommand", "system"}
-FILE_OPS = {"writeFile", "appendFile", "openFile", "withFile", "openBinaryFile", "withBinaryFile",
-            "createDirectory", "createDirectoryIfMissing", "removeFile", "removeDirectory",
-            "removeDirectoryRecursive", "removePathForcibly", "renameFile", "renamePath", "renameDirectory",
-            "copyFile", "copyFileWithMetadata", "setPermissions", "setFileMode", "setOwnerAndGroup",
-            "createLink", "createSymbolicLink", "createFileLink", "createDirectoryLink", "removeLink", "rename",
-            "openFd", "createFile", "openFileWithMode", "fdToHandle", "openTempFile", "openBinaryTempFile",
-            "writeBinaryFile", "createNamedPipe", "createDevice", "touchFile", "setFileTimes",
-            "setModificationTime", "setAccessTime", "unlink", "mkdir", "BS.writeFile", "B.writeFile",
-            "BS.appendFile", "B.appendFile", "openFdAt", "renameat2"}
-SIGNAL_OPS = {"signalProcess", "signalProcessGroup", "raiseSignal", "terminateProcess", "interruptProcessGroupOf",
-              "killProcess"}
-GROUP_SIGNAL_OPS = {"signalProcessGroup", "interruptProcessGroupOf"}
-UNSAFE = {"unsafePerformIO", "unsafeInterleaveIO", "unsafeDupablePerformIO", "unsafeCoerce", "trace", "traceShow",
-          "traceM", "traceShowM", "traceIO", "accursedUnutterablePerformIO", "inlinePerformIO"}
-HOME_TMP_OPS = {"getHomeDirectory", "getTemporaryDirectory", "getXdgDirectory", "getAppUserDataDirectory",
-                "getUserDocumentsDirectory", "getXdgDirectoryList", "getLoginName", "getUserEntryForID",
-                "getUserEntryForName", "getEffectiveUserName", "homeDirectory"}
-PLATFORM_MARKS = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif)\b|\bSystem\.Info\b|\bos\s*==|\bdarwin_HOST_OS\b|\blinux_HOST_OS\b|\bmingw32_HOST_OS\b", re.M)
-ABS_TOOL_PATH = re.compile(r'"(/(usr|bin|sbin|opt|nix/store|run/current-system|etc/profiles|Applications)[^"]*)"')
-FIXED_TMP = re.compile(r'"(/tmp|/var/tmp|/private/tmp|/var/folders)[^"]*"')
-NULL_DEVICE = '"/dev/null"'
+# --------------------------------------------------------------- capabilities
+# External module -> capability names (by kind). An import of one of these
+# modules needs an explicit list, checked against the importing class.
+
+FILE_WRITE = "file-write"
+FILE_READ = "file-read"
+PROC = "process"
+SIGNAL = "signal"
+ENV = "environment"
+STD_IO = "std-io"  # handles and the standard streams
+HOME_TMP = "home-tmp"
+PATH_SEARCH = "path-search"
+CWD = "cwd"
+
+_BS_IO = {"readFile": FILE_READ, "writeFile": FILE_WRITE, "appendFile": FILE_WRITE, "interact": STD_IO,
+          "getLine": STD_IO, "getContents": STD_IO, "putStr": STD_IO, "putStrLn": STD_IO, "hGetLine": STD_IO,
+          "hGetContents": STD_IO, "hGet": STD_IO, "hGetSome": STD_IO, "hGetNonBlocking": STD_IO, "hPut": STD_IO,
+          "hPutStr": STD_IO, "hPutStrLn": STD_IO, "hPutNonBlocking": STD_IO, "fromFilePath": FILE_READ,
+          "toFilePath": FILE_READ}
+
+CAPS: dict[str, dict[str, str]] = {
+    "Prelude": {"writeFile": FILE_WRITE, "appendFile": FILE_WRITE, "readFile": FILE_READ, "interact": STD_IO,
+                "getLine": STD_IO, "getContents": STD_IO, "getChar": STD_IO, "putStr": STD_IO, "putStrLn": STD_IO,
+                "putChar": STD_IO, "print": STD_IO, "readIO": STD_IO, "readLn": STD_IO, "ioError": STD_IO,
+                "userError": STD_IO, "IO": STD_IO},
+    "Data.ByteString": dict(_BS_IO),
+    "Data.ByteString.Char8": dict(_BS_IO),
+    "Data.ByteString.Lazy": dict(_BS_IO),
+    "Data.ByteString.Lazy.Char8": dict(_BS_IO),
+    "System.IO": {"openFile": FILE_WRITE, "withFile": FILE_WRITE, "openBinaryFile": FILE_WRITE,
+                  "withBinaryFile": FILE_WRITE, "writeFile": FILE_WRITE, "appendFile": FILE_WRITE,
+                  "readFile": FILE_READ, "readFile'": FILE_READ, "openTempFile": FILE_WRITE,
+                  "openBinaryTempFile": FILE_WRITE, "openTempFileWithDefaultPermissions": FILE_WRITE,
+                  "openBinaryTempFileWithDefaultPermissions": FILE_WRITE, "hSetFileSize": FILE_WRITE,
+                  "stdin": STD_IO, "stdout": STD_IO, "stderr": STD_IO, "hPutStr": STD_IO, "hPutStrLn": STD_IO,
+                  "hGetLine": STD_IO, "hGetContents": STD_IO, "hClose": STD_IO, "hFlush": STD_IO,
+                  "hSetBinaryMode": STD_IO, "hSetBuffering": STD_IO, "hIsEOF": STD_IO, "hGetChar": STD_IO,
+                  "IOMode": STD_IO, "Handle": STD_IO, "BufferMode": STD_IO, "hSetEcho": STD_IO,
+                  "putStr": STD_IO, "putStrLn": STD_IO, "getLine": STD_IO, "getContents": STD_IO, "print": STD_IO,
+                  "interact": STD_IO},
+    "System.Directory": {n: FILE_WRITE for n in (
+        "createDirectory", "createDirectoryIfMissing", "removeFile", "removeDirectory", "removeDirectoryRecursive",
+        "removePathForcibly", "renameFile", "renameDirectory", "renamePath", "copyFile", "copyFileWithMetadata",
+        "copyPermissions", "setPermissions", "setModificationTime", "setAccessTime", "createFileLink",
+        "createDirectoryLink", "removeDirectoryLink", "setOwnerReadable")} | {n: HOME_TMP for n in (
+        "getHomeDirectory", "getTemporaryDirectory", "getXdgDirectory", "getAppUserDataDirectory",
+        "getUserDocumentsDirectory", "getXdgDirectoryList")} | {n: PATH_SEARCH for n in (
+        "findExecutable", "findExecutables", "findExecutablesInDirectories", "findFile", "findFiles",
+        "findFileWith", "findFilesWith")} | {"setCurrentDirectory": CWD, "withCurrentDirectory": CWD,
+                                             "listDirectory": FILE_READ, "getDirectoryContents": FILE_READ,
+                                             "doesFileExist": FILE_READ, "doesDirectoryExist": FILE_READ,
+                                             "getPermissions": FILE_READ, "doesPathExist": FILE_READ},
+    "System.Posix.Files": {n: FILE_WRITE for n in (
+        "setFileMode", "setFdMode", "createLink", "removeLink", "rename", "createSymbolicLink", "createNamedPipe",
+        "createDevice", "setOwnerAndGroup", "setFdOwnerAndGroup", "setSymbolicLinkOwnerAndGroup", "setFileSize",
+        "setFdSize", "touchFile", "touchFd", "touchSymbolicLink", "setFileTimes", "setFdTimesHiRes",
+        "setFileTimesHiRes", "setSymbolicLinkTimesHiRes", "setFileCreationMask")},
+    "System.Posix.IO": {n: FILE_WRITE for n in (
+        "openFd", "openFdAt", "createFile", "createFileAt", "fdWrite", "fdWriteBuf", "fdToHandle", "dup", "dupTo",
+        "handleToFd")},
+    "System.Posix.Directory": {"createDirectory": FILE_WRITE, "removeDirectory": FILE_WRITE,
+                               "changeWorkingDirectory": CWD, "changeWorkingDirectoryFd": CWD},
+    "System.Process": {"*": PROC},
+    "System.Process.Internals": {"*": PROC},
+    "System.Posix.Process": {"*": PROC},
+    "System.Posix.Signals": {"signalProcess": SIGNAL, "signalProcessGroup": SIGNAL, "raiseSignal": SIGNAL,
+                             "installHandler": SIGNAL, "blockSignals": SIGNAL, "unblockSignals": SIGNAL,
+                             "setSignalMask": SIGNAL, "scheduleAlarm": SIGNAL},
+    "System.Environment": {"*": ENV},
+    # R4: the home directory comes from HOME alone, never from the user database.
+    "System.Posix.User": {n: HOME_TMP for n in (
+        "getUserEntryForID", "getUserEntryForName", "getAllUserEntries", "getLoginName", "getEffectiveUserName",
+        "homeDirectory", "UserEntry")},
+    "Data.ByteString.Builder": {"hPutBuilder": STD_IO, "writeFile": FILE_WRITE},
+    "System.Posix.Env": {"*": ENV},
+    "System.Posix.Env.ByteString": {"*": ENV},
+}
+for _base in ("System.Posix.Files", "System.Posix.IO", "System.Posix.Directory", "System.Posix.Process"):
+    CAPS[_base + ".ByteString"] = CAPS[_base]
+
+PROCESS_START = {"createProcess", "createProcess_", "spawnProcess", "spawnCommand", "readProcess",
+                 "readProcessWithExitCode", "readCreateProcess", "readCreateProcessWithExitCode", "callProcess",
+                 "callCommand", "system", "rawSystem", "runCommand", "runProcess", "runInteractiveProcess",
+                 "runInteractiveCommand", "executeFile", "forkProcess", "withCreateProcess", "shell"}
+SIGNAL_SEND = {"signalProcess", "signalProcessGroup", "raiseSignal", "terminateProcess", "interruptProcessGroupOf"}
+GROUP_SIGNAL = {"signalProcessGroup", "interruptProcessGroupOf"}
+UNSAFE = {"unsafePerformIO", "unsafeInterleaveIO", "unsafeDupablePerformIO", "unsafeCoerce",
+          "accursedUnutterablePerformIO", "inlinePerformIO", "unsafeDupableInterleaveIO"}
+FORBIDDEN_MODULES = ("System.IO.Unsafe", "Unsafe.", "Debug.Trace", "GHC.", "Foreign", "System.Posix.Temp",
+                     "System.Mem")
+
+ABS_TOOL_PATH = re.compile(r'"(/(usr|bin|sbin|opt|nix/store|run/current-system|etc/profiles|Applications|System)/[^"]*)"')
+FIXED_TMP = re.compile(r'"(/tmp|/var/tmp|/private/tmp|/var/folders|/dev/shm)(/[^"]*)?"')
+PLATFORM_CPP = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif)\b", re.M)
 
 
-def strip(src: str) -> tuple[str, list[tuple[int, str]]]:
-    """Remove comments; replace string literals by "" in the code and return
-    them separately as (line, text)."""
+# --------------------------------------------------------------- lexing
+
+
+def strip(src: str):
+    """Comments removed; string literals replaced by "" in the code and
+    returned separately as (line, text)."""
     out, strings = [], []
-    i, n, line = 0, len(src), 1
-    depth = 0
+    i, n, line, depth = 0, len(src), 1, 0
     while i < n:
         c = src[i]
         if depth:
             if src.startswith("-}", i):
                 depth -= 1
                 i += 2
-                continue
-            if src.startswith("{-", i):
+            elif src.startswith("{-", i):
                 depth += 1
                 i += 2
-                continue
-            if c == "\n":
-                out.append("\n")
-                line += 1
-            i += 1
+            else:
+                if c == "\n":
+                    out.append("\n")
+                    line += 1
+                i += 1
+            continue
+        if src.startswith("{-#", i):  # pragmas are kept (they matter: CPP)
+            j = src.find("#-}", i)
+            out.append(src[i:j + 3])
+            i = j + 3
             continue
         if src.startswith("{-", i):
             depth = 1
             i += 2
             continue
-        if src.startswith("--", i) and (i + 2 >= n or src[i + 2] in "- \t\n" or src[i + 2].isalnum()):
-            # a line comment (an operator like --> is rare here; treated as comment)
-            j = src.find("\n", i)
-            i = n if j < 0 else j
-            continue
+        if src.startswith("--", i):
+            j = i
+            while j < n and src[j] == "-":
+                j += 1
+            if j >= n or not (src[j] in "!#$%&*+./<=>?@\\^|~:"):
+                k = src.find("\n", i)
+                i = n if k < 0 else k
+                continue
         if c == '"':
-            j = i + 1
-            buf = []
+            j, buf = i + 1, []
             while j < n and src[j] != '"':
                 if src[j] == "\\":
                     buf.append(src[j:j + 2])
@@ -100,11 +185,12 @@ def strip(src: str) -> tuple[str, list[tuple[int, str]]]:
             out.append('""')
             i = j + 1
             continue
-        if c == "'" and i + 2 < n and (src[i + 2] == "'" or (src[i + 1] == "\\" and "'" in src[i + 2:i + 6])):
-            j = src.find("'", i + 2 if src[i + 1] != "\\" else i + 3)
-            out.append("' '")
-            i = j + 1
-            continue
+        if c == "'" and i + 2 < n and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] in "_'")):
+            m = re.match(r"'(\\[^']+|[^'\\])'", src[i:])
+            if m:
+                out.append("' '")
+                i += m.end()
+                continue
         if c == "\n":
             line += 1
         out.append(c)
@@ -112,112 +198,281 @@ def strip(src: str) -> tuple[str, list[tuple[int, str]]]:
     return "".join(out), strings
 
 
-IDENT = re.compile(r"(?<![\w'.])((?:[A-Z][\w']*\.)*[a-z_][\w']*)")
-
-
-def bindings(code: str):
-    """Yield (line number, top-level binding name, line text)."""
-    current = None
+def logical_items(code: str):
+    """Top-level items: (start line, text including indented continuation lines)."""
+    items, cur, start = [], [], 0
     for no, text in enumerate(code.split("\n"), 1):
         if text and not text[0].isspace():
-            m = re.match(r"([a-z_][\w']*)\s*(::|[^=]*=|\s*\||$)", text)
-            if m and m.group(1) not in ("import", "module", "data", "newtype", "type", "class", "instance",
-                                         "deriving", "infixl", "infixr", "infix", "foreign", "where", "default"):
-                current = m.group(1)
-            elif re.match(r"(data|newtype|type|class|instance|import|module|deriving)\b", text):
-                current = None
-        yield no, current, text
+            if cur:
+                items.append((start, "\n".join(cur)))
+            cur, start = [text], no
+        else:
+            cur.append(text)
+    if cur:
+        items.append((start, "\n".join(cur)))
+    return items
 
 
-def check_file(path: str, profile: dict) -> list[str]:
-    src = open(path, encoding="utf-8").read()
-    code, strings = strip(src)
-    m = re.search(r"^module\s+([\w.]+)", code, re.M)
-    mod = m.group(1) if m else "Main"
-    rules = profile.get("modules", {}).get(mod, {})
+IMPORT_RE = re.compile(
+    r"^import\s+(?:\{-#\s*SOURCE\s*#-\}\s*)?(?P<q1>qualified\s+)?(?:\"[^\"]*\"\s+)?(?P<mod>[A-Z][\w.]*)"
+    r"\s*(?P<q2>qualified\s*)?(?:as\s+(?P<alias>[A-Z][\w.]*))?\s*(?P<hiding>hiding\s*)?(?P<list>\(.*\))?\s*$",
+    re.S)
+
+
+def parse_list(text: str) -> list[str]:
+    """Names of an import or export list: `(a, B(..), (<>), type C)`."""
+    inner = text.strip()[1:-1]
+    names, depth, cur = [], 0, ""
+    for ch in inner:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            names.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        names.append(cur)
+    out = []
+    for nm in names:
+        nm = nm.strip()
+        nm = re.sub(r"^(type|pattern)\s+", "", nm)
+        head = re.match(r"(\([^)]*\)|[\w'.]+)", nm)
+        if head:
+            out.append(head.group(1).strip("()").strip())
+        sub = re.search(r"\((.*)\)\s*$", nm)
+        if sub and not nm.startswith("("):
+            for s in sub.group(1).split(","):
+                s = s.strip()
+                if s and s != "..":
+                    out.append(s)
+            if ".." in sub.group(1):
+                out.append(head.group(1) + "(..)")
+    return out
+
+
+class Module:
+    def __init__(self, path: str):
+        self.path = path
+        self.src = open(path, encoding="utf-8").read()
+        self.code, self.strings = strip(self.src)
+        self.items = logical_items(self.code)
+        m = re.search(r"^module\s+([\w.]+)\s*(\(.*?\))?\s*where\b", self.code, re.M | re.S)
+        self.name = m.group(1) if m else "Main"
+        self.exports = parse_list(m.group(2)) if m and m.group(2) else None
+        self.export_text = m.group(2) if m else None
+        self.imports = []  # (line, module, qualified, alias, hiding, names or None)
+        for no, text in self.items:
+            if text.startswith("import"):
+                flat = " ".join(text.split())
+                mm = IMPORT_RE.match(flat)
+                if not mm:
+                    self.imports.append((no, "?", False, None, False, None, flat))
+                    continue
+                names = parse_list(mm.group("list")) if mm.group("list") else None
+                self.imports.append((no, mm.group("mod"), bool(mm.group("q1") or mm.group("q2")), mm.group("alias"),
+                                     bool(mm.group("hiding")), names, flat))
+        self.import_lines = set()
+        for no, text in self.items:
+            if text.startswith("import"):
+                self.import_lines.update(range(no, no + text.count("\n") + 1))
+        self.implicit_prelude = not re.search(r"\bNoImplicitPrelude\b", self.code) and \
+            not any(i[1] == "Prelude" for i in self.imports)
+
+    def bindings(self):
+        """(line, top-level binding name or None, text) for each code line."""
+        current = None
+        for no, text in enumerate(self.code.split("\n"), 1):
+            if text and not text[0].isspace():
+                m = re.match(r"([a-z_][\w']*)\b", text)
+                if m and m.group(1) not in ("import", "module", "data", "newtype", "type", "class", "instance",
+                                            "deriving", "infixl", "infixr", "infix", "foreign", "where", "default"):
+                    current = m.group(1)
+                else:
+                    current = None
+            yield no, current, text
+
+
+IDENT = re.compile(r"(?<![\w'])((?:[A-Z][\w']*\.)*[a-zA-Z_][\w']*)")
+
+
+def match_class(profile, name):
+    for entry in profile["modules"]:
+        if fnmatch.fnmatchcase(name, entry["pattern"]):
+            return entry["class"], profile["classes"][entry["class"]]
+    return None, None
+
+
+def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
     errs = []
+    names = {m.name for m in modules}
+    prefix = profile.get("product_prefix", "")
+    secret = secret_closure(profile.get("secret_types", []), modules)
 
-    def err(no, msg):
-        errs.append("%s:%d: [%s] %s" % (path, no, mod, msg))
+    for m in modules:
+        def err(no, rule, msg, m=m):
+            errs.append("%s:%d: [%s] %s: %s" % (m.path, no, m.name, rule, msg))
 
-    spawn = profile.get("spawn")  # "Module.func"
-    signals = set(profile.get("signals", []))
-    in_import = False
-    for no, binding, text in bindings(code):
-        qual = "%s.%s" % (mod, binding)
-        # Import lists name operations without using them.
-        if text.startswith("import "):
-            in_import = True
+        cls, rules = match_class(profile, m.name)
+        if cls is None:
+            err(1, "class", "module %s matches no class of the profile" % m.name)
             continue
-        if in_import and text[:1].isspace():
-            continue
-        in_import = False
-        for ident in IDENT.findall(text):
-            base = ident.rsplit(".", 1)[-1]
-            if ident in UNSAFE or base in ("unsafePerformIO", "unsafeDupablePerformIO", "unsafeInterleaveIO", "unsafeCoerce"):
-                err(no, "unsafe escape %s" % ident)
-            if base in PROCESS_OPS and qual != spawn:
-                err(no, "R2: process start %s outside %s" % (ident, spawn))
-            if base in SHELL_OPS and base != "system" or ident == "shell":
-                err(no, "R2: shell %s" % ident)
-            if base == "system" and ("System.Process" in code or "system" in text.split()):
-                err(no, "R2: shell system")
-            if base in FILE_OPS and not rules.get("files") and not (qual == spawn and base in ("openFile", "openFd", "withFile", "openBinaryFile")):
-                err(no, "R1: file operation %s outside the files module" % ident)
-            if base in SIGNAL_OPS and qual not in signals:
-                err(no, "R3: signal %s outside %s" % (ident, sorted(signals)))
-            if base in GROUP_SIGNAL_OPS:
-                err(no, "R3: signal to a process group %s" % ident)
-            if base in HOME_TMP_OPS:
-                err(no, "R4: home or temporary directory lookup %s" % ident)
-        if re.search(r"\bforeign\s+import\b", text):
-            err(no, "foreign call")
-        if re.search(r"\bsignalProcess\s+\w+\s+(0|\(-1\)|-1)\b", text):
-            err(no, "R3: signal to 0 or -1")
-    for no, s in strings:
-        if ABS_TOOL_PATH.search(s):
-            err(no, "R4: absolute tool path %s" % s)
-        if FIXED_TMP.search(s):
-            err(no, "R4: fixed temporary location %s" % s)
-        if s == NULL_DEVICE:
-            # the one write-open of the null device belongs to R2's function
-            pass
-    if PLATFORM_MARKS.search(code) and not rules.get("platform"):
-        n = code[:PLATFORM_MARKS.search(code).start()].count("\n") + 1
-        err(n, "platform-conditional code outside a module named in the profile")
-    if rules.get("core"):
-        allowed = set(profile.get("core_imports", []))
-        for im in re.findall(r"^import\s+(?:qualified\s+)?([\w.]+)", code, re.M):
-            if im not in allowed:
-                err(1, "core module imports %s" % im)
-        if re.search(r"::[^\n]*\bIO\b", code):
-            err(1, "core module mentions IO in a type")
-    for t in profile.get("secret_types", []):
-        if re.search(r"\bderiving\b[^\n]*\bShow\b", _decl_of(code, t)) or re.search(r"instance\s+Show\s+\(?%s\b" % t, code):
-            err(1, "secret type %s has a Show instance" % t)
-        if re.search(r"instance\s+Exception\s+\(?\w+", code) and re.search(r"\b%s\b" % t, _exception_decls(code)):
-            err(1, "secret type %s appears in an exception type" % t)
+        external = rules.get("external", {})
+        # what each in-scope qualifier or unqualified name maps to, for capability names
+        if m.exports is None and m.name != "Main":
+            err(1, "exports", "no explicit export list")
+        if m.export_text and re.search(r"\bmodule\s+[A-Z]", m.export_text):
+            err(1, "re-export", "export list re-exports a module")
+        cap_imported = set()
+        for (no, mod, qual, alias, hiding, lst, flat) in m.imports:
+            if mod == "?":
+                err(no, "import", "unparsed import: %s" % flat)
+                continue
+            if mod.startswith(prefix + ".") or mod == prefix:
+                allowed = rules.get("product", [])
+                if not any(fnmatch.fnmatchcase(mod, p) for p in allowed):
+                    err(no, "product-import", "%s may not import %s" % (cls, mod))
+                continue
+            if any(mod == f.rstrip(".") or mod.startswith(f) for f in FORBIDDEN_MODULES) and mod not in external:
+                err(no, "forbidden-module", "%s is forbidden" % mod)
+                continue
+            if mod not in external:
+                err(no, "external-import", "%s may not import %s (not on its list)" % (cls, mod))
+                continue
+            grant = external[mod]  # "*" or list of capability kinds granted
+            caps = CAPS.get(mod)
+            if caps is None:
+                continue
+            if lst is None or hiding:
+                if grant != "*":
+                    err(no, "import-list", "%s carries capabilities: import it with an explicit list" % mod)
+                continue
+            for nm in lst:
+                base = nm.split("(")[0]
+                kind = caps.get(base) or caps.get("*")
+                if kind is None:
+                    continue
+                cap_imported.add(base)
+                if grant != "*" and kind not in grant:
+                    err(no, "capability", "%s may not import %s.%s (%s)" % (cls, mod, base, kind))
+        if m.implicit_prelude and "Prelude" in CAPS:
+            grant = external.get("Prelude", [])
+            for no, binding, text in m.bindings():
+                if no in m.import_lines:
+                    continue
+                for ident in IDENT.findall(text):
+                    if "." in ident:
+                        continue
+                    kind = CAPS["Prelude"].get(ident)
+                    if kind and grant != "*" and kind not in grant and not defines(m, ident):
+                        err(no, "prelude-capability", "%s uses Prelude.%s (%s)" % (cls, ident, kind))
+        if m.exports:
+            for e in m.exports:
+                base = e.split("(")[0].split(".")[-1]
+                if base in cap_imported or base in PROCESS_START or base in SIGNAL_SEND:
+                    err(1, "re-export", "exports the capability %s" % base)
+        # Function-level rules.
+        spawn = profile.get("spawn")
+        sig_allowed = set(profile.get("signals", []))
+        for no, binding, text in m.bindings():
+            qual = "%s.%s" % (m.name, binding)
+            if no in m.import_lines:
+                continue
+            for ident in IDENT.findall(text):
+                base = ident.rsplit(".", 1)[-1]
+                if base in UNSAFE:
+                    err(no, "unsafe", ident)
+                if base in PROCESS_START and qual != spawn and not defines(m, base):
+                    err(no, "R2", "process start %s outside %s" % (ident, spawn))
+                if base in SIGNAL_SEND and qual not in sig_allowed and not defines(m, base):
+                    err(no, "R3", "signal %s outside %s" % (ident, sorted(sig_allowed)))
+                if base in GROUP_SIGNAL:
+                    err(no, "R3-group", "signal to a process group: %s" % ident)
+            if re.search(r"\bforeign\s+(import|export)\b", text):
+                err(no, "foreign", "foreign call")
+            if re.search(r"\bsignalProcess\s+\S+\s+\(?\s*(-\s*1|0)\s*\)?(?![\w.])", text):
+                err(no, "R3-target", "signal to 0 or -1")
+            if cls in profile.get("pure_classes", []) and re.search(r"(?<![\w'.])IO(?![\w'])", text):
+                err(no, "core-io", "IO in a core module")
+        # R1: the one write-open outside the files module (the null device) belongs to R2's function.
+        only_in = profile.get("write_open_in", {}).get(m.name)
+        if only_in:
+            write_names = {n for mod in CAPS for n, k in CAPS[mod].items() if k == FILE_WRITE}
+            for no, binding, text in m.bindings():
+                if no in m.import_lines:
+                    continue
+                for ident in IDENT.findall(text):
+                    if ident.rsplit(".", 1)[-1] in write_names and binding != only_in:
+                        err(no, "R1-open", "%s outside %s.%s" % (ident, m.name, only_in))
+        for no, s in m.strings:
+            if ABS_TOOL_PATH.search(s):
+                err(no, "R4-path", "absolute tool path %s" % s)
+            if FIXED_TMP.search(s):
+                err(no, "R4-tmp", "fixed temporary location %s" % s)
+        if m.name not in profile.get("platform_modules", []):
+            if PLATFORM_CPP.search(m.code) or re.search(r"\bLANGUAGE\b[^#]*\bCPP\b", m.code):
+                err(1, "platform", "preprocessor conditional outside the platform modules")
+            if any(i[1] == "System.Info" for i in m.imports):
+                err(1, "platform", "System.Info outside the platform modules")
+        # Secret-bearing types: no Show, never in an exception type.
+        for no, text in m.items:
+            for t in secret:
+                if re.match(r"(data|newtype)\s+%s\b" % re.escape(t), text) and re.search(r"\bderiving\b[^\n]*\bShow\b", text):
+                    err(no, "secret-show", "%s holds secret bytes and derives Show" % t)
+                if re.match(r"instance\s+(\(.*\)\s*=>\s*)?Show\s+\(?\s*%s\b" % re.escape(t), text):
+                    err(no, "secret-show", "%s holds secret bytes and has a Show instance" % t)
+                if re.match(r"deriving\s+(stock\s+|anyclass\s+)?instance\s+.*Show\s+\(?\s*%s\b" % re.escape(t), text):
+                    err(no, "secret-show", "%s holds secret bytes and has a derived Show instance" % t)
+        for no, text in m.items:
+            em = re.match(r"instance\s+(\(.*\)\s*=>\s*)?Exception\s+\(?\s*([A-Z][\w']*)", text)
+            if em and em.group(2) in secret:
+                err(no, "secret-exception", "%s holds secret bytes and is an exception type" % em.group(2))
+    if cabal:
+        text, _ = strip(open(cabal).read().replace("--", "-- "))
+        for no, line in enumerate(open(cabal).read().split("\n"), 1):
+            if re.match(r"\s*if\s", line) and not profile.get("cabal_conditionals_allowed"):
+                errs.append("%s:%d: [cabal] platform: conditional section %r" % (cabal, no, line.strip()))
     return errs
 
 
-def _decl_of(code, t):
-    m = re.search(r"^(data|newtype)\s+%s\b.*?(?=^\S)" % t, code + "\nx", re.M | re.S)
-    return m.group(0) if m else ""
+def defines(m: Module, name: str) -> bool:
+    return any(re.match(r"%s\s*(::|[^=]*=)" % re.escape(name), text) for _, text in m.items)
 
 
-def _exception_decls(code):
-    names = re.findall(r"instance\s+Exception\s+\(?(\w+)", code)
-    return "".join(_decl_of(code, n) for n in names)
+def secret_closure(seeds: list[str], modules: list[Module]) -> set[str]:
+    """The secret types and every type that holds one in a field."""
+    fields: dict[str, set[str]] = {}
+    for m in modules:
+        for _, text in m.items:
+            dm = re.match(r"(data|newtype)\s+([A-Z][\w']*)[^=]*=(.*)", text, re.S)
+            if dm:
+                body = re.sub(r"\bderiving\b.*", "", dm.group(3), flags=re.S)
+                fields[dm.group(2)] = set(re.findall(r"\b([A-Z][\w']*)\b", body))
+    closure = set(seeds)
+    changed = True
+    while changed:
+        changed = False
+        for t, fs in fields.items():
+            if t not in closure and fs & closure:
+                closure.add(t)
+                changed = True
+    return closure
 
 
 def main(argv):
-    profile = json.load(open(argv[1]))
-    errs = []
-    for f in argv[2:]:
-        errs.extend(check_file(f, profile))
+    args = argv[1:]
+    profile = json.load(open(args.pop(0)))
+    cabal = None
+    if args and args[0] == "--cabal":
+        args.pop(0)
+        cabal = args.pop(0)
+    modules = [Module(p) for p in args]
+    errs = check(profile, modules, cabal)
     for e in errs:
         print(e)
-    print("E2: %d file(s), %d violation(s)" % (len(argv) - 2, len(errs)))
+    print("E2: %d module(s), %d violation(s)" % (len(modules), len(errs)))
     return 1 if errs else 0
 
 

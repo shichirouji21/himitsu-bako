@@ -216,7 +216,11 @@ def dangling_identity_link():
     def expect(ctx, obs):
         o = obs[0]
         if ctx.side == "port":
+            # D6: refused, and the link is left alone (the directory step has run).
             E.exit_fail(ctx, o)
+            E.stderr(ctx, o, E.err(b"identity file " + E.goq(ctx.root.pb("store", "identity.txt"))
+                                   + b" is a symbolic link to a missing file; restore its target or remove the link"))
+            E.tree_changes(ctx, o, changed=[rb"store", rb"store/secrets"])
             return
         # The baseline writes the new key through the link.
         E.exit_ok(ctx, o)

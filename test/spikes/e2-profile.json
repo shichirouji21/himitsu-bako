@@ -1,6 +1,19 @@
 {
-  "spawn": "Main.spawn",
-  "signals": [],
-  "modules": {"Main": {}},
-  "secret_types": []
+ "product_prefix": "HimitsuBako",
+ "spawn": "Main.spawn",
+ "signals": [],
+ "write_open_in": {"Main": "spawn"},
+ "pure_classes": [],
+ "platform_modules": [],
+ "secret_types": [],
+ "modules": [{"pattern": "Main", "class": "spike"}],
+ "classes": {
+  "spike": {"external": {
+   "Prelude": ["std-io"], "System.IO": ["std-io", "file-write"], "Data.ByteString": ["std-io", "file-read"],
+   "Data.ByteString.Char8": ["std-io"], "System.Process": "*", "System.Directory": ["file-read"],
+   "System.Environment": ["environment"], "System.Exit": "*", "System.FilePath": "*",
+   "System.Posix.Files": [], "System.Posix.IO": [], "System.Posix.Types": "*",
+   "Control.Concurrent": "*", "Control.Concurrent.QSem": "*", "Control.Exception": "*", "Control.Monad": "*",
+   "Data.List": "*", "Data.Maybe": "*", "Data.Time.Clock": "*", "Data.Time.Clock.POSIX": "*"},
+   "product": []}}
 }

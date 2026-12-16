@@ -1,0 +1,383 @@
+{
+ "product_prefix": "HimitsuBako",
+ "spawn": "HimitsuBako.Shell.Process.spawn",
+ "signals": [
+  "HimitsuBako.Shell.Process.stopChild",
+  "HimitsuBako.Shell.Signals.dieBy"
+ ],
+ "write_open_in": {
+  "HimitsuBako.Shell.Process": "spawn"
+ },
+ "pure_classes": [
+  "core"
+ ],
+ "platform_modules": [
+  "HimitsuBako.App"
+ ],
+ "secret_types": [
+  "Secret",
+  "KeyLine",
+  "Payload"
+ ],
+ "modules": [
+  {
+   "pattern": "HimitsuBako.Core.*",
+   "class": "core"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Files",
+   "class": "files"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Process",
+   "class": "process"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Signals",
+   "class": "signals"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.*",
+   "class": "shell"
+  },
+  {
+   "pattern": "HimitsuBako.App",
+   "class": "app"
+  },
+  {
+   "pattern": "Main",
+   "class": "main"
+  }
+ ],
+ "classes": {
+  "core": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [],
+    "Data.ByteString": [],
+    "Data.ByteString.Char8": []
+   },
+   "product": [
+    "HimitsuBako.Core.*"
+   ]
+  },
+  "files": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": "*",
+    "Data.ByteString": [
+     "std-io",
+     "file-read",
+     "file-write"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Posix.Files": "*",
+    "System.Posix.Files.ByteString": "*",
+    "System.Posix.IO": "*",
+    "System.Posix.IO.ByteString": "*",
+    "System.Posix.Directory": [
+     "file-write"
+    ],
+    "System.Posix.Directory.ByteString": [
+     "file-write"
+    ],
+    "System.Directory": [
+     "file-write",
+     "file-read"
+    ],
+    "System.FilePath": "*",
+    "System.Posix.FilePath": "*",
+    "System.Posix.Unistd": "*"
+   },
+   "product": [
+    "HimitsuBako.Core.*"
+   ]
+  },
+  "process": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": [
+     "std-io"
+    ],
+    "Data.ByteString": [
+     "std-io"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Process": "*",
+    "System.Posix.Signals": [
+     "signal"
+    ],
+    "System.Posix.IO": [
+     "file-write"
+    ],
+    "System.Directory": [
+     "file-read"
+    ],
+    "System.Environment": [
+     "environment"
+    ],
+    "System.Posix.Env.ByteString": [
+     "environment"
+    ]
+   },
+   "product": [
+    "HimitsuBako.Core.*"
+   ]
+  },
+  "signals": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": [
+     "std-io"
+    ],
+    "Data.ByteString": [
+     "std-io"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Posix.Signals": [
+     "signal"
+    ]
+   },
+   "product": [
+    "HimitsuBako.Core.*",
+    "HimitsuBako.Shell.Process"
+   ]
+  },
+  "shell": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": [
+     "std-io"
+    ],
+    "Data.ByteString": [
+     "std-io"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Posix.Files": [],
+    "System.Posix.Files.ByteString": [],
+    "System.FilePath": "*",
+    "System.Posix.User": []
+   },
+   "product": [
+    "HimitsuBako.Core.*",
+    "HimitsuBako.Shell.Process",
+    "HimitsuBako.Shell.Files",
+    "HimitsuBako.Shell.Probe"
+   ]
+  },
+  "app": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": [
+     "std-io"
+    ],
+    "Data.ByteString": [
+     "std-io"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Environment": [
+     "environment"
+    ],
+    "System.Info": "*",
+    "System.Posix.Files": [],
+    "System.FilePath": "*",
+    "System.Posix.Env.ByteString": [
+     "environment"
+    ],
+    "GHC.IO.Encoding": "*"
+   },
+   "product": [
+    "HimitsuBako.*"
+   ]
+  },
+  "main": {
+   "external": {
+    "Prelude": [
+     "std-io"
+    ]
+   },
+   "product": [
+    "HimitsuBako.App"
+   ]
+  }
+ }
+}

@@ -277,6 +277,13 @@ def recipient_link_to_identity():
 
     def expect(ctx, obs):
         o = obs[0]
+        if ctx.side == "port":
+            # W3 / D12: refused before anything is written; the key is untouched.
+            E.exit_fail(ctx, o)
+            E.stderr(ctx, o, E.err(b"recipient file " + E.goq(ctx.root.pb("store", "recipient.txt"))
+                                   + b" is the identity file; remove it and save again"))
+            E.unchanged(ctx, o)
+            return
         E.exit_ok(ctx, o)
         E.stderr(ctx, o, b'Secret name: Saved "newone".\n')
         import hashlib
