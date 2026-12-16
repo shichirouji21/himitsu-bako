@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import random
+import shutil
 import statistics
 import string
 import sys
@@ -115,7 +116,11 @@ def stats(samples: list[float]) -> dict:
 def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRandom) -> dict:
     load_before = os.getloadavg()
     root = sandbox.fresh_root(work, "bench-%04d" % n)
-    sandbox.install_substitutes(root, tools, sandbox.CLIPBOARD_TOOLS)
+    # Instrument variants for ruling (c) of the cp-baseline review: recording
+    # age substitutes in front of the pinned age, and substitute scripts
+    # written anew before every run (as run_scenario does per call).
+    names = tuple(sandbox.CLIPBOARD_TOOLS) + (("age", "age-keygen") if a.age_substitute else ())
+    sandbox.install_substitutes(root, tools, names)
     sandbox.write_config(root, tools, {})
     env = sandbox.base_env(root, tools)
     cwd = root.p("cwd")
@@ -132,6 +137,9 @@ def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRan
     for i in range(a.warmup + a.runs):
         for case in ("found", "missing"):
             reset_sub(root)
+            if a.fresh_substitutes:
+                shutil.rmtree(root.bindir, ignore_errors=True)
+                sandbox.install_substitutes(root, tools, names)
             name = target if case == "found" else MISSING
             inv = runner.Invocation(binary=a.binary, argv=[b"--timeout=0", name], env=env, cwd=cwd, deadline=60)
             t_wall = time.time()
@@ -140,7 +148,7 @@ def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRan
             require(not res.step_failures and not res.pending and not res.leftovers and not res.pipes_held,
                     what + ": processes or pipes outlived the binary", res)
             require(res.stdout == b"", what + ": stdout not empty", res)
-            recs = read_records(root)
+            recs = [r for r in read_records(root) if r["tool"] not in (b"age", b"age-keygen")]
             clip = os.path.join(root.sub, "clipboard")
             if case == "found":
                 require(res.status == ("exit", 0), what + ": status", res)
@@ -197,6 +205,8 @@ def main() -> int:
     ap.add_argument("--runs", type=int, default=15)
     ap.add_argument("--warmup", type=int, default=1)
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--age-substitute", action="store_true", help="recording age substitutes (instrument variant)")
+    ap.add_argument("--fresh-substitutes", action="store_true", help="write the substitutes anew before each run")
     a = ap.parse_args()
 
     with open(a.binary, "rb") as f:
@@ -210,7 +220,8 @@ def main() -> int:
     sizes = [int(s) for s in a.sizes.split(",") if s]
     rng = random.SystemRandom()
     summary = {"machine": MACHINE, "binary": a.binary, "binary_realpath": os.path.realpath(a.binary),
-               "age_dir": a.age_dir, "runs": a.runs, "warmup": a.warmup, "started": time.time(), "sizes": []}
+               "age_dir": a.age_dir, "runs": a.runs, "warmup": a.warmup, "started": time.time(), "sizes": [],
+               "age_substitute": a.age_substitute, "fresh_substitutes": a.fresh_substitutes}
     try:
         for n in sizes:
             summary["sizes"].append(bench_size(n, a, tools, work, rng))
