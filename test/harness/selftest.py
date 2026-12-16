@@ -112,6 +112,14 @@ def main():
     d, used = compare.compare(base, b_obs, [(0, fl)])
     control("a fields allowance covers only its fields",
             sorted((k, c) for k, _, _, c in d) == [("status", 0), ("stderr", None)] and used == {0}, repr(d))
+    # 2c. Universal observations of the port (planted counter-cases).
+    control("GHC exception text is detected (INV-07)",
+            bool(core.ghc_exception_text(b"himitsu-bako: /s/identity.txt: openFile: does not exist (No such file or directory)\n"))
+            and not core.ghc_exception_text(b"Error: open /s/identity.txt: no such file or directory\n"))
+    planted = copy.deepcopy(base)
+    planted["diff"] = dict(planted["diff"], changed=[b"store/identity.txt"])
+    control("a changed identity.txt is detected (W2, E6)",
+            bool(core.identity_touched(planted)) and not core.identity_touched(base))
     try:
         import json as _json
         bad = os.path.join(work, "bad-allowances.json")
@@ -196,7 +204,10 @@ def main():
 
     # 6. The catalogue's own controls hold: SAFE-4 refusals, the leak detector
     #    red on the baseline's temp file, the never-offered fzf line.
-    for n in sorted(k for k, s in cat.items() if "control" in s.tags):
+    # Class-I controls (traces) run in the isolated build, baseline-side
+    # controls here; port-side controls need the port and run with it.
+    for n in sorted(k for k, s in cat.items() if "control" in s.tags and "class_i" not in s.tags
+                    and "baseline" in s.sides):
         r = run(cat[n])
         control("catalogue control " + n, not r.failures and not r.error, repr((r.failures or [r.error])[:1]))
 

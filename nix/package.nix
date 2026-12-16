@@ -42,8 +42,10 @@ let
 in
 pkgs.runCommand "himitsu-bako-2.0.0"
   {
+    pname = "himitsu-bako";
+    version = "2.0.0";
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
-    passthru = { inherit unwrapped executable runtimeDeps; };
+    passthru = { inherit unwrapped executable runtimeDeps; exePath = "/bin/himitsu-bako"; };
     meta = {
       description = "Encrypted clipboard-backed secret storage using age";
       homepage = "https://github.com/shichirouji21/himitsu-bako";

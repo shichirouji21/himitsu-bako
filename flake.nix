@@ -45,9 +45,14 @@
           inherit harness;
           spike = import ./nix/spikes.nix { inherit pkgs; };
           mutants = import ./nix/mutants.nix { inherit pkgs himitsu-bako; };
+          # E3 and E4, opt-in: the baseline is built (and fetched) only here; a
+          # baseline that cannot be built fails this attribute, never skips it.
+          compare = import ./nix/compare.nix { inherit pkgs harness baseline himitsu-bako; };
+          # E9: overlays.default applied to the pinned nixpkgs.
+          overlayed = (import nixpkgs { inherit system; overlays = [ self.overlays.default ]; }).himitsu-bako;
           # Class-I runs (plan section 8): Linux sandboxed builds only.
           classI = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux
-            (import ./nix/class-i.nix { inherit pkgs baseline harness himitsu-bako mutants; });
+            (import ./nix/class-i.nix { inherit pkgs baseline harness himitsu-bako mutants overlayed; });
         };
       }) // {
         overlays.default = final: _prev: {

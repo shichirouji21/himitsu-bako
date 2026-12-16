@@ -7,7 +7,7 @@
 # it started, and leaves its evidence in $out/report.txt (also in the log).
 # The outputs hold random canaries and pids, so `nix build --rebuild` reports
 # a difference by design; a rebuild needs a changed derivation.
-{ pkgs, baseline, harness, himitsu-bako, mutants }:
+{ pkgs, baseline, harness, himitsu-bako, mutants, overlayed }:
 let
   probe = name: script: tools:
     pkgs.runCommand "hb-class-i-${name}"
@@ -98,6 +98,15 @@ in
     echo "traces exit status: $traces; red controls exit status: $red" | tee -a $out/log.txt >&2
     [ "$traces" = 0 ] && [ "$red" = 0 ]
   '';
+
+  # E9 on Linux: the installed wrapper and the overlay's package answer
+  # --version inside the sandbox (their PATH holds the real clipboard tools,
+  # which are class I only); the wrapper's PATH is read from the installed file.
+  packaging = probe "packaging" ../test/class-i/packaging.sh {
+    HB_WRAPPED = "${himitsu-bako}/bin/himitsu-bako";
+    HB_OVERLAYED = "${overlayed}/bin/himitsu-bako";
+    HB_PYTHON = "${harness.python}/bin/python3";
+  };
 
   # Q10: what wl-copy and xclip write while they own the selection.
   q10-wl-copy = probe "q10-wl-copy" ../test/class-i/q10-wl-copy.sh (sway // wl // strace);

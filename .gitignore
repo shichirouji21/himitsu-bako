@@ -1,11 +1,7 @@
-# Compiled binaries
-/himitsu-bako
-/himitsu-bako.exe
-
-# Go build cache and module cache (for `go install` overrides)
-/dist/
+# Build outputs
 /result
 /result-*
+/dist-newstyle/
 
 # Editor and OS noise
 *.swp

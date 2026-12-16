@@ -294,6 +294,23 @@ def store_key_lines(ctx: Ctx, o: dict) -> list[bytes]:
     return keys
 
 
+GHC_TEXT = re.compile(rb"(^|\n)himitsu-bako: |CallStack \(from|\bPrelude\.|Non-exhaustive|<<loop>>|\*\*\* Exception"
+                      rb"|\((No such file or directory|Permission denied|Broken pipe|Invalid argument|Resource busy)\)"
+                      rb"|\b(openFile|hGetLine|hPutBuf|hGetContents|hClose|createProcess|waitForProcess):")
+
+
+def ghc_exception_text(stderr: bytes) -> list[str]:
+    """INV-07: texts of GHC's runtime or base library (an uncaught exception's
+    "prog: " prefix, call stacks, IOError renderings) on the port's stderr."""
+    return [m.group(0).decode("utf-8", "backslashreplace").strip() for m in GHC_TEXT.finditer(stderr)]
+
+
+def identity_touched(o: dict, store_rel: bytes = b"store/identity.txt") -> list[str]:
+    """W2 and E6: a call never changes or removes an existing identity.txt."""
+    d = o["diff"]
+    return ["identity.txt %s" % k for k in ("changed", "removed") if store_rel in d[k]]
+
+
 def canary_forms(secret: bytes) -> list[bytes]:
     forms = [secret, secret.hex().encode(), secret.hex().upper().encode()]
     for pad in range(3):
@@ -378,9 +395,20 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
 
     needles = [("canary", f) for f in canary_forms(ctx.canary)]
     needles += [("key", f) for f in canary_forms(ctx.ident.key_line)]
+    own_key = fixtures.first_key_line(ident_bytes) if ident_bytes else None
+    if own_key and own_key != ctx.ident.key_line:
+        # The store's own key line, when the binary made the identity (E7 (4)).
+        needles += [("store key", f) for f in canary_forms(own_key)]
     # The substitute clipboard and identity.txt are where the value and the key belong.
-    exclude = {os.path.join(store_dir, b"identity.txt"), root.pb("sub", "clipboard")}
-    hits = scan_for(needles, root, {"stdout": result.stdout, "stderr": result.stderr, "tty": result.tty}, exclude)
+    # identity.txt may be a link: whatever it resolves to is where the key is.
+    ident_file = os.path.join(store_dir, b"identity.txt")
+    exclude = {ident_file, os.path.realpath(ident_file), root.pb("sub", "clipboard")}
+    extra = {"stdout": result.stdout, "stderr": result.stderr, "tty": result.tty}
+    for i, p in enumerate(result.pending):
+        # Processes still alive at the binary's exit: their arguments and environment.
+        extra["pending %d argv" % i] = b"\0".join(a.encode("utf-8", "surrogateescape") for a in p.get("argv", []))
+        extra["pending %d env" % i] = b"\0".join(e.encode("utf-8", "surrogateescape") for e in p.get("env", []))
+    hits = scan_for(needles, root, extra, exclude)
 
     obs = {
         "status": list(result.status),
@@ -573,6 +601,12 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 ctx.fail("call %d: processes survived the final kill: %s" % (i, [l["argv"] for l in o["survivors"]]))
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
+            if side == "port":
+                for t in ghc_exception_text(o["stderr"]):
+                    ctx.fail("call %d: GHC exception text on stderr: %r" % (i, t))
+                if "identity_changes" not in sc.tags:
+                    for t in identity_touched(o):
+                        ctx.fail("call %d: %s" % (i, t))
             if side in ("baseline", "port"):
                 # A7, ruling (b): every child the binary starts holds stdin, stdout
                 # and stderr and nothing else (descriptor records in every scenario).
