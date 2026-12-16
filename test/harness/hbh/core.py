@@ -132,6 +132,8 @@ class Call:
     after_exit: Callable | None = None  # harness action once the binary has ended, before settling
     argv0: bytes = b"himitsu-bako"
     trace: bool = False  # run under strace (class I); events in the observation's "_trace"
+    by: str | None = None  # interop scenarios (E4): "baseline" or "port" runs this call
+    before: Callable | None = None  # harness action before the call's own snapshot (E7 (1) locks the world)
 
 
 @dataclass
@@ -437,7 +439,7 @@ def run_aside(ctx: Ctx, call: Call, argv: list[bytes], stdin: bytes = b"", timeo
     environment (SAFE-4 checked again), its own session; the run's SAFE-7
     accounting covers it through the run's markers. Returns status, stdout
     and stderr."""
-    exe = glob.glob(ctx.root.p("sub", "exe", "*"))
+    exe = [p for p in glob.glob(ctx.root.p("sub", "exe", "*")) if os.path.isfile(p)]
     if len(exe) != 1:
         raise RuntimeError("run_aside: expected one staged binary, found %r" % exe)
     env = build_env(ctx, call)
@@ -462,11 +464,11 @@ SUITE_SALT = os.urandom(16)  # one per harness invocation: both sides of a scena
 MACHINE = "darwin" if sys.platform == "darwin" else "linux"
 
 
-def stage_binary(root: Root, binary: str) -> str:
+def stage_binary(root: Root, binary: str, sub: str = "") -> str:
     """The binary under test runs from a copy inside the run root, so that it
     and anything it re-executes (a cleaner) can be recognised by its
     executable path (SAFE-7). Its identity is the content hash."""
-    d = root.p("sub", "exe")
+    d = root.p("sub", "exe", sub) if sub else root.p("sub", "exe")
     os.makedirs(d, mode=0o700, exist_ok=True)
     dest = os.path.join(d, os.path.basename(binary))
     shutil.copyfile(binary, dest)
@@ -494,8 +496,14 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
     observations = []
     error = None
     try:
-        exe = stage_stub(root, tools) if "stub" in sc.tags else stage_binary(root, binary)
-        ctx.notes["binary_sha256"] = sha(open(binary, "rb").read())
+        if isinstance(binary, dict):
+            # E4: both binaries staged; each call names the one that runs it.
+            staged = {k: stage_binary(root, v, sub=k) for k, v in binary.items()}
+            ctx.notes["binary_sha256"] = {k: sha(open(v, "rb").read()) for k, v in binary.items()}
+            exe = None
+        else:
+            exe = stage_stub(root, tools) if "stub" in sc.tags else stage_binary(root, binary)
+            ctx.notes["binary_sha256"] = sha(open(binary, "rb").read())
         sc.setup(ctx)
         for call in sc.calls(ctx):
             shutil.rmtree(root.bindir, ignore_errors=True)
@@ -510,9 +518,17 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                     os.remove(os.path.join(root.sub, d, n))
             if os.path.exists(os.path.join(root.sub, "clipboard.log")):
                 os.remove(os.path.join(root.sub, "clipboard.log"))
+            if call.before is not None:
+                call.before()
             env = build_env(ctx, call)
             before = snapshot.tree(root.b)
-            inv = runner.Invocation(binary=exe, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
+            if isinstance(binary, dict):
+                if call.by not in staged:
+                    raise RuntimeError("interop call without a valid 'by': %r" % call.by)
+                call_exe = staged[call.by]
+            else:
+                call_exe = exe
+            inv = runner.Invocation(binary=call_exe, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
                                     stdin=call.stdin, stdin_path=call.stdin_path, keep_stdin_open=call.keep_stdin_open,
                                     umask=call.umask, tty=call.tty, steps=call.steps, deadline=call.deadline,
                                     allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4,

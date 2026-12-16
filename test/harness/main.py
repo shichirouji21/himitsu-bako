@@ -75,7 +75,7 @@ def main():
         return 0
 
     for b in (a.baseline, a.port, a.spike):
-        if b:
+        if b:  # noqa: SIM102
             with open(b, "rb") as f:
                 if b"makeCWrapper" in f.read():
                     # SAFE-5: a wrapped binary puts real tools ahead of every substitute.
@@ -94,6 +94,9 @@ def main():
         return run_compare(a, sel, tools, work, ident, other)
 
     sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port), ("spike", a.spike)) if b]
+    if a.baseline and a.port:
+        # E4: scenarios that use both binaries, call by call.
+        sides.append(("interop", {"baseline": a.baseline, "port": a.port}))
     jobs = [(s, n, b) for s in sel for n, b in sides if n in s.sides]
     # B1: a run in which nothing ran, or a selected scenario that no given binary can run, fails.
     unrunnable = [s.name for s in sel if not any(n in s.sides for n, _ in sides)]

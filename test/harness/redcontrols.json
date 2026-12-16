@@ -103,6 +103,18 @@
   {
    "scenario": "reveal-fzf-order-and-facts",
    "failure": "fzf process facts"
+  },
+  {
+   "scenario": "q9-real-fzf-reveal",
+   "failure": "."
+  },
+  {
+   "scenario": "q9-real-fzf-delete",
+   "failure": "."
+  },
+  {
+   "scenario": "q9-real-fzf-rename",
+   "failure": "."
   }
  ],
  "w1-remove-before-rename": [
