@@ -62,6 +62,17 @@
         devShells.default = pkgs.mkShell {
           packages = [ pkgs.go pkgs.gopls ] ++ runtimeDeps;
         };
+
+        # Test-only attributes, outside `checks` and `packages`: a plain
+        # `nix flake check` neither builds nor fetches anything here.
+        legacyPackages.hbtest = rec {
+          baseline = import ./nix/baseline.nix { inherit pkgs; };
+          harness = import ./nix/harness.nix { inherit pkgs; };
+          spike = import ./nix/spikes.nix { inherit pkgs; };
+          # Class-I runs (plan section 8): Linux sandboxed builds only.
+          classI = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux
+            (import ./nix/class-i.nix { inherit pkgs baseline harness; });
+        };
       }) // {
         overlays.default = final: _prev: {
           himitsu-bako = mkHimitsuBako final;

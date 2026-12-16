@@ -1,0 +1,420 @@
+"""Scenarios: setup, one or more invocations, a normalized observation, and
+expectations written from the contract (plan section 4), not from the binary.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import stat
+import time
+import traceback
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import fixtures, runner, snapshot
+from .sandbox import (FAKE_DISPLAY, Refusal, Root, Tools, fresh_root, install_substitutes, remove_tree,
+                      set_clipboard, write_config, base_env)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def show(data: bytes) -> str:
+    """Bytes as readable text for reports: printable ASCII kept, others escaped."""
+    return data.decode("ascii", "backslashreplace").encode("ascii", "backslashreplace").decode() \
+        if all(32 <= c < 127 or c in (9, 10) for c in data) else repr(data)[2:-1]
+
+
+# --------------------------------------------------------------- the context
+
+
+class Ctx:
+    """Everything a scenario's setup and expectations may use."""
+
+    def __init__(self, scenario: "Scenario", root: Root, tools: Tools, ident: fixtures.Identity,
+                 other_ident: fixtures.Identity, canary: bytes, side: str):
+        self.scenario = scenario
+        self.root = root
+        self.tools = tools
+        self.ident = ident
+        self.other_ident = other_ident
+        self.canary = canary
+        self.side = side
+        self.failures: list[str] = []
+        self.store = root.p("store")
+        self.secrets = root.p("store", "secrets")
+        self.notes: dict = {}
+
+    # ---- setup helpers
+    def path(self, *parts) -> str:
+        return self.root.p(*parts)
+
+    def make_store(self, identity: bytes | None = None, recipient=True, store=None):
+        store = store or self.store
+        os.makedirs(os.path.join(store, "secrets"), mode=0o700, exist_ok=True)
+        os.chmod(store, 0o700)
+        os.chmod(os.path.join(store, "secrets"), 0o700)
+        if identity is not None:
+            self.write(os.path.join(store, "identity.txt"), identity)
+        if recipient:
+            self.write(os.path.join(store, "recipient.txt"), self.ident.recipient + b"\n")
+
+    def write(self, path: str, data: bytes, mode=0o600):
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, mode)
+
+    def secret(self, name: bytes, value: bytes, token: str, ident: fixtures.Identity | None = None,
+               store=None, armor=False, raw_payload: bytes | None = None) -> str:
+        """Write secrets/secret.<token>.age holding name LF value (or raw_payload)."""
+        store = store or self.store
+        ident = ident or self.ident
+        data = raw_payload if raw_payload is not None else fixtures.payload(name, value)
+        ct = fixtures.encrypt(self.tools, ident.recipient, data, armor=armor)
+        path = os.path.join(store, "secrets", "secret.%s.age" % token if "." not in token else token)
+        self.write(path, ct)
+        return path
+
+    def standard_store(self, names=(b"alpha", b"bravo"), store=None):
+        self.make_store(self.ident.file_bytes, store=store)
+        paths = []
+        for i, n in enumerate(names):
+            paths.append(self.secret(n, self.value(n), "Fixt%04d" % (i + 1), store=store))
+        return paths
+
+    def value(self, name: bytes) -> bytes:
+        """The canary-bearing value of a fixture secret."""
+        return self.canary + b"-" + name.hex().encode()
+
+    def clipboard(self, data: bytes | None):
+        set_clipboard(self.root, data)
+
+    def fail(self, msg: str):
+        self.failures.append(msg)
+
+
+# --------------------------------------------------------------- scenarios
+
+
+@dataclass
+class Call:
+    argv: list[bytes]
+    stdin: bytes | None = b""
+    keep_stdin_open: bool = False
+    env: dict | None = None  # changes: name -> value, or None to remove
+    base_store: bool = True  # SECRET_STORE_DIR = <root>/store
+    with_age: bool = True
+    umask: int = 0o022
+    steps: list = field(default_factory=list)
+    tty: bool = False
+    cwd: str | None = None
+    settle: float = 0.0  # seconds to wait for detached processes to finish
+    deadline: float = 30.0
+    tools: dict = field(default_factory=dict)  # substitute behaviours
+    extra_path: tuple = ()
+    path_override: bytes | None = None  # a literal PATH (callers build it from the root)
+    allow_fzf: bool = False
+    skip_safe4: bool = False
+    subst: tuple | None = None  # substitute names to install (default: all clipboard tools and fzf)
+    after_exit: Callable | None = None  # harness action once the binary has ended, before settling
+    argv0: bytes = b"himitsu-bako"
+
+
+@dataclass
+class Scenario:
+    name: str
+    setup: Callable[[Ctx], None]
+    calls: Callable[[Ctx], list[Call]]
+    expect: Callable[[Ctx, list[dict]], None]
+    tags: tuple = ()
+    sides: tuple = ("baseline", "port")
+    machines: tuple = ("darwin", "linux")
+    note: str = ""
+    expect_port: Callable[[Ctx, list[dict]], None] | None = None
+
+
+# --------------------------------------------------------------- observation
+
+
+def parse_record(path: str) -> dict:
+    rec = {"args": [], "env": [], "sig": {}, "fds": []}
+    with open(path, "rb") as f:
+        for line in f.read().splitlines():
+            parts = line.split(b" ")
+            key = parts[0].decode()
+            if key in ("tool", "script", "cwd"):
+                rec[key] = bytes.fromhex(parts[1].decode()) if len(parts) > 1 else b""
+            elif key == "arg":
+                rec["args"].append(bytes.fromhex(parts[1].decode()) if len(parts) > 1 else b"")
+            elif key == "env":
+                rec["env"].append(bytes.fromhex(parts[1].decode()) if len(parts) > 1 else b"")
+            elif key in ("pid", "ppid", "pgid", "sid"):
+                rec[key] = int(parts[1])
+            elif key == "time":
+                rec["time"] = float(parts[1])
+            elif key == "tty":
+                rec["tty"] = (int(parts[1]), int(parts[2]))
+            elif key == "umask":
+                rec["umask"] = parts[1].decode()
+            elif key == "sig":
+                rec["sig"][int(parts[1])] = (parts[2].decode(), parts[3] == b"1")
+            elif key == "procsig":
+                rec.setdefault("procsig", {})[parts[1].decode().rstrip(":")] = parts[2].decode() if len(parts) > 2 else ""
+            elif key == "fd":
+                rec["fds"].append({"fd": int(parts[1]), "cloexec": parts[2] == b"1", "acc": int(parts[3]),
+                                   "type": parts[4].decode(), "dev": int(parts[5]), "ino": int(parts[6]),
+                                   "path": bytes.fromhex(parts[7].decode()) if len(parts) > 7 else b""})
+    out_path = path + ".out"
+    if os.path.exists(out_path):
+        with open(out_path) as f:
+            rec["outcome"] = json.load(f)
+    return rec
+
+
+def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root: Root, stdio_ids=None) -> dict:
+    """A child record reduced to what both binaries must agree on."""
+    env = dict(e.split(b"=", 1) for e in rec["env"] if b"=" in e)
+    env_delta = sorted(
+        [("+" + k.decode("utf-8", "replace")) for k in env if k not in command_env]
+        + [("-" + k.decode("utf-8", "replace")) for k in command_env if k not in env]
+        + [("~" + k.decode("utf-8", "replace")) for k in env if k in command_env and env[k] != command_env[k]])
+
+    def fdname(f):
+        p = f["path"]
+        known = (stdio_ids or {}).get((f["dev"], f["ino"]))
+        if known:
+            return known
+        if p == b"/dev/null":
+            return "null"
+        if f["type"] in ("fifo", "sock"):
+            return f["type"]
+        if p.startswith(root.b + b"/"):
+            return "root:" + p[len(root.b) + 1:].decode("utf-8", "replace")
+        return f["type"] + ":" + p.decode("utf-8", "replace")
+
+    fds = {f["fd"]: f for f in rec["fds"]}
+    view = {
+        "tool": rec["tool"].decode(),
+        "args": [a.decode("utf-8", "backslashreplace") for a in rec["args"]],
+        "env_delta": env_delta,
+        "stdin": fdname(fds[0]) if 0 in fds else "closed",
+        "stdout": fdname(fds[1]) if 1 in fds else "closed",
+        "stderr": fdname(fds[2]) if 2 in fds else "closed",
+        "extra_fds": sorted(fdname(f) for n, f in fds.items() if n > 2),
+        "parent_is_binary": rec["ppid"] == binary_pid,
+        "session": "binary" if rec["sid"] == binary_pid else ("own" if rec["sid"] == rec["pid"] else "other"),
+        "pgroup": "binary" if rec["pgid"] == binary_pid else ("own" if rec["pgid"] == rec["pid"] else "other"),
+        "tty": bool(rec["tty"][0]),
+        "foreground": rec["tty"][0] == 1 and rec["tty"][1] == rec["pgid"],
+        "ignored": sorted(s for s, (d, _) in rec["sig"].items() if d == "ign"),
+        "blocked": sorted(s for s, (_, b) in rec["sig"].items() if b),
+        "umask": rec.get("umask"),
+    }
+    if "procsig" in rec:
+        view["procsig"] = rec["procsig"]
+    oc = rec.get("outcome", {})
+    for k in ("role", "in_len", "in_sha256", "out_len", "out_sha256", "exit", "lines_hex", "chosen_hex", "call"):
+        if k in oc:
+            view[k] = oc[k]
+    return view
+
+
+def canary_forms(secret: bytes) -> list[bytes]:
+    forms = [secret, secret.hex().encode(), secret.hex().upper().encode()]
+    for pad in range(3):
+        enc = base64.b64encode(b"\0" * pad + secret)
+        # drop the characters that depend on the padding prefix and the tail
+        start = (pad * 4 + 2) // 3 + 1
+        core = enc[start: len(enc) - 4]
+        if len(core) >= 8:
+            forms.append(core)
+    forms.append(repr(secret.decode("latin-1")).encode())
+    return forms
+
+
+def scan_for(needles: list[tuple[str, bytes]], root: Root, extra: dict[str, bytes], exclude: set[bytes]) -> list[str]:
+    hits = []
+    for path in snapshot.files_under(root.b):
+        if path in exclude:
+            continue
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        for label, needle in needles:
+            if needle in data:
+                hits.append("%s in %s" % (label, path[len(root.b):].decode("utf-8", "replace")))
+    for where, data in extra.items():
+        for label, needle in needles:
+            if needle in data:
+                hits.append("%s in %s" % (label, where))
+    return hits
+
+
+def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes], before: dict) -> dict:
+    root = ctx.root
+    after = snapshot.tree(root.b)
+    records = []
+    recdir = os.path.join(root.sub, "records")
+    for name in sorted(os.listdir(recdir)):
+        if name.endswith(".rec"):
+            records.append(parse_record(os.path.join(recdir, name)))
+    records.sort(key=lambda r: r["time"])
+    children = [child_view(r, result.pid, env, root, result.stdio_ids) for r in records]
+
+    clip_path = os.path.join(root.sub, "clipboard")
+    clip = None
+    if os.path.exists(clip_path):
+        with open(clip_path, "rb") as f:
+            clip = f.read()
+    writes = []
+    log = os.path.join(root.sub, "clipboard.log")
+    if os.path.exists(log):
+        with open(log) as f:
+            writes = [json.loads(l) for l in f if l.strip()]
+
+    # Store records recovered by the independent reader.
+    if ctx.notes.get("store_dir"):
+        store_dir = os.fsencode(ctx.notes["store_dir"])
+    elif env.get(b"SECRET_STORE_DIR"):
+        store_dir = os.path.join(os.fsencode(call.cwd or ctx.root.p("cwd")), env[b"SECRET_STORE_DIR"])
+    else:
+        store_dir = os.fsencode(ctx.store)
+    sec = os.path.join(store_dir, b"secrets")
+    ident_bytes = None
+    try:
+        with open(os.path.join(store_dir, b"identity.txt"), "rb") as f:
+            ident_bytes = f.read()
+    except OSError:
+        pass
+    key = fixtures.first_key_line(ident_bytes) if ident_bytes else None
+    recovered = {}
+    try:
+        entries = sorted(n for n in os.listdir(sec) if n.endswith(b".age"))
+        rec = fixtures.recover_all(ctx.tools, key, [os.fsdecode(os.path.join(sec, n)) for n in entries])
+        recovered = {os.fsdecode(os.path.relpath(os.fsencode(p), root.b)): v for p, v in rec.items()}
+    except OSError:
+        pass
+
+    needles = [("canary", f) for f in canary_forms(ctx.canary)]
+    needles += [("key", f) for f in canary_forms(ctx.ident.key_line)]
+    # The substitute clipboard and identity.txt are where the value and the key belong.
+    exclude = {os.path.join(store_dir, b"identity.txt"), root.pb("sub", "clipboard")}
+    hits = scan_for(needles, root, {"stdout": result.stdout, "stderr": result.stderr, "tty": result.tty}, exclude)
+
+    obs = {
+        "status": list(result.status),
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "tty_len": len(result.tty),
+        "tty_tail": result.tty[-1500:],
+        "elapsed": round(result.elapsed, 3),
+        "pipes_held": result.pipes_held,
+        "step_failures": result.step_failures,
+        "clipboard": None if clip is None else {"sha256": sha(clip), "len": len(clip)},
+        "clipboard_writes": [{"len": w["len"], "sha256": w["sha256"]} for w in writes],
+        "tree": after,
+        "diff": snapshot.diff(before, after),
+        "recovered": recovered,
+        "children": children,
+        "pending": result.pending,
+        "leftovers": result.leftovers,
+        "secret_hits": hits,
+        "binary_pid": result.pid,
+    }
+    return obs
+
+
+# --------------------------------------------------------------- running
+
+
+@dataclass
+class Outcome:
+    scenario: str
+    side: str
+    observations: list[dict]
+    failures: list[str]
+    error: str | None
+    seconds: float
+
+
+def build_env(ctx: Ctx, call: Call) -> dict[bytes, bytes]:
+    env = base_env(ctx.root, ctx.tools, with_age=call.with_age, extra_path=call.extra_path, store=call.base_store)
+    if call.path_override is not None:
+        env[b"PATH"] = call.path_override
+    for k, v in (call.env or {}).items():
+        kb = k if isinstance(k, bytes) else k.encode()
+        if v is None:
+            env.pop(kb, None)
+        else:
+            env[kb] = v if isinstance(v, bytes) else v.encode()
+    return env
+
+
+SUITE_SALT = os.urandom(16)  # one per harness invocation: both sides of a scenario share its canary
+
+
+def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
+                 ident: fixtures.Identity, other: fixtures.Identity, keep=False, name_suffix="") -> Outcome:
+    t0 = time.monotonic()
+    root = fresh_root(work, sc.name + name_suffix)
+    canary = b"hbcanary" + hashlib.sha256(sc.name.encode() + SUITE_SALT).hexdigest()[:24].encode()
+    ctx = Ctx(sc, root, tools, ident, other, canary, side)
+    observations = []
+    error = None
+    try:
+        sc.setup(ctx)
+        for call in sc.calls(ctx):
+            import shutil
+            shutil.rmtree(root.bindir, ignore_errors=True)
+            install_substitutes(root, tools, call.subst if call.subst is not None else
+                                ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel", "fzf"))
+            write_config(root, tools, call.tools)
+            for d in ("records", "calls", "holding", "release"):
+                for n in os.listdir(os.path.join(root.sub, d)):
+                    os.remove(os.path.join(root.sub, d, n))
+            if os.path.exists(os.path.join(root.sub, "clipboard.log")):
+                os.remove(os.path.join(root.sub, "clipboard.log"))
+            env = build_env(ctx, call)
+            before = snapshot.tree(root.b)
+            inv = runner.Invocation(binary=binary, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
+                                    stdin=call.stdin, keep_stdin_open=call.keep_stdin_open, umask=call.umask,
+                                    tty=call.tty, steps=call.steps, deadline=call.deadline,
+                                    allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4)
+            try:
+                result = runner.run(inv, root, tools, settle=call.settle, after_exit=call.after_exit)
+            except Refusal as refusal:
+                if "expect_refusal" not in sc.tags:
+                    raise
+                observations.append({"refused": str(refusal)})
+                continue
+            observations.append(observe(ctx, call, result, env, before))
+        expect = sc.expect_port if (side == "port" and sc.expect_port) else sc.expect
+        expect(ctx, observations)
+        for i, o in enumerate(observations):
+            if "refused" in o:
+                continue
+            if o["secret_hits"] and "allow_secret_hits" not in sc.tags:
+                ctx.fail("call %d: secret material found: %s" % (i, o["secret_hits"]))
+            if o["leftovers"] and "allow_leftovers" not in sc.tags:
+                ctx.fail("call %d: processes left behind: %s" % (i, [l["argv"] for l in o["leftovers"]]))
+            if o["step_failures"]:
+                ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
+    except Exception:
+        error = traceback.format_exc()
+    finally:
+        if not keep:
+            try:
+                remove_tree(root.path)
+            except Exception:
+                error = (error or "") + "\nteardown: " + traceback.format_exc()
+    return Outcome(sc.name, side, observations, ctx.failures, error, time.monotonic() - t0)

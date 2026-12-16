@@ -1,0 +1,9 @@
+/home
+/Users
+/root
+/run/user
+/run/current-system
+/etc/profiles
+/usr/bin
+/nix/var/nix/profiles
+/tmp/.X11-unix

@@ -13,3 +13,6 @@
 
 # Local env
 .envrc
+
+# Python bytecode of the test harness
+__pycache__/

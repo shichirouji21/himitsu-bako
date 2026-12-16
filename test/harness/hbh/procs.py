@@ -1,0 +1,224 @@
+"""Read-only views of the process table: which processes exist, and their
+arguments, environment, session, process group and open descriptors.
+
+Linux reads /proc. macOS uses libproc and the KERN_PROCARGS2 sysctl through
+ctypes, so no system tool is started. Only processes of the current user can
+be read; that is all the harness needs.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import os
+import struct
+import sys
+from dataclasses import dataclass, field
+
+IS_DARWIN = sys.platform == "darwin"
+
+
+@dataclass
+class ProcInfo:
+    pid: int
+    ppid: int | None = None
+    pgid: int | None = None
+    sid: int | None = None
+    exe: bytes | None = None
+    argv: list[bytes] = field(default_factory=list)
+    env: list[bytes] = field(default_factory=list)
+    fds: list[tuple[int, str, bytes]] = field(default_factory=list)  # (fd, kind, path)
+    sigblk: int | None = None  # Linux only
+    sigign: int | None = None  # Linux only
+
+    def env_value(self, name: bytes) -> bytes | None:
+        prefix = name + b"="
+        for item in self.env:
+            if item.startswith(prefix):
+                return item[len(prefix):]
+        return None
+
+    def summary(self) -> dict:
+        return {
+            "pid": self.pid,
+            "ppid": self.ppid,
+            "pgid": self.pgid,
+            "sid": self.sid,
+            "exe": _b(self.exe),
+            "argv": [_b(a) for a in self.argv],
+            "fds": [[fd, kind, _b(path)] for fd, kind, path in self.fds],
+        }
+
+
+def _b(value: bytes | None) -> str | None:
+    if value is None:
+        return None
+    return value.decode("utf-8", "backslashreplace")
+
+
+# --------------------------------------------------------------------- Linux
+
+
+def _linux_pids() -> list[int]:
+    return [int(n) for n in os.listdir("/proc") if n.isdigit()]
+
+
+def _linux_info(pid: int) -> ProcInfo | None:
+    base = f"/proc/{pid}"
+    try:
+        with open(f"{base}/stat", "rb") as f:
+            stat = f.read()
+        with open(f"{base}/environ", "rb") as f:
+            env = [e for e in f.read().split(b"\0") if e]
+        with open(f"{base}/cmdline", "rb") as f:
+            argv = [a for a in f.read().split(b"\0")]
+        if argv and argv[-1] == b"":
+            argv.pop()
+    except OSError:
+        return None
+    rest = stat[stat.rfind(b")") + 2:].split()
+    info = ProcInfo(pid=pid, ppid=int(rest[1]), pgid=int(rest[2]), sid=int(rest[3]), argv=argv, env=env)
+    try:
+        info.exe = os.fsencode(os.readlink(f"{base}/exe"))
+    except OSError:
+        pass
+    try:
+        with open(f"{base}/status", "rb") as f:
+            for line in f:
+                if line.startswith(b"SigBlk:"):
+                    info.sigblk = int(line.split()[1], 16)
+                elif line.startswith(b"SigIgn:"):
+                    info.sigign = int(line.split()[1], 16)
+    except OSError:
+        pass
+    try:
+        for name in os.listdir(f"{base}/fd"):
+            try:
+                target = os.fsencode(os.readlink(f"{base}/fd/{name}"))
+            except OSError:
+                continue
+            kind = "pipe" if target.startswith(b"pipe:") else "sock" if target.startswith(b"socket:") else "vnode"
+            info.fds.append((int(name), kind, target))
+        info.fds.sort()
+    except OSError:
+        pass
+    return info
+
+
+# --------------------------------------------------------------------- macOS
+
+_libc = None
+
+
+def _darwin_libc():
+    global _libc
+    if _libc is None:
+        _libc = ctypes.CDLL(ctypes.util.find_library("c") or "/usr/lib/libSystem.B.dylib", use_errno=True)
+    return _libc
+
+
+def _darwin_pids() -> list[int]:
+    libc = _darwin_libc()
+    count = libc.proc_listallpids(None, 0)
+    buf = (ctypes.c_int * (count + 64))()
+    n = libc.proc_listallpids(buf, ctypes.sizeof(buf))
+    return [buf[i] for i in range(n) if buf[i] > 0]
+
+
+_ARGMAX = None
+
+
+def _darwin_procargs(pid: int) -> tuple[bytes, list[bytes], list[bytes]] | None:
+    global _ARGMAX
+    libc = _darwin_libc()
+    if _ARGMAX is None:
+        value = ctypes.c_int()
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        mib = (ctypes.c_int * 2)(1, 8)  # CTL_KERN, KERN_ARGMAX
+        libc.sysctl(mib, 2, ctypes.byref(value), ctypes.byref(size), None, 0)
+        _ARGMAX = value.value
+    buf = ctypes.create_string_buffer(_ARGMAX)
+    size = ctypes.c_size_t(_ARGMAX)
+    mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
+        return None
+    raw = buf.raw[: size.value]
+    argc = struct.unpack("i", raw[:4])[0]
+    rest = raw[4:]
+    end = rest.find(b"\0")
+    exe = rest[:end]
+    rest = rest[end:]
+    rest = rest.lstrip(b"\0")
+    items = rest.split(b"\0")
+    argv = items[:argc]
+    env = []
+    for item in items[argc:]:
+        if item == b"":
+            break
+        env.append(item)
+    return exe, argv, env
+
+
+def _darwin_info(pid: int) -> ProcInfo | None:
+    libc = _darwin_libc()
+    got = _darwin_procargs(pid)
+    if got is None:
+        return None
+    exe, argv, env = got
+    info = ProcInfo(pid=pid, exe=exe, argv=argv, env=env)
+    bsd = ctypes.create_string_buffer(136)
+    if libc.proc_pidinfo(pid, 3, 0, bsd, 136) == 136:  # PROC_PIDTBSDINFO
+        info.ppid = struct.unpack_from("I", bsd.raw, 16)[0]
+    try:
+        info.pgid = os.getpgid(pid)
+        info.sid = os.getsid(pid)
+    except OSError:
+        pass
+    need = libc.proc_pidinfo(pid, 1, 0, None, 0)  # PROC_PIDLISTFDS
+    if need > 0:
+        fdbuf = ctypes.create_string_buffer(need + 8 * 32)
+        got_bytes = libc.proc_pidinfo(pid, 1, 0, fdbuf, len(fdbuf))
+        kinds = {1: "vnode", 2: "sock", 6: "pipe"}
+        for off in range(0, max(got_bytes, 0), 8):
+            fd, ftype = struct.unpack_from("iI", fdbuf.raw, off)
+            path = b""
+            if ftype == 1:
+                vbuf = ctypes.create_string_buffer(1200)
+                # PROC_PIDFDVNODEPATHINFO: struct vnode_fdinfowithpath; the path starts at 176.
+                if libc.proc_pidfdinfo(pid, fd, 2, vbuf, 1200) == 1200:
+                    path = vbuf.raw[176:].split(b"\0", 1)[0]
+            info.fds.append((fd, kinds.get(ftype, f"type{ftype}"), path))
+        info.fds.sort()
+    return info
+
+
+# ------------------------------------------------------------------- portable
+
+
+def all_pids() -> list[int]:
+    return _darwin_pids() if IS_DARWIN else _linux_pids()
+
+
+def info(pid: int) -> ProcInfo | None:
+    try:
+        return _darwin_info(pid) if IS_DARWIN else _linux_info(pid)
+    except Exception:  # a process that vanished while being read
+        return None
+
+
+def marked(markers: list[bytes]) -> list[ProcInfo]:
+    """Every readable process whose environment holds one of the given
+    NAME=VALUE items (or a value under one of the given NAME=PREFIX/ items)."""
+    me = os.getpid()
+    found = []
+    for pid in all_pids():
+        if pid == me:
+            continue
+        p = info(pid)
+        if p is None:
+            continue
+        for item in p.env:
+            if any(item == m or (m.endswith(b"/") and item.startswith(m)) for m in markers):
+                found.append(p)
+                break
+    return found
