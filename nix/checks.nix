@@ -22,7 +22,7 @@ in
     set +e
     ${py} -I -B main.py ${lib.optionalString pkgs.stdenv.isLinux "--class-i"} \
       ${lib.escapeShellArgs harness.toolArgs} \
-      --port ${himitsu-bako.executable}/bin/himitsu-bako --work "$TMPDIR/work" \
+      --port ${himitsu-bako.executable}/bin/himitsu-bako --jobs 4 --work "$TMPDIR/work" \
       --report $out/report.json > $out/log.txt 2>&1
     status=$?
     set -e

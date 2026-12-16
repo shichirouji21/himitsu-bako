@@ -18,10 +18,10 @@ pkgs.runCommand "himitsu-bako-compare" { } ''
   mkdir -p $out
   cd ${harness.src}
   set +e
-  ${py} -I -B main.py ${common} --compare --work "$TMPDIR/cmp" \
+  ${py} -I -B main.py ${common} --compare --jobs 4 --work "$TMPDIR/cmp" \
     --report $out/compare.json > $out/compare.txt 2>&1
   compare=$?
-  ${py} -I -B main.py ${common} --only '^e4-' --work "$TMPDIR/interop" \
+  ${py} -I -B main.py ${common} --only '^e4-' --jobs 4 --work "$TMPDIR/interop" \
     --report $out/interop.json > $out/interop.txt 2>&1
   interop=$?
   set -e

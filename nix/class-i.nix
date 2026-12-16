@@ -60,7 +60,7 @@ in
       cd ${harness.src}
       set +e
       ${harness.python}/bin/python3 -I -B main.py --class-i ${pkgs.lib.escapeShellArgs harness.toolArgs} \
-        --baseline ${baseline.unwrapped}/bin/himitsu-bako --work "$TMPDIR/work" \
+        --baseline ${baseline.unwrapped}/bin/himitsu-bako --jobs 4 --work "$TMPDIR/work" \
         --report $out/report.json > $out/log.txt 2>&1
       status=$?
       set -e
@@ -79,7 +79,7 @@ in
     ${harness.python}/bin/python3 -I -B main.py --class-i ${pkgs.lib.escapeShellArgs harness.toolArgs} \
       --strace ${pkgs.strace}/bin/strace --only '^trace-' \
       --baseline ${baseline.unwrapped}/bin/himitsu-bako --port ${himitsu-bako.executable}/bin/himitsu-bako \
-      --work "$TMPDIR/work" --report $out/report.json > $out/log.txt 2>&1
+      --jobs 4 --work "$TMPDIR/work" --report $out/report.json > $out/log.txt 2>&1
     traces=$?
     ${harness.python}/bin/python3 -I -B redcontrols.py --class-i ${pkgs.lib.escapeShellArgs harness.toolArgs} \
       --strace ${pkgs.strace}/bin/strace --work "$TMPDIR/red" \
