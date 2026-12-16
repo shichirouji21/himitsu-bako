@@ -231,5 +231,14 @@
    "scenario": "cl6-t1-start-fails",
    "failure": "stderr"
   }
+ ],
+ "c2-runtime-signal-handlers": [
+  {
+   "scenario": "lt-signal-at-start-sigint",
+   "failure": "252",
+   "machines": [
+    "linux"
+   ]
+  }
  ]
 }

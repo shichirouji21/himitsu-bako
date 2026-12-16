@@ -1,7 +1,7 @@
 """Timing of the exact-name reveal at several store sizes (cp-baseline item 5).
 
-  python3 -I -B bench.py --rec R --python P --age-dir A --binary BIN --work DIR
-      --out FILE [--sizes 20,100,500] [--runs 15] [--warmup 1] [--keep]
+  python3 -I -B bench.py --rec R --python P --age-dir A --binary [LABEL=]BIN [--binary ...] --work DIR
+      --out FILE [--sizes 20,100,500] [--runs 15] [--warmup 1] [--keep] [--age-version v1.3.1]
 
 Class S: one fresh run root per size (substitutes for the clipboard tools only,
 an environment built from nothing), a synthetic store of N secrets made with
@@ -13,6 +13,11 @@ any surprise stops the benchmark with exit status 1. Times are the runner's
 `elapsed` (start of the binary to its observed exit; the runner polls every
 10 ms). For (a), `to_writer` is the time from just before the start to the
 start of the clipboard writer substitute, read from its record.
+
+Several binaries (EV-12): all run on the same store in the same run, one
+after the other within each round, so that both versions see the same store,
+the same age and the same machine state. The pinned age is asserted: the age
+that resolves on PATH is the given one and reports the given version.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ import random
 import shutil
 import statistics
 import string
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -132,19 +138,20 @@ def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRan
     before = snapshot.tree(root.b)
     want_err_missing = b'Error: secret "' + MISSING + b'" was not found\n'
 
-    samples = {"found": [], "missing": []}
-    to_writer: list[float] = []
+    samples = {lb: {"found": [], "missing": []} for lb, _ in a.binaries}
+    to_writer: dict = {lb: [] for lb, _ in a.binaries}
     for i in range(a.warmup + a.runs):
         for case in ("found", "missing"):
+          for label, binary in a.binaries:
             reset_sub(root)
             if a.fresh_substitutes:
                 shutil.rmtree(root.bindir, ignore_errors=True)
                 sandbox.install_substitutes(root, tools, names)
             name = target if case == "found" else MISSING
-            inv = runner.Invocation(binary=a.binary, argv=[b"--timeout=0", name], env=env, cwd=cwd, deadline=60)
+            inv = runner.Invocation(binary=binary, argv=[b"--timeout=0", name], env=env, cwd=cwd, deadline=60)
             t_wall = time.time()
             res = runner.run(inv, root, tools)
-            what = "size %d %s run %d" % (n, case, i)
+            what = "size %d %s %s run %d" % (n, label, case, i)
             require(not res.step_failures and not res.pending and not res.leftovers and not res.pipes_held,
                     what + ": processes or pipes outlived the binary", res)
             require(res.stdout == b"", what + ": stdout not empty", res)
@@ -160,14 +167,14 @@ def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRan
                 with open(clip, "rb") as f:
                     require(f.read() == values[target], what + ": clipboard does not hold the value")
                 if i >= a.warmup:
-                    to_writer.append(recs[0]["time"] - t_wall)
+                    to_writer[label].append(recs[0]["time"] - t_wall)
             else:
                 require(res.status == ("exit", 1), what + ": status", res)
                 require(res.stderr == want_err_missing, what + ": stderr", res)
                 require(recs == [], what + ": children %r" % [r["tool"] for r in recs])
                 require(not os.path.exists(clip), what + ": clipboard written")
             if i >= a.warmup:
-                samples[case].append(res.elapsed)
+                samples[label][case].append(res.elapsed)
 
     after = snapshot.tree(root.b)
     d = snapshot.diff(before, after)
@@ -181,9 +188,8 @@ def bench_size(n: int, a, tools: sandbox.Tools, work: str, rng: random.SystemRan
         "missing_name": MISSING.decode(),
         "age_on_path": os.fsdecode(age_hit),
         "age_realpath": os.path.realpath(os.fsdecode(age_hit)),
-        "found": stats(samples["found"]),
-        "missing": stats(samples["missing"]),
-        "found_to_writer": stats(to_writer),
+        "by_binary": {lb: {"found": stats(samples[lb]["found"]), "missing": stats(samples[lb]["missing"]),
+                           "found_to_writer": stats(to_writer[lb])} for lb, _ in a.binaries},
         "loadavg_before": [round(x, 2) for x in load_before],
         "loadavg_after": [round(x, 2) for x in os.getloadavg()],
     }
@@ -198,7 +204,8 @@ def main() -> int:
     ap.add_argument("--python", required=True)
     ap.add_argument("--age-dir", required=True)
     ap.add_argument("--fzf-dir", help="unused; accepted for symmetry with main.py")
-    ap.add_argument("--binary", required=True)
+    ap.add_argument("--binary", required=True, action="append", help="[LABEL=]PATH; several run on one store")
+    ap.add_argument("--age-version", default="v1.3.1", help="the pinned age's version, asserted before measuring")
     ap.add_argument("--work", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--sizes", default="20,100,500")
@@ -208,19 +215,33 @@ def main() -> int:
     ap.add_argument("--age-substitute", action="store_true", help="recording age substitutes (instrument variant)")
     ap.add_argument("--fresh-substitutes", action="store_true", help="write the substitutes anew before each run")
     a = ap.parse_args()
+    a.binaries = [tuple(b.split("=", 1)) if "=" in b else ("binary", b) for b in a.binary]
+    if len({lb for lb, _ in a.binaries}) != len(a.binaries):
+        print("each --binary needs its own label")
+        return 2
 
-    with open(a.binary, "rb") as f:
-        if b"makeCWrapper" in f.read():
-            # SAFE-5: a wrapped binary puts real tools ahead of every substitute.
-            print("refusing %s: it is a wrapper, the benchmark runs unwrapped executables only" % a.binary)
-            return 2
+    for _, binary in a.binaries:
+        with open(binary, "rb") as f:
+            if b"makeCWrapper" in f.read():
+                # SAFE-5: a wrapped binary puts real tools ahead of every substitute.
+                print("refusing %s: it is a wrapper, the benchmark runs unwrapped executables only" % binary)
+                return 2
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir)
+    # EV-12: the pinned age, asserted (its own version line, run with an environment built from nothing).
+    age_path = os.path.join(a.age_dir, "age")
+    got = subprocess.run([age_path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, env={}, timeout=30)
+    age_version = got.stdout.decode("utf-8", "replace").strip()
+    if got.returncode != 0 or age_version != a.age_version:
+        print("FAIL the age in %s reports %r (status %d), expected %r" % (a.age_dir, age_version, got.returncode,
+                                                                        a.age_version))
+        return 1
     os.makedirs(a.work, mode=0o700, exist_ok=True)
     work = sandbox.invocation_dir(a.work, 'bench')  # one work directory per invocation
     sizes = [int(s) for s in a.sizes.split(",") if s]
     rng = random.SystemRandom()
-    summary = {"machine": MACHINE, "binary": a.binary, "binary_realpath": os.path.realpath(a.binary),
-               "age_dir": a.age_dir, "runs": a.runs, "warmup": a.warmup, "started": time.time(), "sizes": [],
+    summary = {"machine": MACHINE, "binaries": {lb: {"path": b, "realpath": os.path.realpath(b),
+                                                     "sha256": core.sha(open(b, "rb").read())} for lb, b in a.binaries},
+               "age_dir": a.age_dir, "age_version": age_version, "runs": a.runs, "warmup": a.warmup, "started": time.time(), "sizes": [],
                "age_substitute": a.age_substitute, "fresh_substitutes": a.fresh_substitutes}
     try:
         for n in sizes:
@@ -235,16 +256,19 @@ def main() -> int:
     with open(a.out, "w") as f:
         json.dump(summary, f, indent=1)
 
-    print("machine %s, binary %s, %d runs per case after %d warm-up" % (MACHINE, summary["binary_realpath"], a.runs,
-                                                                         a.warmup))
-    print("%6s %6s  %-8s %9s %9s %9s   %s" % ("size", "files", "case", "median", "min", "max", "name / age on PATH"))
+    print("machine %s, %d runs per case after %d warm-up, one store per size for %s; age %s" % (
+        MACHINE, a.runs, a.warmup, ", ".join("%s %s" % (lb, summary["binaries"][lb]["realpath"]) for lb, _ in a.binaries),
+        age_version))
+    print("%6s %6s  %-9s %-8s %9s %9s %9s   %s" % ("size", "files", "binary", "case", "median", "min", "max",
+                                                   "name / age on PATH"))
     for s in summary["sizes"]:
-        for case, label in (("found", "found"), ("missing", "missing"), ("found_to_writer", "to-writer")):
-            c = s[case]
-            extra = {"found": s["target_name"] + " @ " + s["highest_path"], "missing": s["missing_name"],
-                     "found_to_writer": "(found: start to pbcopy substitute start)"}[case]
-            print("%6d %6d  %-8s %7.1fms %7.1fms %7.1fms   %s" % (s["size"], s["store_files"], label, c["median_ms"],
-                                                                 c["min_ms"], c["max_ms"], extra))
+        for lb, _ in a.binaries:
+            for case, label in (("found", "found"), ("missing", "missing"), ("found_to_writer", "to-writer")):
+                c = s["by_binary"][lb][case]
+                extra = {"found": s["target_name"] + " @ " + s["highest_path"], "missing": s["missing_name"],
+                         "found_to_writer": "(found: start to pbcopy substitute start)"}[case]
+                print("%6d %6d  %-9s %-8s %7.1fms %7.1fms %7.1fms   %s" % (
+                    s["size"], s["store_files"], lb, label, c["median_ms"], c["min_ms"], c["max_ms"], extra))
         print("%6s %6s  age %s -> %s; load %s -> %s" % ("", "", s["age_on_path"], s["age_realpath"],
                                                        s["loadavg_before"], s["loadavg_after"]))
     print("summary written to %s" % a.out)

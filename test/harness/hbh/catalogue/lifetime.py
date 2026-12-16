@@ -12,6 +12,7 @@ records with one or two signals at random delays."""
 import os
 import random
 import signal
+import time
 
 from . import scenario
 from ..core import Call, sha
@@ -117,62 +118,241 @@ for label, argv, stdin, tool, prefix in HELD:
                  calls=calls, expect=expect, sides=PORT, tags=("C2", "A7", "lifetime"))
 
 
-# ------------------------------------------------------------ the seeded random series
+# ------------------------------------------------------------ a signal at the very start
+
+def at_start(sig, runs=40, step_s=0.0001):
+    """The signal sent during start-up, call k at k * 0.1 ms after the launch
+    (0 to 4 ms: before the runtime, while it starts, before and after the
+    program's handlers): it ends by that signal and prints nothing (C2),
+    whatever stage it meets (GHC's runtime has its own SIGINT handler until
+    the program replaces it)."""
+    def kill_after(delay):
+        def fn(pid):
+            end = time.monotonic() + delay
+            while time.monotonic() < end:
+                pass
+            os.kill(pid, int(sig))
+        return fn
+
+    def expect(ctx, obs):
+        for i, o in enumerate(obs):
+            E.status(ctx, o, "signal", int(sig), i)
+            E.stderr(ctx, o, b"", i)
+            E.stdout(ctx, o, b"", i)
+            E.no_pending(ctx, o, i)
+
+    scenario("lt-signal-at-start-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(),
+             calls=[Call([b"--timeout=0", b"alpha"], steps=[Step("call_pid", kill_after(k * step_s))]) for k in range(runs)],
+             expect=expect, sides=PORT, tags=("C2", "lifetime"))
+
+
+for sig in SIGS:
+    at_start(sig)
+
+
+# ------------------------------------------------------------ the seeded random series (L-4)
+#
+# Delays are drawn against this machine's own timing: a "timeline" case first
+# runs its command without a signal (the reference) and draws the signal's
+# moment inside one of the windows that run shows: before the first child,
+# while children start, after the last child started, after the end. The
+# cleaner's short instants are reached from hold points instead, with a
+# random offset: t1 (its start fails), t2 (the handoff, the cleaner stopped
+# as soon as it exists), t4 (the notice seen). Each case's stage is
+# classified from what that run observed (its own children's start times and
+# the moment the signal was sent), not from the window aimed at; the run's
+# summary prints the spread per stage, and a full series in which a stage was
+# never hit fails.
 
 SEED = 20261216
-CASES = 32
-COMMANDS = {
-    # label: (argv, stdin, tools, normal stderr, records after a normal end (None: unchanged))
-    "save-new": ([b"-s"], b"newname\n", {}, b'Secret name: Saved "newname".\n', b"newname"),
-    "save-existing": ([b"-s"], b"s05\n", {}, b'Secret name: Saved "s05".\n', b"s05"),
-    "reveal-name": ([b"--timeout=0", b"s17"], b"", {}, b"", None),
-    "reveal-fzf": ([b"--timeout=0"], b"", {"fzf": {"default": {"do": "select_name", "name_hex": b"s11".hex()}}}, b"", None),
+CASES = 36
+STAGES = ("before-children", "children", "after-last-child", "normal-end",
+          "t1-start-failed", "t2-handoff", "t4-after-notice")
+TIMELINE = {
+    # label: (reference argv, reference stdin, argv, stdin, tools, normal stderr, saved name or None, timeout)
+    "save-new": ([b"-s"], b"refname\n", [b"-s"], b"newname\n", {}, b'Secret name: Saved "newname".\n', b"newname", 0),
+    "save-existing": ([b"-s"], b"s05\n", [b"-s"], b"s05\n", {}, b'Secret name: Saved "s05".\n', b"s05", 0),
+    "reveal-name": ([b"--timeout=0", b"s17"], b"", [b"--timeout=0", b"s17"], b"", {}, b"", None, 0),
+    "reveal-fzf": ([b"--timeout=0"], b"", [b"--timeout=0"], b"",
+                   {"fzf": {"default": {"do": "select_name", "name_hex": b"s11".hex()}}}, b"", None, 0),
+    "reveal-cleaner": ([b"--timeout=2", b"s17"], b"", [b"--timeout=2", b"s17"], b"", {},
+                       b"Clipboard will be cleared in 2s.\n", None, 2),
 }
+NOTICE2 = b"Clipboard will be cleared in 2s.\n"
 
 
-def random_case(i, label, sigs, delays):
-    argv, stdin, tools, normal, saved = COMMANDS[label]
+def send_at(ctx, delay, sigs, gap):
+    """The first step (one step, so that no round of the runner's loop comes
+    between): note the launch, wait `delay`, send the first signal (noting
+    when), and after `gap` the second one if any."""
+    def fn(pid):
+        ctx.notes["t_launch"] = time.monotonic()
+        ctx.notes["launch_wall"] = time.time()
+        t_end = ctx.notes["t_launch"] + delay
+        if t_end - time.monotonic() > 0.002:
+            time.sleep(t_end - time.monotonic() - 0.002)
+        while time.monotonic() < t_end:
+            pass
+        ctx.notes["sig_wall"] = time.time()
+        os.kill(pid, int(sigs[0]))
+        if len(sigs) > 1:
+            time.sleep(gap)
+            os.kill(pid, int(sigs[1]))
+    return fn
+
+
+def own_children(o):
+    return [(t, tool) for t, tool, ours in o["t_children"] if ours]
+
+
+def classify(ctx, o, ref):
+    """The stage a timeline case reached, from its own observation."""
+    if o["status"] == ["exit", 0]:
+        return "normal-end"
+    t_sig = ctx.notes.get("sig_wall", 0) - o["started_wall"]
+    mine = [t for t, _ in own_children(o) if t <= t_sig]
+    if not mine:
+        return "before-children"
+    if len(mine) >= len(own_children(ref)):
+        return "after-last-child"
+    return "children"
+
+
+def common_checks(ctx, o, normal, before, after, warning_ok=False):
+    E.stdout(ctx, o, b"")
+    if o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
+        ctx.fail("status %r: neither a normal end nor the first signal %s" % (o["status"], ctx.notes["first"]))
+    if not normal.startswith(o["stderr"]) and not (warning_ok and o["stderr"].startswith(b"Warning: could not schedule clipboard clear: ")):
+        ctx.fail("stderr %r is not a prefix of the normal output %r" % (o["stderr"], normal))
+    got = recovered_set(o)
+    if got not in (expected_set(before), expected_set(after)):
+        ctx.fail("store after the signal is neither the old one nor the complete new one: %r" % sorted(got))
+    if leftovers_of_ours(ctx, o):
+        ctx.fail("temporary files left: %r" % leftovers_of_ours(ctx, o))
+    if o["stderr"] == NOTICE2:
+        # After the notice the cleaner is detached: it survives and clears (CL2).
+        if not o["clipboard_writes"] or o["clipboard_writes"][-1]["len"] != 0:
+            ctx.fail("the notice was printed but the clipboard was not cleared: %r" % o["clipboard_writes"])
+    else:
+        E.no_pending(ctx, o)
+
+
+def timeline_case(i, label, sigs, window, frac, gap):
+    ref_argv, ref_stdin, argv, stdin, tools, normal, saved, timeout = TIMELINE[label]
 
     def calls(ctx):
-        steps = []
-        for s, d in zip(sigs, delays):
-            steps += [Step("sleep", d, optional=True), Step("signal", int(s), optional=True)]
-        return [Call(argv, stdin=stdin, tools=tools, steps=steps, deadline=60)]
+        ctx.notes["first"] = int(sigs[0])
+        yield Call(ref_argv, stdin=ref_stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0)
+        ref = ctx.observations[-1]
+        kids = [t for t, _ in own_children(ref)]
+        e = ref["elapsed"]
+        c1, cn = (kids[0], kids[-1]) if kids else (e, e)
+        lo, hi = [(0.0, c1), (c1, cn), (cn, e), (e, 1.25 * e)][window]
+        delay = lo + frac * max(0.0, hi - lo)
+        ctx.notes["delay"] = round(delay, 4)
+        yield Call(argv, stdin=stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0,
+                   steps=[Step("call_pid", send_at(ctx, delay, sigs, gap), optional=True)])
+
+    def expect(ctx, obs):
+        ref, o = obs
+        E.exit_ok(ctx, ref, 0)
+        before = {n: ctx.value(n) for n in NAMES}
+        if label == "save-new":
+            before[b"refname"] = ctx.canary + b"-new"
+        if label == "save-existing":
+            before[b"s05"] = ctx.canary + b"-new"
+        after = dict(before)
+        if saved is not None:
+            after[saved] = ctx.canary + b"-new"
+        common_checks(ctx, o, normal, before, after)
+        o["l4_stage"] = classify(ctx, o, ref)
+        kids = own_children(o)
+        o["l4_aim"] = ("window %d of %s, delay %.4f s after launch (launch at +%.4f, signal at +%.4f, first child %s)"
+                       " of a %.4f s reference (first child +%s)" % (
+                           window, label, ctx.notes["delay"], ctx.notes.get("launch_wall", 0) - o["started_wall"],
+                           ctx.notes.get("sig_wall", 0) - o["started_wall"], kids[0][0] if kids else "-",
+                           ref["elapsed"], own_children(ref)[0][0] if own_children(ref) else "-"))
+
+    # Serial: the delays are drawn against this machine's timing, which parallel scenarios would distort.
+    scenario("lt-random-%03d" % i, setup=store24, calls=calls, expect=expect, sides=PORT,
+             tags=("C2", "A7", "lifetime", "random", "serial"),
+             note="%s, window %d, signals %s" % (label, window, [s.name for s in sigs]))
+
+
+def store24_big(ctx):
+    store24(ctx)
+    ctx.secret(b"big", big24(ctx), "Many0099")
+
+
+def big24(ctx):
+    return (ctx.canary * ((16 << 20) // len(ctx.canary) + 1))[:16 << 20]
+
+
+def cleaner_case(i, kind, sig, offset):
+    """t1, t2 and t4 from their hold points, with a random offset."""
+    def calls(ctx):
+        ctx.notes["first"] = int(sig)
+        if kind == "t2-handoff":
+            from .cleaner import resume_cleaner, stop_cleaner
+            return [Call([b"--timeout=30", b"big"], deadline=90, settle=4, after_exit=resume_cleaner(ctx),
+                         steps=[Step("call_pid", stop_cleaner(ctx)), Step("sleep", offset), Step("signal", int(sig))])]
+        if kind == "t4-after-notice":
+            return [Call([b"--timeout=2", b"s17"], deadline=60, settle=7,
+                         steps=[Step("wait_stderr", rb"Clipboard will be cleared"), Step("sleep", offset),
+                                Step("signal", int(sig), optional=True)])]
+
+        def unexecutable():
+            for n in os.listdir(ctx.path("sub", "exe")):
+                if os.path.isfile(ctx.path("sub", "exe", n)):
+                    os.chmod(ctx.path("sub", "exe", n), 0o400)
+        return [Call([b"--timeout=2", b"s17"], deadline=60, settle=3, tools={"pbcopy": {"default": {"hold": "held"}}},
+                     steps=[Step("wait_hold", "held"), Step("call", unexecutable), Step("release", "held"),
+                            Step("sleep", offset), Step("signal", int(sig), optional=True)])]
 
     def expect(ctx, obs):
         o = obs[0]
         before = {n: ctx.value(n) for n in NAMES}
-        after = dict(before)
-        if saved is not None:
-            after[saved] = ctx.canary + b"-new"
-        if o["status"] == ["exit", 0]:
-            E.stderr(ctx, o, normal)
-            E.records(ctx, o, after)
-        elif o["status"] == ["signal", int(sigs[0])]:
-            if not normal.startswith(o["stderr"]):
-                ctx.fail("stderr %r is not a prefix of the normal output %r" % (o["stderr"], normal))
-            # Before the commit's rename the old store; after it the new record, complete.
-            got = recovered_set(o)
-            if got not in (expected_set(before), expected_set(after)):
-                ctx.fail("store after the signal is neither the old one nor the complete new one: %r" % sorted(got))
+        if kind == "t2-handoff":
+            before[b"big"] = big24(ctx)
+        normal = NOTICE2 if kind != "t2-handoff" else b"Clipboard will be cleared in 30s.\n"
+        common_checks(ctx, o, normal, before, before, warning_ok=(kind == "t1-start-failed"))
+        stage = None
+        if kind == "t2-handoff":
+            if not ctx.notes.get("stopped"):
+                ctx.fail("the cleaner was never seen")
+            E.status(ctx, o, "signal", int(sig))
+            E.stderr(ctx, o, b"")
+            if o["leftovers"]:
+                ctx.fail("a cleaner was left: %r" % [p["argv"] for p in o["leftovers"]])
+            stage = "t2-handoff" if ctx.notes.get("stopped") and o["status"] == ["signal", int(sig)] else None
+        elif kind == "t4-after-notice":
+            E.stderr(ctx, o, NOTICE2)
+            stage = "t4-after-notice"
         else:
-            ctx.fail("status %r: neither a normal end nor the first signal %s" % (o["status"], int(sigs[0])))
-        E.stdout(ctx, o, b"")
-        E.no_pending(ctx, o)
-        if leftovers_of_ours(ctx, o):
-            ctx.fail("temporary files left: %r" % leftovers_of_ours(ctx, o))
+            if o["stderr"].startswith(b"Warning: could not schedule clipboard clear: fork/exec "):
+                stage = "t1-start-failed"
+            E.no_pending(ctx, o)
+            if o["stderr"] == NOTICE2:
+                ctx.fail("a notice although the cleaner could not start")
+        o["l4_stage"] = stage or "unclassified"
+        o["l4_aim"] = "%s, offset %.4f s" % (kind, offset)
 
-    scenario("lt-random-%03d" % i, setup=store24, calls=calls, expect=expect, sides=PORT,
-             tags=("C2", "A7", "lifetime", "random"),
-             note="%s, signals %s at %s s" % (label, [s.name for s in sigs], [round(d, 3) for d in delays]))
+    scenario("lt-random-%03d" % i, setup=store24_big if kind == "t2-handoff" else store24, calls=calls,
+             expect=expect, sides=PORT, tags=("C2", "A7", "lifetime", "random", "serial"),
+             note="%s, %s at +%.4f s" % (kind, sig.name, offset))
 
 
 _rng = random.Random(SEED)
-for _i in range(CASES):
-    _label = _rng.choice(sorted(COMMANDS))
+_i = 0
+for _k in range(24):
+    _label = _rng.choice(sorted(TIMELINE))
     _sigs = [_rng.choice(SIGS) for _ in range(_rng.choice((1, 2)))]
-    _delays = [round(_rng.uniform(0.0, 1.2), 3)] + [round(_rng.uniform(0.0, 0.4), 3) for _ in _sigs[1:]]
-    random_case(_i, _label, _sigs, _delays)
+    timeline_case(_i, _label, _sigs, _k % 4, _rng.random(), round(_rng.uniform(0.0, 0.2), 3))
+    _i += 1
+for _kind, _n, _span in (("t1-start-failed", 4, 0.02), ("t2-handoff", 4, 0.3), ("t4-after-notice", 4, 0.005)):
+    for _ in range(_n):
+        cleaner_case(_i, _kind, _rng.choice(SIGS), round(_rng.uniform(0.0, _span), 4))
+        _i += 1
 
 
 # ------------------------------------------------------------ D17: SIGINT or SIGHUP ignored on entry

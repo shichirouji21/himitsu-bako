@@ -131,6 +131,7 @@ def main():
     for side_name, _ in sides:
         failed += c1_counts([r for r in results if r.side == side_name], a.only)
     cl4_report(results)
+    failed += l4_spread(results)
     for name in unrunnable:
         if a.only:
             # Explicitly requested, and no binary given for any of its sides.
@@ -147,6 +148,27 @@ def main():
                 "observations": [{k: v for k, v in o.items() if k != "tree"} for o in r.observations],
             } for r in results]), f, indent=1)
     return 1 if failed else 0
+
+
+def l4_spread(outcomes) -> int:
+    """L-4: the random series' spread over the stages, classified from each
+    case's own observation; with the whole series run, a stage never hit fails."""
+    from hbh.catalogue import lifetime
+    rows = [(r.scenario, o["l4_stage"], o.get("l4_aim", "")) for r in outcomes for o in r.observations if "l4_stage" in o]
+    if not rows:
+        return 0
+    counts = {s: 0 for s in lifetime.STAGES}
+    for _, stage, _ in rows:
+        counts[stage] = counts.get(stage, 0) + 1
+    for name, stage, aim in sorted(rows):
+        print("L-4 %-16s %-18s %s" % (name, stage, aim))
+    print("L-4 spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
+    whole = len({r.scenario for r in outcomes if r.scenario.startswith("lt-random-")}) == lifetime.CASES
+    missing = [s for s in lifetime.STAGES if counts[s] == 0]
+    if whole and (missing or counts.get("unclassified")):
+        print("FAIL L-4: stages never hit: %s; unclassified: %d" % (missing, counts.get("unclassified", 0)))
+        return 1
+    return 0
 
 
 def cl4_report(outcomes):

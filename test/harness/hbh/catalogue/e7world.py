@@ -7,8 +7,9 @@ apply. Save and rename run again with everything but the existing store not
 writable. The baseline is the control: with a positive timeout it needs
 $TMPDIR for its staged copy, so its second run differs.
 
-The cleaner's scenarios join this matrix at cp-cleaner; at cp-store the port
-has no cleaner (a positive timeout prints the interim warning)."""
+Each reveal also runs with --timeout=1: the cleaner, which needs nothing
+writable, clears in both worlds, and D15 never applies to its clear. The
+same matrix runs traced in class I (traces.py, EV-9)."""
 
 import os
 
@@ -70,7 +71,7 @@ def same(ctx, a, b, d15_tool=None):
         ctx.fail("read-only world: tools differ: %r vs %r" % ([view(k) for k in ka], [view(k) for k in kb]))
     for x, y in zip(ka, kb):
         dx, dy = x["env_delta"], y["env_delta"]
-        if x["tool"] == d15_tool and ctx.side == "port":
+        if x["tool"] == d15_tool and ctx.side == "port" and x["parent_is_binary"]:
             # D15 applies in the ordinary world and not in the read-only one.
             if dx != ["~TMPDIR"] or dy != []:
                 ctx.fail("D15: %s environment %r then %r, expected ['~TMPDIR'] then []" % (x["tool"], dx, dy))
@@ -78,7 +79,7 @@ def same(ctx, a, b, d15_tool=None):
             ctx.fail("%s environment %r then %r" % (x["tool"], dx, dy))
 
 
-def reveal(label, subst, writer, route, size):
+def reveal(label, subst, writer, route, size, timeout=0):
     def setup(ctx):
         non_root(ctx)
         ctx.make_store(ctx.ident.file_bytes)
@@ -87,29 +88,38 @@ def reveal(label, subst, writer, route, size):
         ctx.notes["value"] = value
 
     def calls(ctx):
-        argv, tools = ([b"--timeout=0", b"alpha"], {}) if route == "name" else ([b"--timeout=0"], pick(b"alpha"))
+        t = b"--timeout=%d" % timeout
+        argv, tools = ([t, b"alpha"], {}) if route == "name" else ([t], pick(b"alpha"))
         names = subst + (("fzf",) if route == "fzf" else ()) + AGE
-        return [Call(argv, subst=names, tools=tools, deadline=60),
-                Call(argv, subst=names, tools=tools, before=lock(ctx), deadline=60)]
+        settle = timeout + 5 if timeout else 0
+        return [Call(argv, subst=names, tools=tools, deadline=60, settle=settle),
+                Call(argv, subst=names, tools=tools, before=lock(ctx), deadline=60, settle=settle)]
 
     def expect(ctx, obs):
         a, b = obs
         for i, o in enumerate(obs):
             E.exit_ok(ctx, o, i)
-            E.clipboard(ctx, o, ctx.notes["value"], i)
+            E.clipboard(ctx, o, b"" if timeout else ctx.notes["value"], i)
+            E.clipboard_writes(ctx, o, [ctx.notes["value"]] + ([b""] if timeout else []), i)
             E.unchanged(ctx, o, i)
             if not any(k["tool"] == writer for k in kids(o)):
                 ctx.fail("call %d: %s did not run" % (i, writer))
+            if timeout and not any(not k["parent_is_binary"] for k in kids(o)):
+                ctx.fail("call %d: no tool of the cleaner ran" % i)
         same(ctx, a, b, d15_tool="wl-copy")
 
-    scenario("e7-world-reveal-%s-%s-%s" % (label, route, size), setup=setup, calls=calls, expect=expect,
-             tags=("E7",))
+    # With a positive timeout the baseline is the control of its own scenario
+    # (e7-world-control-baseline-timeout: it cannot stage its copy), so these run on the port.
+    suffix = "-cleaner" if timeout else ""
+    scenario("e7-world-reveal-%s-%s-%s%s" % (label, route, size, suffix), setup=setup, calls=calls, expect=expect,
+             tags=("E7",), sides=("port",) if timeout else ("baseline", "port"))
 
 
 for label, subst, writer in BACKENDS:
     for route in ("name", "fzf"):
         for size in ("short", "1mib"):
-            reveal(label, subst, writer, route, size)
+            for timeout in (0, 1):
+                reveal(label, subst, writer, route, size, timeout)
 
 
 def writes_elsewhere_locked(command):

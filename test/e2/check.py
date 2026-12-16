@@ -129,6 +129,8 @@ PROCESS_START = {"createProcess", "createProcess_", "spawnProcess", "spawnComman
                  "readProcessWithExitCode", "readCreateProcess", "readCreateProcessWithExitCode", "callProcess",
                  "callCommand", "system", "rawSystem", "runCommand", "runProcess", "runInteractiveProcess",
                  "runInteractiveCommand", "executeFile", "forkProcess", "withCreateProcess", "shell"}
+SHELL_FORMS = {"shell", "ShellCommand", "callCommand", "spawnCommand", "runCommand", "runInteractiveCommand",
+               "system"}
 SIGNAL_SEND = {"signalProcess", "signalProcessGroup", "raiseSignal", "terminateProcess", "interruptProcessGroupOf"}
 GROUP_SIGNAL = {"signalProcessGroup", "interruptProcessGroupOf"}
 UNSAFE = {"unsafePerformIO", "unsafeInterleaveIO", "unsafeDupablePerformIO", "unsafeCoerce",
@@ -456,7 +458,8 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 err(no, "R3-target", "signal to 0 or -1")
             if cls in profile.get("pure_classes", []) and CORE_IO.search(text):
                 err(no, "core-io", "IO in a core module")
-        # R1: the one write-open outside the files module (the null device) belongs to R2's function.
+        # R1: the one write-open outside the files module (the null device) belongs to R2's function,
+        # and there it names the null device literally (ST-5).
         only_in = profile.get("write_open_in", {}).get(m.name)
         if only_in:
             write_names = {n for mod in CAPS for n, k in CAPS[mod].items() if k == FILE_WRITE}
@@ -466,6 +469,25 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 for ident in IDENT.findall(text):
                     if ident.rsplit(".", 1)[-1] in write_names and binding != only_in:
                         err(no, "R1-open", "%s outside %s.%s" % (ident, m.name, only_in))
+                if binding == only_in:
+                    # Literals are blanked to "" in the code; the n-th one on a line is the n-th of m.strings there.
+                    lits = [t for ln, t in m.strings if ln == no]
+                    for mo in re.finditer(r"(?<![\w.'])((?:[A-Z][\w']*\.)*([a-z_][\w']*))", text):
+                        name = mo.group(2)
+                        if name not in write_names or not re.search(r"open|create|file", name, re.I):
+                            continue
+                        k = text[:mo.end()].count('""')
+                        literal = re.match(r'\s+""', text[mo.end():]) and k < len(lits) and lits[k] == '"/dev/null"'
+                        if not literal:
+                            err(no, "R1-null", "%s in %s.%s does not name \"/dev/null\" literally"
+                                % (mo.group(1), m.name, only_in))
+        # R2: no shell anywhere, the process-starting function included (ST-5).
+        for no, binding, text in m.bindings():
+            if no in m.import_lines:
+                continue
+            for ident in IDENT.findall(text):
+                if ident.rsplit(".", 1)[-1] in SHELL_FORMS:
+                    err(no, "R2-shell", "a shell form %s" % ident)
         for no, s in m.strings:
             if ABS_TOOL_PATH.search(s):
                 err(no, "R4-path", "absolute tool path %s" % s)

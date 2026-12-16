@@ -127,6 +127,45 @@ traced("trace-delete", store_ab, Call([b"-d"], tools=pick(b"bravo")),
        lambda ctx, obs: (E.exit_ok(ctx, obs[0]), check(ctx, obs[0], "delete")))
 
 
+# ------------------------------------------------------------ EV-9: E7 (3) over E7 (1)'s matrix
+
+def e7_matrix():
+    """The reveals E7 (1) names (e7world), traced in the ordinary writable
+    world: each backend, both routes, a short and a 1 MiB value, without and
+    with the cleaner (whose process is in the same trace, under the same
+    rule: nothing but the null device). Save and rename as E7 (1) runs them."""
+    from .e7world import BACKENDS, big
+
+    for label, subst, _writer in BACKENDS:
+        for route in ("name", "fzf"):
+            for size in ("short", "1mib"):
+                for timeout in (0, 1):
+                    def setup(ctx, size=size):
+                        ctx.make_store(ctx.ident.file_bytes)
+                        value = big(ctx) if size == "1mib" else ctx.value(b"alpha")
+                        ctx.secret(b"alpha", value, "Fixt0001")
+                        ctx.notes["value"] = value
+
+                    def expect(ctx, obs, timeout=timeout):
+                        o = obs[0]
+                        E.exit_ok(ctx, o)
+                        E.clipboard_writes(ctx, o, [ctx.notes["value"]] + ([b""] if timeout else []))
+                        check(ctx, o, "reveal")
+                        started = [e for e in o["_trace"] if e["call"] == "execve" and e["ret"] == 0
+                                   and b"--internal-clipboard-cleaner" in e["strings"]]
+                        if timeout and not started:
+                            ctx.fail("the trace holds no start of the cleaner")
+
+                    t = b"--timeout=%d" % timeout
+                    argv, tools = ([t, b"alpha"], {}) if route == "name" else ([t], pick(b"alpha"))
+                    call = Call(argv, tools=tools, settle=timeout + 5 if timeout else 0, deadline=60)
+                    scenario("trace-e7-reveal-%s-%s-%s%s" % (label, route, size, "-cleaner" if timeout else ""),
+                             setup=setup, calls=[call], expect=expect, sides=("port",), tags=TAGS + ("E7",))
+                    call.subst, call.trace = subst + (("fzf",) if route == "fzf" else ()), True
+
+
+e7_matrix()
+
 # ------------------------------------------------------------ controls on the baseline
 
 def expect_red(kind, pattern, w2=False):

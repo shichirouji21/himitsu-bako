@@ -249,6 +249,25 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
     return view
 
 
+def pending_cleaner_problems(o: dict, ctx: "Ctx") -> list[str]:
+    """E7 (2) for the port's cleaner in every scenario, from the operating
+    system: a pending copy of the binary has exactly the vector the design
+    names (the running executable's path, then the hidden argument) and the
+    command's own environment, byte for byte."""
+    exe = [os.fsencode(p) for p in glob.glob(ctx.root.p("sub", "exe", "*")) if os.path.isfile(p)]
+    exes = {e.decode("utf-8", "backslashreplace") for e in exe}
+    probs = []
+    for p in o["pending"]:
+        if p.get("exe") not in exes and not (p["argv"] and p["argv"][0] in exes):
+            continue
+        if p["argv"][1:] != ["--internal-clipboard-cleaner"] or p["argv"][0] not in exes:
+            probs.append("a pending copy of the binary with the vector %r" % p["argv"])
+        if sorted(p["env"]) != sorted(o["command_env"]):
+            probs.append("the pending cleaner's environment differs from the command's: %r"
+                         % sorted(set(p["env"]) ^ set(o["command_env"]))[:6])
+    return probs
+
+
 AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
 
 
@@ -438,6 +457,10 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
         "leftovers": result.leftovers,
         "survivors": result.survivors,
         "clipboard_write_times": [round(w["t"] - result.ended_wall, 3) for w in writes],
+        # When each child started, counted from the binary's start (L-4's stage windows); not compared.
+        "t_children": sorted((round(r["time"] - (result.ended_wall - result.elapsed), 4), r["tool"].decode(),
+                              r.get("ppid") == result.pid) for r in records if "time" in r),
+        "started_wall": round(result.ended_wall - result.elapsed, 4),
         "secret_hits": hits,
         "binary_pid": result.pid,
     }
@@ -531,6 +554,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
     canary = b"hbcanary" + hashlib.sha256(sc.name.encode() + SUITE_SALT).hexdigest()[:24].encode()
     ctx = Ctx(sc, root, tools, ident, other, canary, side)
     observations = []
+    ctx.observations = observations  # a call list built lazily may look at the calls before it (L-4)
     error = None
     try:
         if isinstance(binary, dict):
@@ -619,6 +643,8 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
             if side == "port":
+                for t in pending_cleaner_problems(o, ctx):
+                    ctx.fail("call %d: %s" % (i, t))
                 for t in ghc_exception_text(o["stderr"]):
                     ctx.fail("call %d: GHC exception text on stderr: %r" % (i, t))
                 if "identity_changes" not in sc.tags:
