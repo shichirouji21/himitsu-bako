@@ -332,11 +332,19 @@ def path_gone(name, path_value, argv, stdin, message, children=()):
     scenario(name, setup=setup, calls=calls, expect=expect, tags=("class_i", "D2"), machines=("linux",))
 
 
-path_gone("classi-path-unset-reveal", None, [b"--timeout=0", b"alpha"], b"", lambda ctx: E.NO_WRITER[ctx.side])
-path_gone("classi-path-empty-reveal", "", [b"--timeout=0", b"alpha"], b"", lambda ctx: E.NO_WRITER[ctx.side])
-path_gone("classi-path-unset-save", None, [b"-s"], b"x\n", lambda ctx: b"Secret name: " + E.NO_READER[ctx.side])
+# D9: without a PATH the port finds no age, and says so where the command first
+# needs it (a reveal before its decryption, a save before its prompt); the
+# baseline decrypts in-process and fails later on the clipboard tool.
+AGE_MISSING = E.err(b"age is not installed. Install age, for example: brew install age, apt install age, or dnf install age")
+path_gone("classi-path-unset-reveal", None, [b"--timeout=0", b"alpha"], b"",
+          lambda ctx: E.NO_WRITER[ctx.side] if ctx.side == "baseline" else AGE_MISSING)
+path_gone("classi-path-empty-reveal", "", [b"--timeout=0", b"alpha"], b"",
+          lambda ctx: E.NO_WRITER[ctx.side] if ctx.side == "baseline" else AGE_MISSING)
+path_gone("classi-path-unset-save", None, [b"-s"], b"x\n",
+          lambda ctx: b"Secret name: " + E.NO_READER[ctx.side] if ctx.side == "baseline" else AGE_MISSING)
 path_gone("classi-path-unset-fzf", None, [b"--timeout=0"], b"", lambda ctx: E.FZF_MISSING)
-path_gone("classi-path-colon-only", ":", [b"--timeout=0", b"alpha"], b"", lambda ctx: E.NO_WRITER[ctx.side])
+path_gone("classi-path-colon-only", ":", [b"--timeout=0", b"alpha"], b"",
+          lambda ctx: E.NO_WRITER[ctx.side] if ctx.side == "baseline" else AGE_MISSING)
 
 
 def home_gone(name, env, status, message=None, store_rel=None):

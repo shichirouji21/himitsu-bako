@@ -68,7 +68,8 @@ def main():
            if (not a.only or any(re.search(p, s.name) for p in a.only))
            and not any(re.search(p, s.name) for p in a.skip)
            and MACHINE in s.machines
-           and ("class_i" not in s.tags or a.class_i)]
+           and ("class_i" not in s.tags or a.class_i)
+           and ("trace" not in s.tags or a.strace)]  # traced scenarios run where strace is given
     if a.list:
         for s in sel:
             print(s.name, ",".join(s.tags))

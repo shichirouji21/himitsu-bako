@@ -117,5 +117,11 @@
     "~TMPDIR"
    ]
   }
+ },
+ {
+  "row": "D9",
+  "scenario": "^classi-path-(unset-reveal|empty-reveal|unset-save|colon-only)$",
+  "why": "PATH unset, empty or ':' (class I): the port finds no age and says so where the command first needs it; the baseline decrypts in-process and fails on the clipboard tool; the scenario states both outcomes",
+  "fields": "stderr"
  }
 ]
