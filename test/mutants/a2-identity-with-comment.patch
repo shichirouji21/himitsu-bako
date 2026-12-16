@@ -1,0 +1,13 @@
+diff --git a/src/HimitsuBako/Shell/Age.hs b/src/HimitsuBako/Shell/Age.hs
+index b8f0db0..6198abb 100644
+--- a/src/HimitsuBako/Shell/Age.hs
++++ b/src/HimitsuBako/Shell/Age.hs
+@@ -76,7 +76,7 @@ decryptRecord sp tools key path = do
+     Left (True, e) -> pure (DecryptUnreadable (renderOsError e))
+     Left (False, e) -> pure (DecryptFailure (renderOsError e))
+     Right () -> do
+-      r <- runTool sp (agePath tools) (map BC.pack ["-d", "-i", "-", "--"] ++ [path]) (keyLineBytes key <> BC.pack "\n")
++      r <- runTool sp (agePath tools) (map BC.pack ["-d", "-i", "-", "--"] ++ [path]) (BC.pack "# created by himitsu-bako\n" <> keyLineBytes key <> BC.pack "\n")
+       pure $ case r of
+         Left why -> DecryptFailure why
+         -- A payload that fails C5 is unreadable for discovery (see `outcome`);

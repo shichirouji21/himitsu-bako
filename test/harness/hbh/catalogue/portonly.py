@@ -490,3 +490,34 @@ def a6_bound(n=24, bound=8):
 
 
 a6_bound()
+
+
+# ------------------------------------------------------------ E13: descriptors with many records
+
+def descriptors_many(n=500):
+    """Ruling (b) of the cp-baseline review: with 500 records, every child
+    (every age child of the port's discovery, the clipboard writer) holds its
+    three standard descriptors and nothing else; the universal check of every
+    scenario applies, and this one asserts that the children were there."""
+    def setup(ctx):
+        ctx.make_store(ctx.ident.file_bytes)
+        for i in range(n):
+            ctx.secret(b"m%03d" % i, ctx.value(b"m%03d" % i), "Many%04d" % i)
+
+    def expect(ctx, obs):
+        o = obs[0]
+        E.exit_ok(ctx, o)
+        E.clipboard(ctx, o, ctx.value(b"m499"))
+        ages = [c for c in o["children"] if c["tool"] == "age"]
+        want = n + 1 if ctx.side == "port" else 0
+        if len(ages) != want:
+            ctx.fail("%d age children recorded, expected %d" % (len(ages), want))
+        if any(c["extra_fds"] for c in o["children"]):
+            ctx.fail("children with extra descriptors: %r" % [(c["tool"], c["extra_fds"]) for c in o["children"]
+                                                               if c["extra_fds"]][:5])
+
+    scenario("e13-descriptors-%d-records" % n, setup=setup,
+             calls=[Call([b"--timeout=0", b"m499"], deadline=120)], expect=expect, tags=("E13", "A7"))
+
+
+descriptors_many()

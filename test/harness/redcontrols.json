@@ -1,0 +1,127 @@
+{
+ "_doc": "Red controls (plan section 10): each mutant build in test/mutants must make every listed scenario fail, with a failure matching the pattern. 'machines' limits an entry; 'class_i' entries run in the isolated build only. The real executable passes the same scenarios in the ordinary runs.",
+ "w1-no-cleanup-on-signal": [
+  {
+   "scenario": "e5-save-sigterm-held-at-verify",
+   "failure": "temporary files left"
+  },
+  {
+   "scenario": "e5-save-sigint-held-at-verify",
+   "failure": "temporary files left"
+  },
+  {
+   "scenario": "e5-rename-sigterm-held-at-verify",
+   "failure": "temporary files left"
+  }
+ ],
+ "p1-no-verify": [
+  {
+   "scenario": "e5-save-encrypt-other-payload",
+   "failure": "status \\['exit', 0\\]"
+  },
+  {
+   "scenario": "e5-save-encrypt-garbage",
+   "failure": "status \\['exit', 0\\]"
+  },
+  {
+   "scenario": "e5-rename-encrypt-other-payload",
+   "failure": "status \\['exit', 0\\]"
+  }
+ ],
+ "w2-truncate-identity": [
+  {
+   "scenario": "e6-race-first-held-at-generate",
+   "failure": "recovered|unreadable records"
+  },
+  {
+   "scenario": "trace-first-save",
+   "failure": "W2: openat touches identity\\.txt",
+   "class_i": true
+  }
+ ],
+ "d16-no-second-look": [
+  {
+   "scenario": "d16-duplicate-renamed-before-second-look",
+   "failure": "recovered|removed"
+  },
+  {
+   "scenario": "d16-second-look-tool-failure",
+   "failure": "removed"
+  },
+  {
+   "scenario": "d16-second-look-killed",
+   "failure": "removed"
+  },
+  {
+   "scenario": "d16-second-look-unreadable",
+   "failure": "removed"
+  }
+ ],
+ "a6-unbounded": [
+  {
+   "scenario": "a6-bound-of-live-children",
+   "failure": "alive at once"
+  }
+ ],
+ "a2-identity-with-comment": [
+  {
+   "scenario": "smoke-reveal-by-name",
+   "failure": "no first key line of the store"
+  },
+  {
+   "scenario": "rename-basic",
+   "failure": "no first key line of the store"
+  }
+ ],
+ "e7-age-env": [
+  {
+   "scenario": "smoke-reveal-by-name",
+   "failure": "environment differs from the command's"
+  },
+  {
+   "scenario": "smoke-save-new-store",
+   "failure": "environment differs from the command's"
+  }
+ ],
+ "a7-no-cloexec-pass": [
+  {
+   "scenario": "smoke-reveal-by-name",
+   "failure": "inherited extra descriptors",
+   "machines": [
+    "linux"
+   ]
+  },
+  {
+   "scenario": "e13-descriptors-500-records",
+   "failure": "extra descriptors",
+   "machines": [
+    "linux"
+   ]
+  }
+ ],
+ "c9-fzf-own-session": [
+  {
+   "scenario": "reveal-fzf-order-and-facts",
+   "failure": "fzf process facts"
+  }
+ ],
+ "w1-remove-before-rename": [
+  {
+   "scenario": "trace-save-overwrite",
+   "failure": "W1: unlink(at)? touches the target",
+   "class_i": true
+  },
+  {
+   "scenario": "trace-rename",
+   "failure": "W1: unlink(at)? touches the target",
+   "class_i": true
+  }
+ ],
+ "w2-check-then-rename": [
+  {
+   "scenario": "trace-first-save",
+   "failure": "W2: (0 publications|rename\\w* touches identity)",
+   "class_i": true
+  }
+ ]
+}

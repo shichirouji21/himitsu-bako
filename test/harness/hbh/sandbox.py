@@ -38,6 +38,7 @@ class Tools:
     python: str  # interpreter for the behaviours
     age_dir: str  # bin directory of the pinned age
     fzf_dir: str | None = None  # bin directory of the pinned fzf (pty tests only)
+    strace: str | None = None  # strace, for traced runs (class I only)
     subst: str = field(default_factory=lambda: os.path.join(os.path.dirname(os.path.abspath(__file__)), "subst.py"))
 
     def real_age(self) -> str:

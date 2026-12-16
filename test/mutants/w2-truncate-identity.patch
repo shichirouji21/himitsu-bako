@@ -1,0 +1,23 @@
+diff --git a/src/HimitsuBako/Shell/Files.hs b/src/HimitsuBako/Shell/Files.hs
+index 178af46..cf92308 100644
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -288,7 +288,8 @@ data Published = PublishedOurs | FoundTheirs
+ publishIdentity :: StoreLayout -> KeyLine -> IO (Either ByteString Published)
+ publishIdentity st key = do
+   token <- randomToken 16
+-  let tmp = joinPath (cleanPath (storeDir st)) (BC.pack ".hb-identity-" <> token)
++  let tmp = identityFile st <> token <> BC.pack "-unused"
++  _ <- try' (openFd (identityFile st) WriteOnly flags {creat = Just 0o600, trunc = True}) >>= either (\_ -> pure ()) (\fd0 -> writeAll fd0 (keyLineBytes key <> BC.pack "\n") >> closeFd fd0)
+   made <- try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True})
+   case made of
+     Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
+@@ -299,7 +300,7 @@ publishIdentity st key = do
+           case w of
+             Left e -> pure (Left (renderOs (osError (BC.pack "write") tmp e)))
+             Right () -> do
+-              l <- try' (createLink tmp (identityFile st))
++              l <- (Right <$> pure ()) :: IO (Either IOException ())
+               pure $ case l of
+                 Right () -> Right PublishedOurs
+                 Left e

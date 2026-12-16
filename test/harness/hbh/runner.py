@@ -22,7 +22,7 @@ import termios
 import time
 from dataclasses import dataclass, field
 
-from . import procs
+from . import procs, trace
 from .sandbox import Root, Tools, require_class_i, safe4_check
 
 
@@ -50,6 +50,7 @@ class Invocation:
     drain_after_exit: float = 1.0
     allow_fzf: bool = False  # pinned fzf on PATH (pty tests)
     skip_safe4: bool = False  # class I only, after SAFE-9 passed in this process
+    trace: str | None = None  # write a system-call trace here (class I only)
 
 
 @dataclass
@@ -108,11 +109,19 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         if fd is not None:
             st = os.fstat(fd)
             stdio_ids[(st.st_dev, st.st_ino)] = "binary-" + label
+    argv, executable = [inv.argv0] + inv.argv, inv.binary
+    if inv.trace:
+        # strace leads the session; the binary under test is its child (E5-E7 traces).
+        require_class_i("a traced run")
+        if not tools.strace:
+            raise RuntimeError("a traced run needs --strace")
+        argv = trace.strace_argv(tools.strace, inv.trace) + [inv.binary] + inv.argv
+        executable = tools.strace
     started = time.monotonic()
     try:
         proc = subprocess.Popen(
-            [inv.argv0] + inv.argv,
-            executable=inv.binary,
+            argv,
+            executable=executable,
             stdin=stdin_arg,
             stdout=out_w,
             stderr=err_w,

@@ -1,0 +1,13 @@
+diff --git a/src/HimitsuBako/Shell/Process.hs b/src/HimitsuBako/Shell/Process.hs
+index f8bf898..ba898f6 100644
+--- a/src/HimitsuBako/Shell/Process.hs
++++ b/src/HimitsuBako/Shell/Process.hs
+@@ -109,7 +109,7 @@ spawn sp exe args override i o e newSession
+                 , env = env
+                 }
+         withMVar (spLock sp) $ \_ -> mask_ $ do
+-          marked <- cloexecAll
++          marked <- pure (Right ()) :: IO (Either ByteString ())
+           case marked of
+             Left why -> pure (Left why)
+             Right () -> do

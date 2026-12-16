@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--python", required=True)
     ap.add_argument("--age-dir", required=True)
     ap.add_argument("--fzf-dir")
+    ap.add_argument("--strace", help="strace, for traced scenarios (class I only)")
     ap.add_argument("--baseline")
     ap.add_argument("--port")
     ap.add_argument("--spike", help="the throwaway spike program (scenarios tagged spike)")
@@ -80,7 +81,7 @@ def main():
                     # SAFE-5: a wrapped binary puts real tools ahead of every substitute.
                     print("refusing %s: it is a wrapper, the harness runs unwrapped executables only" % b)
                     return 2
-    tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir, fzf_dir=a.fzf_dir)
+    tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir, fzf_dir=a.fzf_dir, strace=a.strace)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
     work = os.path.realpath(a.work)
     ident = fixtures.new_identity(tools)

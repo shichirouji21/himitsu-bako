@@ -44,9 +44,10 @@
           baseline = import ./nix/baseline.nix { inherit pkgs; };
           inherit harness;
           spike = import ./nix/spikes.nix { inherit pkgs; };
+          mutants = import ./nix/mutants.nix { inherit pkgs himitsu-bako; };
           # Class-I runs (plan section 8): Linux sandboxed builds only.
           classI = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux
-            (import ./nix/class-i.nix { inherit pkgs baseline harness; });
+            (import ./nix/class-i.nix { inherit pkgs baseline harness himitsu-bako mutants; });
         };
       }) // {
         overlays.default = final: _prev: {

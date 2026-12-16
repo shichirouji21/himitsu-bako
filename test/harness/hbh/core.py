@@ -131,6 +131,7 @@ class Call:
     stdin_path: str | None = None  # a path opened read-only as the binary's stdin
     after_exit: Callable | None = None  # harness action once the binary has ended, before settling
     argv0: bytes = b"himitsu-bako"
+    trace: bool = False  # run under strace (class I); events in the observation's "_trace"
 
 
 @dataclass
@@ -514,7 +515,10 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             inv = runner.Invocation(binary=exe, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
                                     stdin=call.stdin, stdin_path=call.stdin_path, keep_stdin_open=call.keep_stdin_open,
                                     umask=call.umask, tty=call.tty, steps=call.steps, deadline=call.deadline,
-                                    allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4)
+                                    allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4,
+                                    trace=root.p("sub", "trace.txt") if call.trace else None)
+            if call.trace and os.path.exists(root.p("sub", "trace.txt")):
+                os.remove(root.p("sub", "trace.txt"))
             try:
                 result = runner.run(inv, root, tools, settle=call.settle, after_exit=call.after_exit)
             except Refusal as refusal:
@@ -523,7 +527,17 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 ran = [n for n in os.listdir(os.path.join(root.sub, "records")) if n.endswith(".rec")]
                 observations.append({"refused": str(refusal), "refused_clause": refusal.clause, "records": len(ran)})
                 continue
-            observations.append(observe(ctx, call, result, env, before))
+            o = observe(ctx, call, result, env, before)
+            if call.trace:
+                from . import trace as tr
+                o["_trace"] = tr.load(root.p("sub", "trace.txt"))
+                # Evidence that the trace covers each program: events per program.
+                counts: dict = {}
+                for e in o["_trace"]:
+                    k = os.path.basename(e["prog"] or b"?").decode("utf-8", "backslashreplace")
+                    counts[k] = counts.get(k, 0) + 1
+                o["trace_summary"] = counts
+            observations.append(o)
         expect = sc.expect_port if (side == "port" and sc.expect_port) else sc.expect
         expect(ctx, observations)
         if "expect_refusal" in sc.tags:
@@ -543,6 +557,12 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 ctx.fail("call %d: processes survived the final kill: %s" % (i, [l["argv"] for l in o["survivors"]]))
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
+            if side in ("baseline", "port"):
+                # A7, ruling (b): every child the binary starts holds stdin, stdout
+                # and stderr and nothing else (descriptor records in every scenario).
+                for c in o["children"]:
+                    if c["parent_is_binary"] and c["extra_fds"]:
+                        ctx.fail("call %d: %s inherited extra descriptors %r" % (i, c["tool"], c["extra_fds"]))
             keys = None
             for c in o["children"]:
                 if c["tool"] in ("age", "age-keygen"):
@@ -552,6 +572,8 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
     except Exception:
         error = traceback.format_exc()
     finally:
+        for o in observations:
+            o.pop("_trace", None)  # parsed traces stay out of reports
         if not keep:
             for d in [root.path] + ctx.extra_dirs:
                 try:

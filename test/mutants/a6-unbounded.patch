@@ -1,0 +1,13 @@
+diff --git a/src/HimitsuBako/App.hs b/src/HimitsuBako/App.hs
+index 3712ac4..9115177 100644
+--- a/src/HimitsuBako/App.hs
++++ b/src/HimitsuBako/App.hs
+@@ -94,7 +94,7 @@ data Ctx = Ctx
+ 
+ -- | Discovery runs at most this many age processes at once (A6).
+ discoveryBound :: Int
+-discoveryBound = 8
++discoveryBound = 100000
+ 
+ data Ending = Done | ShowHelp
+ 

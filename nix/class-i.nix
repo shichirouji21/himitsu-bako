@@ -7,7 +7,7 @@
 # it started, and leaves its evidence in $out/report.txt (also in the log).
 # The outputs hold random canaries and pids, so `nix build --rebuild` reports
 # a difference by design; a rebuild needs a changed derivation.
-{ pkgs, baseline, harness }:
+{ pkgs, baseline, harness, himitsu-bako, mutants }:
 let
   probe = name: script: tools:
     pkgs.runCommand "hb-class-i-${name}"
@@ -74,6 +74,30 @@ in
       echo "harness exit status: $status" | tee -a $out/log.txt >&2
       exit $status
     '';
+
+  # E5-E7 system-call traces: the trace scenarios against the baseline (its
+  # controls) and the port, then the trace red controls on their mutants.
+  # Both steps run; the build fails if either does.
+  traces = pkgs.runCommand "hb-class-i-traces" { preferLocalBuild = true; allowSubstitutes = false; } ''
+    mkdir -p $out
+    cd ${harness.src}
+    set +e
+    ${harness.python}/bin/python3 -I -B main.py --class-i ${pkgs.lib.escapeShellArgs harness.toolArgs} \
+      --strace ${pkgs.strace}/bin/strace --only '^trace-' \
+      --baseline ${baseline.unwrapped}/bin/himitsu-bako --port ${himitsu-bako.executable}/bin/himitsu-bako \
+      --work "$TMPDIR/work" --report $out/report.json > $out/log.txt 2>&1
+    traces=$?
+    ${harness.python}/bin/python3 -I -B redcontrols.py --class-i ${pkgs.lib.escapeShellArgs harness.toolArgs} \
+      --strace ${pkgs.strace}/bin/strace --work "$TMPDIR/red" \
+      ${pkgs.lib.concatMapStringsSep " " (n: "--mutant ${n}=${mutants.${n}}/bin/himitsu-bako")
+          [ "w1-remove-before-rename" "w2-check-then-rename" "w2-truncate-identity" ]} \
+      > $out/redcontrols.txt 2>&1
+    red=$?
+    set -e
+    cat $out/log.txt $out/redcontrols.txt >&2
+    echo "traces exit status: $traces; red controls exit status: $red" | tee -a $out/log.txt >&2
+    [ "$traces" = 0 ] && [ "$red" = 0 ]
+  '';
 
   # Q10: what wl-copy and xclip write while they own the selection.
   q10-wl-copy = probe "q10-wl-copy" ../test/class-i/q10-wl-copy.sh (sway // wl // strace);
