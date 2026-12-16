@@ -227,10 +227,12 @@ def alive(pid: int) -> bool:
             return stat[stat.rfind(b")") + 2:][:1] not in (b"Z", b"X")
         except OSError:
             return False
+    # PROC_PIDTBSDINFO: a live process of this user always answers in full; a
+    # zombie (ended, not yet reaped) answers with nothing, or with SZOMB.
     bsd = ctypes.create_string_buffer(136)
-    if _darwin_libc().proc_pidinfo(pid, 3, 0, bsd, 136) == 136:  # PROC_PIDTBSDINFO
-        return struct.unpack_from("I", bsd.raw, 4)[0] != 5  # pbi_status SZOMB: ended
-    return True
+    if _darwin_libc().proc_pidinfo(pid, 3, 0, bsd, 136) != 136:
+        return False
+    return struct.unpack_from("I", bsd.raw, 4)[0] != 5  # pbi_status SZOMB: ended
 
 
 def children(pid: int) -> list[int]:
