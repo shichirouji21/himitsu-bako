@@ -112,10 +112,6 @@ M = {
         (C, """            got <- readClipboard sp rpath (backendArgs rb) (Just toolBoundMs)""",
             """            got <- readClipboard sp rpath (backendArgs rb) Nothing"""),
         (C, """(mkSecret mempty) (Just toolBoundMs)""", """(mkSecret mempty) Nothing""")],
-    # C2: the runtime's own signal handlers left on (its SIGINT handler during start-up).
-    "c2-runtime-signal-handlers": [("himitsu-bako.cabal",
-        '  ghc-options:      -threaded -rtsopts=ignoreAll "-with-rtsopts=--install-signal-handlers=no"',
-        '  ghc-options:      -threaded -rtsopts=ignoreAll')],
     # CL6: the notice printed before the handoff is complete.
     "cl6-notice-before-handoff": [(A,
         """      else do

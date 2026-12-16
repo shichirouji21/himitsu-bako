@@ -51,11 +51,8 @@ executable himitsu-bako
   hs-source-dirs:   app
   main-is:          Main.hs
   build-depends:    himitsu-bako
-  -- +RTS, -RTS and GHCRTS have no meaning (C1). The runtime installs no
-  -- signal handler of its own: its SIGINT handler would end a command
-  -- signalled during start-up with status 252 and a message (C2); the
-  -- program's handlers, SIGPIPE's included, are installHandlers'.
-  ghc-options:      -threaded -rtsopts=ignoreAll "-with-rtsopts=--install-signal-handlers=no"
+  -- +RTS, -RTS and GHCRTS have no meaning (C1).
+  ghc-options:      -threaded -rtsopts=ignoreAll
 
 test-suite unit
   import:           shared

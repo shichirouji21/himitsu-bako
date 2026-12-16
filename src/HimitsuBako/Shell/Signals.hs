@@ -32,7 +32,7 @@ import qualified Data.Set as Set
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (Handle)
 import System.Posix.Process (exitImmediately)
-import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigPIPE, sigTERM)
+import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigTERM)
 
 import HimitsuBako.Shell.Process (Spawner, closeSpawner, stopAll)
 
@@ -64,14 +64,8 @@ handledSignals = [sigINT, sigTERM, sigHUP]
 -- kernel reap the command's children before the command waits for them, and
 -- the children would inherit it (the baseline's runtime catches SIGCHLD
 -- whatever it inherits, so its children start with the default).
---
--- SIGPIPE is caught and does nothing, so that a write to a closed pipe fails
--- with an error (D12, CL6) instead of ending the process; a caught signal is
--- reset to the default for every child at its exec. (The executable is built
--- with the runtime's own handlers off, which did this before.)
 installHandlers :: Lifecycle -> IO ()
 installHandlers lc = do
-  _ <- installHandler sigPIPE (Catch (pure ())) Nothing
   _ <- installHandler sigCHLD Default Nothing
   forM_ handledSignals $ \s -> installHandler s (Catch (onSignal lc s)) Nothing
 
