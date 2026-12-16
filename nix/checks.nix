@@ -14,7 +14,7 @@ in
   e2 = pkgs.runCommand "himitsu-bako-e2" { } ''
     cd ${src}
     ${py} -I -B test/e2/check.py test/e2/product-profile.json --cabal himitsu-bako.cabal \
-      $(find src app -name '*.hs' | sort)
+      $(find src app tests -name '*.hs' | sort)
     ${py} -I -B test/e2/test_plants.py
     touch $out
   '';

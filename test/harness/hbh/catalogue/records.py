@@ -612,6 +612,8 @@ def fifo_record():
         else:
             E.exit_ok(ctx, o)
             E.clipboard(ctx, o, ctx.value(b"bravo"))
+            E.clipboard_writes(ctx, o, [ctx.value(b"bravo")])
+            E.children(ctx, o, ["pbcopy"])
 
     # The baseline blocks for ever: a short deadline. The port must finish; its
     # deadline only bounds a run on a loaded machine.

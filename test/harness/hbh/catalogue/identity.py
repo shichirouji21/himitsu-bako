@@ -81,6 +81,7 @@ def missing_save(ctx, o):
         E.stderr(ctx, o, E.err(b"identity file " + E.goq(ident_path(ctx)) + b" is missing but the store contains secrets; "
                                b"restore the identity file, or move the old secret files away to start a new store"))
         E.unchanged(ctx, o)
+        E.children(ctx, o, [], ignore=())  # refused before any tool starts
         return
     E.exit_ok(ctx, o)
     E.stderr(ctx, o, b"Creating local age identity at " + ident_path(ctx) + b"\nSecret name: Saved \"newname\".\n")
@@ -220,6 +221,7 @@ def dangling_identity_link():
             E.stderr(ctx, o, E.err(b"identity file " + E.goq(ctx.root.pb("store", "identity.txt"))
                                    + b" is a symbolic link to a missing file; restore its target or remove the link"))
             E.tree_changes(ctx, o, changed=[rb"store", rb"store/secrets"])
+            E.children(ctx, o, [], ignore=())
             return
         # The baseline writes the new key through the link.
         E.exit_ok(ctx, o)
@@ -252,3 +254,22 @@ def recipient_written_on_existing_identity():
 
 
 recipient_written_on_existing_identity()
+
+
+# ------------------------------------------------------------ C11's trim is Go's strings.TrimSpace (Lead #30 PD-4)
+# Unicode white space by rune at both ends; a byte that does not begin a valid
+# rune is not white space (and makes the key line "mixed case" for age).
+
+variant("unicode-space-around", lambda ctx: b"\xc2\xa0" + K(ctx) + b"\xe2\x80\x83\n")
+variant("nbsp-only-first-line", lambda ctx: b"\xc2\xa0\n" + K(ctx) + b"\n")
+variant("ideographic-space-and-nel", lambda ctx: b"\xe3\x80\x80" + K(ctx) + b"\xc2\x85\n")
+
+
+def mixed_case(ctx):
+    return E.err(b"identity file " + E.goq(ident_path(ctx)) + b" contains an invalid age identity: malformed secret key: mixed case")
+
+
+problem("invalid-byte-a0-before", lambda ctx: ctx.write(ctx.path("store", "identity.txt"), b"\xa0" + K(ctx) + b"\n"), mixed_case)
+problem("invalid-byte-85-after", lambda ctx: ctx.write(ctx.path("store", "identity.txt"), K(ctx) + b"\x85\n"), mixed_case)
+problem("zero-width-space-before", lambda ctx: ctx.write(ctx.path("store", "identity.txt"), b"\xe2\x80\x8b" + K(ctx) + b"\n"),
+        invalid_re)

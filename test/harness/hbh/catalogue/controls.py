@@ -9,6 +9,7 @@ import os
 
 from . import scenario
 from ..core import Call
+from ..sandbox import mark_owned
 
 STUB_OK = ("stub", "expect_refusal", "control")
 
@@ -17,6 +18,7 @@ def outside(ctx, label, tools=()):
     """A directory beside the run root whose name shares the root's prefix."""
     d = ctx.root.path + "-" + label
     os.makedirs(d, exist_ok=True)
+    mark_owned(d)
     if d not in ctx.extra_dirs:
         ctx.extra_dirs.append(d)
     for t in tools:
@@ -70,6 +72,11 @@ refusal("age-outside", "age", lambda ctx: via_link(ctx, "age"))
 # Location variables, display variables, session variables.
 refusal("store-outside", "location:SECRET_STORE_DIR", lambda ctx: Call([b"--version"], env={"SECRET_STORE_DIR": outside(ctx, "store")}))
 refusal("xdg-outside", "location:XDG_CONFIG_HOME", lambda ctx: Call([b"--version"], env={"XDG_CONFIG_HOME": outside(ctx, "xdg")}))
+# Absolute, but outside the run root (Lead #30 EV-10).
+refusal("home-outside", "location:HOME", lambda ctx: Call([b"--version"], env={"HOME": outside(ctx, "home")}))
+refusal("tmpdir-outside", "location:TMPDIR", lambda ctx: Call([b"--version"], env={"TMPDIR": outside(ctx, "tmp")}))
+refusal("runtime-dir-outside", "location:XDG_RUNTIME_DIR",
+        lambda ctx: Call([b"--version"], env={"XDG_RUNTIME_DIR": outside(ctx, "run")}))
 refusal("display-real", "display", lambda ctx: Call([b"--version"], env={"DISPLAY": ":0"}))
 refusal("wayland-real", "wayland", lambda ctx: Call([b"--version"], env={"WAYLAND_DISPLAY": "wayland-1"}))
 refusal("session-variable", "session-var",

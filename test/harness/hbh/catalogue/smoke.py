@@ -33,6 +33,7 @@ def _save(ctx, obs):
     E.mode(ctx, o, b"store/secrets", "0700")
     E.mode(ctx, o, b"store/identity.txt", "0600")
     E.mode(ctx, o, b"store/recipient.txt", "0600")
+    E.new_identity_files(ctx)
 
 
 scenario("smoke-save-new-store", setup=_save_setup, calls=[Call([b"-s"], stdin=b"alpha\n")], expect=_save)

@@ -299,7 +299,10 @@ def glob_store_reveal():
             E.stderr(ctx, o, E.err(b"no secrets saved yet"))
         else:
             E.exit_ok(ctx, o)
+            E.stderr(ctx, o, b"")
             E.clipboard(ctx, o, ctx.value(b"alpha"))
+            E.clipboard_writes(ctx, o, [ctx.value(b"alpha")])
+            E.children(ctx, o, ["pbcopy"])
 
     def calls(ctx):
         return [Call([b"--timeout=0", b"alpha"], env={"SECRET_STORE_DIR": ctx.root.pb("g[a]b")}, base_store=False)]

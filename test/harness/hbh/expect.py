@@ -208,3 +208,23 @@ def no_children(ctx, o, call=0):
 def no_pending(ctx: Ctx, o: dict, call=0):
     if o["pending"]:
         ctx.fail("call %d: processes alive after exit: %r" % (call, [p["argv"] for p in o["pending"]]))
+
+
+def new_identity_files(ctx, call=0, store_rel="store"):
+    """C7 (EV-1): a new identity.txt holds exactly the key line and LF; the
+    recipient.txt beside it holds that key's recipient (by the pinned
+    age-keygen) and LF. Read at expectation time (single-call scenarios)."""
+    from . import fixtures
+    ip, rp = ctx.path(store_rel, "identity.txt"), ctx.path(store_rel, "recipient.txt")
+    try:
+        ident = open(ip, "rb").read()
+        recip = open(rp, "rb").read()
+    except OSError as e:
+        ctx.fail("call %d: cannot read the new identity files: %s" % (call, e))
+        return
+    if not re.fullmatch(rb"AGE-SECRET-KEY-1[0-9A-Z]{58}\n", ident):
+        ctx.fail("call %d: identity.txt is not exactly one key line and LF (%d bytes)" % (call, len(ident)))
+        return
+    r = fixtures._age(ctx.tools, "age-keygen", [b"-y"], ident)
+    if r.returncode != 0 or recip != r.stdout.strip() + b"\n":
+        ctx.fail("call %d: recipient.txt %r is not the identity's recipient and LF" % (call, recip[:80]))

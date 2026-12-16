@@ -1,25 +1,23 @@
-diff --git a/src/HimitsuBako/Shell/Files.hs b/src/HimitsuBako/Shell/Files.hs
-index 178af46..9c21289 100644
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -27,7 +27,7 @@ import qualified Data.ByteString.Char8 as BC (pack)
- import Data.Char (toLower)
- import Data.IORef (modifyIORef', newIORef, readIORef)
+@@ -30,7 +30,7 @@
  import Data.List (sort)
--import System.IO.Error (ioeGetErrorType, isAlreadyExistsError, isDoesNotExistError, isEOFError, isFullError, isPermissionError)
-+import System.IO.Error (alreadyExistsErrorType, mkIOError, ioeGetErrorType, isAlreadyExistsError, isDoesNotExistError, isEOFError, isFullError, isPermissionError)
+ import Foreign.C.Error (Errno (..), eACCES, eLOOP, eNOENT, ePERM)
+ import GHC.IO.Exception (IOException (ioe_errno))
+-import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, isEOFError)
++import System.IO.Error (alreadyExistsErrorType, mkIOError, isAlreadyExistsError, isDoesNotExistError, isEOFError)
  import System.Posix.Directory.ByteString (closeDirStream, createDirectory, openDirStream, readDirStream)
  import System.Posix.Files.ByteString
    ( createLink
-@@ -299,7 +299,10 @@ publishIdentity st key = do
-           case w of
-             Left e -> pure (Left (renderOs (osError (BC.pack "write") tmp e)))
-             Right () -> do
--              l <- try' (createLink tmp (identityFile st))
-+              there <- try' (getSymbolicLinkStatus (identityFile st))
-+              l <- case there of
-+                Right _ -> pure (Left (mkIOError alreadyExistsErrorType "exists" Nothing Nothing))
-+                Left (_ :: IOException) -> try' (rename tmp (identityFile st))
-               pure $ case l of
-                 Right () -> Right PublishedOurs
-                 Left e
+@@ -308,7 +308,10 @@
+               case w of
+                 Left e -> pure (Left (renderOs e))
+                 Right () -> do
+-                  l <- try' (createLink tmp (identityFile st))
++                  there <- try' (getSymbolicLinkStatus (identityFile st))
++                  l <- case there of
++                    Right _ -> pure (Left (mkIOError alreadyExistsErrorType "exists" Nothing Nothing))
++                    Left (_ :: IOException) -> try' (rename tmp (identityFile st))
+                   pure $ case l of
+                     Right () -> Right PublishedOurs
+                     Left e

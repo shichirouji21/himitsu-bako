@@ -69,42 +69,6 @@
   "fields": "children"
  },
  {
-  "row": "D4",
-  "scenario": "^identity-missing-save$",
-  "why": "identity missing while secrets exist: the port refuses and writes nothing",
-  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
- },
- {
-  "row": "D5",
-  "scenario": "^(d5-never-offered-line-delete|d5-offered-path-other-name|c4-stored-name-with-tab-fzf)$",
-  "why": "the fzf line's path must be an offered record and that record's name is used",
-  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
- },
- {
-  "row": "D6",
-  "scenario": "^(d6-dangling-identity-link-save|c1msg-failed-to-write-age-identity)$",
-  "why": "a dangling link at identity.txt in a store without secrets: the port refuses and leaves the link",
-  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
- },
- {
-  "row": "D7",
-  "scenario": "^d7-glob-store-path-reveal$",
-  "why": "the store path is not a pattern: the port reads the named directory",
-  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
- },
- {
-  "row": "D12",
-  "scenario": "^d12-fifo-record-name$",
-  "why": "a FIFO in secrets/ is unreadable for the port; the baseline blocks on it",
-  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
- },
- {
-  "row": "D12",
-  "scenario": "^save-recipient-link-to-identity$",
-  "why": "recipient.txt and identity.txt the same file: the port refuses (W3); the baseline overwrites the key",
-  "fields": "status|stderr|stdout|diff|recovered|children|clipboard|clipboard_writes|tree:.*"
- },
- {
   "row": "D15",
   "scenario": "^e7-world-reveal-wl-",
   "call": 0,
@@ -119,9 +83,101 @@
   }
  },
  {
+  "row": "D8",
+  "scenario": "^w3-recipient-link-loop$",
+  "why": "recipient.txt cannot be compared with identity.txt (a link loop): the port's refusal names its stat, the baseline's failure its open; same cause",
+  "rewrite": {
+   "field": "stderr",
+   "regex": "failed to write age recipient: open (\\S+recipient\\.txt): ",
+   "to": "failed to write age recipient: stat \\1: "
+  }
+ },
+ {
+  "row": "D11",
+  "scenario": "^d11-argv0-with-directory$",
+  "why": "the port's usage shows the base name where the baseline shows argv[0] (and the synopsis order of D11)",
+  "rewrite": {
+   "field": "stderr",
+   "from": "Usage: /opt/hb/bin/himitsu-bako [-s|-d|-r|name] [--timeout=N]\n",
+   "to": "Usage: himitsu-bako [--timeout=N] [-s|-d|-r|name]\n"
+  }
+ },
+ {
+  "row": "D4",
+  "scenario": "^identity-missing-save$",
+  "why": "identity missing while secrets exist: the port refuses and writes nothing (D4); the baseline makes a new identity; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|recovered|children|tree:.*"
+ },
+ {
+  "row": "D4",
+  "scenario": "^d4-dangling-identity-link-with-secrets$",
+  "why": "a dangling identity link while secrets exist counts as missing: the port refuses (D4), the baseline writes a key through the link; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|recovered|children|tree:.*"
+ },
+ {
+  "row": "D5",
+  "scenario": "^(c4-stored-name-with-tab-fzf|d5-offered-path-other-name)$",
+  "why": "the fzf line's path must be an offered record and that record's own name is used (D5); the scenario's port expectation asserts each field named",
+  "fields": "stderr"
+ },
+ {
+  "row": "D5",
+  "scenario": "^(d5-never-offered-line-delete|d5-rename-never-offered-path)$",
+  "why": "fzf printed a path never offered: the port refuses (D5), the baseline acts on that file; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|tree:.*"
+ },
+ {
+  "row": "D6",
+  "scenario": "^c1msg-failed-to-write-age-identity$",
+  "why": "a dangling link at identity.txt in a store without secrets: the port refuses and leaves the link (D6); the scenario's port expectation asserts each field named",
+  "fields": "stderr"
+ },
+ {
+  "row": "D6",
+  "scenario": "^d6-dangling-identity-link-save$",
+  "why": "a dangling link at identity.txt in a store without secrets: the port refuses and leaves the link (D6); the baseline writes through it; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|recovered|children|tree:.*"
+ },
+ {
+  "row": "D7",
+  "scenario": "^d7-glob-store-path-reveal$",
+  "why": "the store path is not a pattern: the port reads the named directory (D7); the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|children|clipboard|clipboard_writes"
+ },
+ {
+  "row": "D9",
+  "scenario": "^d9-only-age-keygen-missing-rename$",
+  "why": "ruling (e): rename runs age-keygen; with it missing the port stops before fzf with D9's message; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|recovered|children"
+ },
+ {
+  "row": "D9",
+  "scenario": "^d9-only-age-keygen-missing-save$",
+  "why": "ruling (e): save runs age-keygen; with it missing the port stops after the directory step with D9's message; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|recovered|children|tree:.*"
+ },
+ {
+  "row": "D12",
+  "scenario": "^d12-fifo-record-name$",
+  "why": "a FIFO in secrets/ is unreadable for the port; the baseline blocks on it (D12); the scenario's port expectation asserts each field named",
+  "fields": "status|children|clipboard|clipboard_writes"
+ },
+ {
+  "row": "D12",
+  "scenario": "^save-recipient-link-to-identity$",
+  "why": "recipient.txt and identity.txt the same file: the port refuses (W3, D12); the baseline overwrites the key; the scenario's port expectation asserts each field named",
+  "fields": "status|stderr|diff|recovered|children|tree:.*"
+ },
+ {
   "row": "D9",
   "scenario": "^classi-path-(unset-reveal|empty-reveal|unset-save|colon-only)$",
   "why": "PATH unset, empty or ':' (class I): the port finds no age and says so where the command first needs it; the baseline decrypts in-process and fails on the clipboard tool; the scenario states both outcomes",
   "fields": "stderr"
+ },
+ {
+  "row": "D17",
+  "scenario": "^d17-(sigint|sighup)-ignored-on-entry$",
+  "why": "started with SIGINT or SIGHUP ignored: the port ends by the signal and its tools get the default disposition; 1.1.0 keeps the ignore and passes it on (Operator #31, Lead #33)",
+  "fields": "status|stderr|children"
  }
 ]

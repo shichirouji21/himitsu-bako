@@ -6,21 +6,30 @@ purity rules of the core (H1, H4).
 
 It decides mainly by what a module may import (cp-baseline review, #23 D5):
 
-* every module belongs to a class (profile "modules", by name pattern);
-* a class lists the external modules it may import; anything else is a
-  violation, so another library offering the same operation is caught;
+* every module belongs to a class (profile "modules": by module-name
+  "pattern", or by "path" pattern for files whose module is Main, such as
+  the test suite; paths as given, relative to the repository root);
+* a class lists the external modules it may import (a name, or a pattern
+  such as `Test.QuickCheck.*`); anything else is a violation, so another
+  library offering the same operation is caught;
 * an external module that carries capabilities (CAPS below) must be
   imported with an explicit import list (no bare, no `hiding`, qualified or
   not), and the names in the list are checked against what the class may use;
+  a capability name used qualified through an import without a list
+  (`Prelude.writeFile`, `P.print`) is checked the same way;
 * product modules may import only the product modules their class allows;
 * no product module re-exports an external module or a capability name;
 * lexically, on top: the one process-starting function (R2), where signals
   may be sent and never to a group, 0 or -1 (R3), unsafe escapes and foreign
   calls, Prelude IO names in core modules, `IO` in core modules, absolute
   tool paths and fixed temporary locations (R4), platform-conditional code
-  outside the named modules (CPP, System.Info, Cabal conditionals), and types
-  that hold secret bytes (directly or inside another type) having Show or
-  appearing in an exception type.
+  outside the named modules (CPP, System.Info, Cabal conditionals), platform
+  modules that mention a secret type, and types that hold secret bytes
+  (directly or inside another type) having Show or appearing in an exception
+  type;
+* the profile itself: every secret seed is declared in a scanned module, and
+  each function the profile names (spawn, signals, write_open_in) is defined
+  by its module when that module is scanned. No module at all is a failure.
 
 It is a check against honest mistakes in ordinary Haskell (plan decision 8),
 not against code written to evade it. Each rule has a plant in plants/, run
@@ -31,6 +40,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import sys
 
@@ -98,7 +108,8 @@ CAPS: dict[str, dict[str, str]] = {
                                "changeWorkingDirectory": CWD, "changeWorkingDirectoryFd": CWD},
     "System.Process": {"*": PROC},
     "System.Process.Internals": {"*": PROC},
-    "System.Posix.Process": {"*": PROC},
+    # exitImmediately ends this process; it starts none (the lifecycle's last resort).
+    "System.Posix.Process": {"*": PROC, "exitImmediately": "exit"},
     "System.Posix.Signals": {"signalProcess": SIGNAL, "signalProcessGroup": SIGNAL, "raiseSignal": SIGNAL,
                              "installHandler": SIGNAL, "blockSignals": SIGNAL, "unblockSignals": SIGNAL,
                              "setSignalMask": SIGNAL, "scheduleAlarm": SIGNAL},
@@ -296,31 +307,59 @@ class Module:
 
 
 IDENT = re.compile(r"(?<![\w'])((?:[A-Z][\w']*\.)*[a-zA-Z_][\w']*)")
+QUAL = r"(?:[A-Z][\w']*\.)*"  # an optional module qualifier, `P.` or `Data.List.`
+CORE_IO = re.compile(r"(?<![\w'])" + QUAL + r"IO(?![\w']|\.[\w'])")  # `IO`, `Prelude.IO`, not `IO.hPutStr`
 
 
-def match_class(profile, name):
+def match_class(profile, m):
+    path = os.path.normpath(m.path).replace(os.sep, "/")
     for entry in profile["modules"]:
-        if fnmatch.fnmatchcase(name, entry["pattern"]):
+        if "path" in entry:
+            hit = fnmatch.fnmatchcase(path, entry["path"])
+        else:
+            hit = fnmatch.fnmatchcase(m.name, entry["pattern"])
+        if hit:
             return entry["class"], profile["classes"][entry["class"]]
     return None, None
 
 
-def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
+def grant_for(external: dict, mod: str):
+    """What a class's external list grants for a module: by name, else by the
+    first pattern that matches; None when the module is not on the list."""
+    if mod in external:
+        return external[mod]
+    for pattern, grant in external.items():
+        if any(c in pattern for c in "*?[") and fnmatch.fnmatchcase(mod, pattern):
+            return grant
+    return None
+
+
+def check(profile: dict, modules: list[Module], cabal: str | None, profile_path: str = "profile") -> list[str]:
     errs = []
-    names = {m.name for m in modules}
     prefix = profile.get("product_prefix", "")
-    secret = secret_closure(profile.get("secret_types", []), modules)
+    seeds = profile.get("secret_types", [])
+    secret = secret_closure(seeds, modules)
+    declared = declared_types(modules)
+    for t in seeds:
+        if t not in declared:
+            errs.append("%s:1: [profile] secret-seed: secret type %s is declared (data, newtype, type) in no "
+                        "scanned module" % (profile_path, t))
+    named = [("spawn", profile.get("spawn"))] + [("signals", s) for s in profile.get("signals", [])] + \
+        [("write_open_in", "%s.%s" % kv) for kv in profile.get("write_open_in", {}).items()]
 
     for m in modules:
         def err(no, rule, msg, m=m):
             errs.append("%s:%d: [%s] %s: %s" % (m.path, no, m.name, rule, msg))
 
-        cls, rules = match_class(profile, m.name)
+        # A function the profile names for a scanned module must exist there (no stale entry).
+        for field, q in named:
+            if q and q.rsplit(".", 1)[0] == m.name and not defines(m, q.rsplit(".", 1)[1]):
+                err(1, "profile-name", "the profile's %s names %s, which this module does not define" % (field, q))
+        cls, rules = match_class(profile, m)
         if cls is None:
-            err(1, "class", "module %s matches no class of the profile" % m.name)
+            err(1, "class", "module %s (%s) matches no class of the profile" % (m.name, m.path))
             continue
         external = rules.get("external", {})
-        # what each in-scope qualifier or unqualified name maps to, for capability names
         if m.exports is None and m.name != "Main":
             err(1, "exports", "no explicit export list")
         if m.export_text and re.search(r"\bmodule\s+[A-Z]", m.export_text):
@@ -338,10 +377,10 @@ def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
             if any(mod == f.rstrip(".") or mod.startswith(f) for f in FORBIDDEN_MODULES) and mod not in external:
                 err(no, "forbidden-module", "%s is forbidden" % mod)
                 continue
-            if mod not in external:
+            grant = grant_for(external, mod)  # "*" or list of capability kinds granted
+            if grant is None:
                 err(no, "external-import", "%s may not import %s (not on its list)" % (cls, mod))
                 continue
-            grant = external[mod]  # "*" or list of capability kinds granted
             caps = CAPS.get(mod)
             if caps is None:
                 continue
@@ -357,17 +396,38 @@ def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
                 cap_imported.add(base)
                 if grant != "*" and kind not in grant:
                     err(no, "capability", "%s may not import %s.%s (%s)" % (cls, mod, base, kind))
-        if m.implicit_prelude and "Prelude" in CAPS:
-            grant = external.get("Prelude", [])
-            for no, binding, text in m.bindings():
-                if no in m.import_lines:
+        # Capability names used through an import without a list: unqualified
+        # through the implicit Prelude, qualified (`Prelude.writeFile`, `P.print`
+        # with P an alias) through it or through a bare or `hiding` import.
+        scope: dict[str, list] = {}  # qualifier -> [(module, hidden names or None)]
+        for (no, mod, qual, alias, hiding, lst, flat) in m.imports:
+            if mod in CAPS and (lst is None or hiding):
+                scope.setdefault(alias or mod, []).append((mod, lst if hiding else None))
+        if m.implicit_prelude:
+            scope.setdefault("Prelude", []).append(("Prelude", None))
+        for no, binding, text in m.bindings():
+            if no in m.import_lines:
+                continue
+            for ident in IDENT.findall(text):
+                if "." not in ident:
+                    if m.implicit_prelude:
+                        kind = CAPS["Prelude"].get(ident)
+                        grant = grant_for(external, "Prelude") or []
+                        if kind and grant != "*" and kind not in grant and not defines(m, ident):
+                            err(no, "prelude-capability", "%s uses Prelude.%s (%s)" % (cls, ident, kind))
                     continue
-                for ident in IDENT.findall(text):
-                    if "." in ident:
+                qualifier, base = ident.rsplit(".", 1)
+                for mod, hidden in scope.get(qualifier, []):
+                    kind = CAPS[mod].get(base) or CAPS[mod].get("*")
+                    if kind is None or (hidden and base in [h.split("(")[0] for h in hidden]):
                         continue
-                    kind = CAPS["Prelude"].get(ident)
-                    if kind and grant != "*" and kind not in grant and not defines(m, ident):
-                        err(no, "prelude-capability", "%s uses Prelude.%s (%s)" % (cls, ident, kind))
+                    grant = grant_for(external, mod)
+                    if grant is None and mod == "Prelude":
+                        grant = []
+                    if grant is None or grant == "*" or kind in grant:
+                        continue  # not on the list at all: already an external-import violation
+                    err(no, "prelude-capability" if mod == "Prelude" else "capability",
+                        "%s uses %s (%s.%s, %s)" % (cls, ident, mod, base, kind))
         if m.exports:
             for e in m.exports:
                 base = e.split("(")[0].split(".")[-1]
@@ -384,9 +444,9 @@ def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
                 base = ident.rsplit(".", 1)[-1]
                 if base in UNSAFE:
                     err(no, "unsafe", ident)
-                if base in PROCESS_START and qual != spawn and not defines(m, base):
+                if base in PROCESS_START and qual != spawn and not own_use(m, ident):
                     err(no, "R2", "process start %s outside %s" % (ident, spawn))
-                if base in SIGNAL_SEND and qual not in sig_allowed and not defines(m, base):
+                if base in SIGNAL_SEND and qual not in sig_allowed and not own_use(m, ident):
                     err(no, "R3", "signal %s outside %s" % (ident, sorted(sig_allowed)))
                 if base in GROUP_SIGNAL:
                     err(no, "R3-group", "signal to a process group: %s" % ident)
@@ -394,7 +454,7 @@ def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
                 err(no, "foreign", "foreign call")
             if re.search(r"\bsignalProcess\s+\S+\s+\(?\s*(-\s*1|0)\s*\)?(?![\w.])", text):
                 err(no, "R3-target", "signal to 0 or -1")
-            if cls in profile.get("pure_classes", []) and re.search(r"(?<![\w'.])IO(?![\w'])", text):
+            if cls in profile.get("pure_classes", []) and CORE_IO.search(text):
                 err(no, "core-io", "IO in a core module")
         # R1: the one write-open outside the files module (the null device) belongs to R2's function.
         only_in = profile.get("write_open_in", {}).get(m.name)
@@ -416,19 +476,30 @@ def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
                 err(1, "platform", "preprocessor conditional outside the platform modules")
             if any(i[1] == "System.Info" for i in m.imports):
                 err(1, "platform", "System.Info outside the platform modules")
-        # Secret-bearing types: no Show, never in an exception type.
+        else:
+            # Platform-conditional code only where no secret type is mentioned (imports included).
+            for no, text in enumerate(m.code.split("\n"), 1):
+                for ident in IDENT.findall(text):
+                    if ident.rsplit(".", 1)[-1] in secret:
+                        err(no, "platform-secret", "platform module mentions the secret type %s" % ident)
+        # Secret-bearing types: no Show, never in an exception type, however the
+        # instance comes (deriving clause on any line and with any strategy,
+        # standalone deriving, instance declaration).
         for no, text in m.items:
-            for t in secret:
-                if re.match(r"(data|newtype)\s+%s\b" % re.escape(t), text) and re.search(r"\bderiving\b[^\n]*\bShow\b", text):
-                    err(no, "secret-show", "%s holds secret bytes and derives Show" % t)
-                if re.match(r"instance\s+(\(.*\)\s*=>\s*)?Show\s+\(?\s*%s\b" % re.escape(t), text):
-                    err(no, "secret-show", "%s holds secret bytes and has a Show instance" % t)
-                if re.match(r"deriving\s+(stock\s+|anyclass\s+)?instance\s+.*Show\s+\(?\s*%s\b" % re.escape(t), text):
-                    err(no, "secret-show", "%s holds secret bytes and has a derived Show instance" % t)
-        for no, text in m.items:
-            em = re.match(r"instance\s+(\(.*\)\s*=>\s*)?Exception\s+\(?\s*([A-Z][\w']*)", text)
-            if em and em.group(2) in secret:
-                err(no, "secret-exception", "%s holds secret bytes and is an exception type" % em.group(2))
+            dm = re.match(r"(?:data|newtype)\s+([A-Z][\w']*)", text)
+            if dm and dm.group(1) in secret:
+                derived = deriving_classes(text)
+                if "Show" in derived:
+                    err(no, "secret-show", "%s holds secret bytes and derives Show" % dm.group(1))
+                if "Exception" in derived:
+                    err(no, "secret-exception", "%s holds secret bytes and derives Exception" % dm.group(1))
+            head = instance_head(text)
+            hit = sorted(head[1] & secret) if head else []
+            if hit and head[0] == "Show":
+                err(no, "secret-show", "%s holds secret bytes and has a%s Show instance"
+                    % (hit[0], " derived" if text.startswith("deriving") else ""))
+            if hit and head[0] == "Exception":
+                err(no, "secret-exception", "%s holds secret bytes and is an exception type" % hit[0])
     if cabal:
         text, _ = strip(open(cabal).read().replace("--", "-- "))
         for no, line in enumerate(open(cabal).read().split("\n"), 1):
@@ -438,18 +509,51 @@ def check(profile: dict, modules: list[Module], cabal: str | None) -> list[str]:
 
 
 def defines(m: Module, name: str) -> bool:
-    return any(re.match(r"%s\s*(::|[^=]*=)" % re.escape(name), text) for _, text in m.items)
+    """A top-level signature or definition of exactly this name (not of `printable` for `print`)."""
+    return any(re.match(r"%s(?![\w'])\s*(::|[^=]*=)" % re.escape(name), text) for _, text in m.items)
+
+
+def own_use(m: Module, ident: str) -> bool:
+    """A use of the module's own function of that name: unqualified only (a
+    qualified use, `P.createProcess`, is the library's)."""
+    return "." not in ident and defines(m, ident)
+
+
+def deriving_classes(text: str) -> set[str]:
+    """Class names in a declaration's deriving clauses, wherever their lines fall
+    (`deriving` alone on a line, a list split over lines, a strategy, several clauses)."""
+    dm = re.search(r"\bderiving\b(.*)", text, re.S)
+    return set(re.findall(r"(?<![\w'.])" + QUAL + r"([A-Z][\w']*)", dm.group(1))) if dm else set()
+
+
+def instance_head(text: str):
+    """(class, type names) of an `instance` or standalone `deriving ... instance`
+    item, whatever its context or pragma; None for other items."""
+    im = re.match(r"(?:deriving\b.*?)?\binstance\b(.*)", text, re.S)
+    if not im:
+        return None
+    head = re.split(r"\bwhere\b", im.group(1), maxsplit=1)[0]
+    head = re.sub(r"\{-#.*?#-\}", " ", head, flags=re.S).split("=>")[-1]
+    names = re.findall(r"(?<![\w'.])" + QUAL + r"([A-Z][\w']*)", head)
+    return (names[0], set(names[1:])) if names else None
+
+
+def declared_types(modules: list[Module]) -> set[str]:
+    """Every type a scanned module declares with data, newtype or type."""
+    return {dm.group(1) for m in modules for _, text in m.items
+            for dm in [re.match(r"(?:data|newtype|type)\s+([A-Z][\w']*)", text)] if dm}
 
 
 def secret_closure(seeds: list[str], modules: list[Module]) -> set[str]:
-    """The secret types and every type that holds one in a field."""
+    """The secret types and every type that holds one in a field (record,
+    constructor, GADT signature) or names one in a type synonym."""
     fields: dict[str, set[str]] = {}
     for m in modules:
         for _, text in m.items:
-            dm = re.match(r"(data|newtype)\s+([A-Z][\w']*)[^=]*=(.*)", text, re.S)
+            dm = re.match(r"(?:data|newtype|type)\s+([A-Z][\w']*)(.*)", text, re.S)
             if dm:
-                body = re.sub(r"\bderiving\b.*", "", dm.group(3), flags=re.S)
-                fields[dm.group(2)] = set(re.findall(r"\b([A-Z][\w']*)\b", body))
+                body = re.sub(r"\bderiving\b.*", "", dm.group(2), flags=re.S)
+                fields.setdefault(dm.group(1), set()).update(re.findall(r"\b([A-Z][\w']*)\b", body))
     closure = set(seeds)
     changed = True
     while changed:
@@ -463,13 +567,20 @@ def secret_closure(seeds: list[str], modules: list[Module]) -> set[str]:
 
 def main(argv):
     args = argv[1:]
-    profile = json.load(open(args.pop(0)))
+    if not args:
+        print("usage: check.py PROFILE.json [--cabal FILE.cabal] FILE.hs...")
+        return 2
+    profile_path = args.pop(0)
+    profile = json.load(open(profile_path))
     cabal = None
     if args and args[0] == "--cabal":
         args.pop(0)
         cabal = args.pop(0)
+    if not args:
+        print("E2: no module given: nothing was checked")
+        return 2
     modules = [Module(p) for p in args]
-    errs = check(profile, modules, cabal)
+    errs = check(profile, modules, cabal, profile_path)
     for e in errs:
         print(e)
     print("E2: %d module(s), %d violation(s)" % (len(modules), len(errs)))

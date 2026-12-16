@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/App.hs
++++ b/src/HimitsuBako/App.hs
+@@ -200,7 +200,7 @@
+   (paths, key) <- openForRead st
+   fzf <- io (lookPath (cEnv ctx) (BC.pack "fzf")) >>= maybe (failWith FzfMissing) pure
+   age <- needAge ctx
+-  when alsoKeygen (() <$ needKeygen ctx)
++  () <$ needKeygen ctx
+   d <- discover ctx age key paths
+   warnUnreadable ctx d
+   when (null (readable d)) (failWith NoReadable)

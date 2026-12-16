@@ -1,13 +1,22 @@
-diff --git a/src/HimitsuBako/Shell/Files.hs b/src/HimitsuBako/Shell/Files.hs
-index 178af46..745f210 100644
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -341,7 +341,7 @@ commitCiphertext dir target ciphertext verify = do
-   case made of
-     Left e -> pure (Left (render (osError (BC.pack "open") tmp e)))
-     Right fd ->
--      bracketOnError (pure ()) (\_ -> try' (removeLink tmp) >> pure ()) $ \_ -> do
-+      id $ do
-         w <- (do r <- writeAll fd ciphertext
-                  case r of
-                    Left e -> pure (Left e)
+@@ -386,7 +386,7 @@
+             )
+               `onException` discard
+           case result of
+-            Left _ -> discard >> pure result
++            Left _ -> pure result
+             Right () -> release tmp >> pure result
+ 
+ -- ---------------------------------------------------------------- removals
+--- a/src/HimitsuBako/Shell/Signals.hs
++++ b/src/HimitsuBako/Shell/Signals.hs
+@@ -109,7 +109,7 @@
+       then pure (st, Nothing)
+       else do
+         x <- create
+-        pure (either (const st) (const st {temps = Set.insert path (temps st)}) x, Just x)
++        pure (st, Just x)
+   maybe waitForEnd pure r
+ 
+ -- | The temporary file was renamed, linked and removed, or removed.

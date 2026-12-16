@@ -216,7 +216,7 @@ def main() -> int:
             return 2
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    work = os.path.realpath(a.work)
+    work = sandbox.invocation_dir(a.work, 'bench')  # one work directory per invocation
     sizes = [int(s) for s in a.sizes.split(",") if s]
     rng = random.SystemRandom()
     summary = {"machine": MACHINE, "binary": a.binary, "binary_realpath": os.path.realpath(a.binary),

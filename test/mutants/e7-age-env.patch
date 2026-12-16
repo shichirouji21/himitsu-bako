@@ -1,9 +1,7 @@
-diff --git a/src/HimitsuBako/Shell/Age.hs b/src/HimitsuBako/Shell/Age.hs
-index b8f0db0..53a78e7 100644
 --- a/src/HimitsuBako/Shell/Age.hs
 +++ b/src/HimitsuBako/Shell/Age.hs
-@@ -45,7 +45,7 @@ findAge env = do
- -- | Run a tool: stdin bytes in, stdout and stderr captured, exit observed.
+@@ -52,7 +52,7 @@
+ -- failure, A5).
  runTool :: Spawner -> ByteString -> [ByteString] -> ByteString -> IO (Either ByteString (ChildExit, ByteString, ByteString))
  runTool sp exe args input = do
 -  started <- spawn sp exe args Nothing InPipe OutPipe OutPipe False

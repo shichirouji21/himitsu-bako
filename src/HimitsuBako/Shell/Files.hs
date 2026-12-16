@@ -7,27 +7,30 @@ module HimitsuBako.Shell.Files
   , statSecretsDir
   , listRecords
   , readWhole
-  , IdentityPresence (..)
   , identityPresence
   , writeRecipient
+  , Guard
   , publishIdentity
   , Published (..)
   , newRecordPath
   , commitCiphertext
   , removeFile
+  , removeTemp
+  , Header (..)
   , recordHeader
   , osError
   ) where
 
-import Control.Exception (IOException, bracket, bracketOnError, finally, try)
+import Control.Exception (IOException, bracket, finally, onException, try)
 import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (append, drop, empty, isSuffixOf, length, map, null, pack, unpack)
 import qualified Data.ByteString.Char8 as BC (pack)
-import Data.Char (toLower)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
-import System.IO.Error (ioeGetErrorType, isAlreadyExistsError, isDoesNotExistError, isEOFError, isFullError, isPermissionError)
+import Foreign.C.Error (Errno (..), eACCES, eLOOP, eNOENT, ePERM)
+import GHC.IO.Exception (IOException (ioe_errno))
+import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, isEOFError)
 import System.Posix.Directory.ByteString (closeDirStream, createDirectory, openDirStream, readDirStream)
 import System.Posix.Files.ByteString
   ( createLink
@@ -55,8 +58,8 @@ import System.Posix.IO.ByteString
 import System.Posix.Types (Fd)
 import System.Posix.Unistd (fileSynchronise)
 
-import HimitsuBako.Core.Error (OsError (..), OsErrorKind (..))
-import HimitsuBako.Core.Identity (KeyLine, keyLineBytes)
+import HimitsuBako.Core.Error (OsError (..), OsErrorKind (..), a5Unreadable, ioCause)
+import HimitsuBako.Core.Identity (KeyLine, Presence (..), keyLineBytes)
 import HimitsuBako.Core.Location (StoreLayout (..), cleanPath, joinPath)
 import HimitsuBako.Core.Records (isRecordName, newRecordName)
 
@@ -68,27 +71,16 @@ osError :: ByteString -> ByteString -> IOException -> OsError
 osError op path e = OsError op path (describe e) (kind e)
 
 describe :: IOException -> ByteString
-describe e =
-  let s = show e
-      -- GHC shows "...: <type> (<strerror>)"; the system's text is in the last parentheses.
-      inner = case break (== '(') (reverse s) of
-        (_, []) -> show (ioeGetErrorType e)
-        (r, _ : _) -> takeWhile (/= ')') (reverse r)
-      lowerFirst (c : cs) = toLower c : cs
-      lowerFirst [] = []
-   in BC.pack (lowerFirst (if null inner then show (ioeGetErrorType e) else inner))
+describe e = ioCause (show e)
 
+-- | From the error number; A5 tells the file's problems from the system's.
 kind :: IOException -> OsErrorKind
-kind e
-  | isDoesNotExistError e = NotFound
-  | isPermissionError e = Denied
-  | isFullError e = Exhausted
-  | otherwise = case show (ioeGetErrorType e) of
-      "hardware fault" -> Hardware
-      "inappropriate type" -> WrongType
-      "invalid argument" -> WrongType
-      "resource exhausted" -> Exhausted
-      _ -> OtherOs
+kind e = case Errno <$> ioe_errno e of
+  Just n
+    | n == eNOENT -> NotFound
+    | n == eACCES || n == ePERM -> Denied
+    | n == eLOOP -> LinkLoop
+  _ -> OtherOs
 
 try' :: IO a -> IO (Either IOException a)
 try' = try
@@ -116,7 +108,7 @@ mkdirAll path = do
   case st of
     Right s
       | isDirectory s -> pure (Right ())
-      | otherwise -> pure (Left (OsError (BC.pack "mkdir") path (BC.pack "not a directory") WrongType))
+      | otherwise -> pure (Left (OsError (BC.pack "mkdir") path (BC.pack "not a directory") OtherOs))
     Left _ -> do
       let parent = dirOf path
       up <- if parent /= path && not (B.null parent) then mkdirAll parent else pure (Right ())
@@ -191,49 +183,48 @@ readChunk fd n = do
     Left e | isEOFError e -> Right B.empty
     other -> other
 
-data IdentityPresence = IdentityPresent | IdentityAbsent | IdentityDangling
-  deriving (Eq, Show)
-
 -- | Whether identity.txt can be found; a link that cannot be followed is
 -- not found (D4) and is told apart for D6.
-identityPresence :: ByteString -> IO IdentityPresence
+identityPresence :: ByteString -> IO Presence
 identityPresence p = do
   followed <- try' (getFileStatus p)
   case followed of
-    Right _ -> pure IdentityPresent
+    Right _ -> pure IdPresent
     Left e
       | isDoesNotExistError e -> do
           l <- try' (getSymbolicLinkStatus p)
           pure $ case l of
-            Right s | isSymbolicLink s -> IdentityDangling
-            _ -> IdentityAbsent
-      | otherwise -> pure IdentityPresent  -- other errors surface when it is read
+            Right s | isSymbolicLink s -> IdDangling
+            _ -> IdAbsent
+      | otherwise -> pure IdPresent  -- other errors surface when it is read
 
 -- | A5's look at a record before age sees it: a regular file after following
 -- links, opened without blocking (a FIFO never blocks), beginning with the
--- binary age header. Left True: unreadable; Left False: a failure of this
--- system (descriptors, memory, input/output), not of the file.
-recordHeader :: ByteString -> IO (Either (Bool, OsError) ())
+-- binary age header. An error is the file's problem only on A5's allow-list
+-- (a5Unreadable); any other is a failure of this system.
+data Header = HeaderOk | HeaderUnreadable OsError | HeaderFailure OsError
+
+recordHeader :: ByteString -> IO Header
 recordHeader path = do
   s <- try' (getFileStatus path)
   case s of
-    Left e -> pure (Left (fileProblem (osError (BC.pack "open") path e)))
+    Left e -> pure (classify (osError (BC.pack "open") path e))
     Right st
-      | not (isRegularFile st) -> pure (Left (True, OsError (BC.pack "open") path (BC.pack "not a regular file") WrongType))
+      | not (isRegularFile st) -> pure (HeaderUnreadable (OsError (BC.pack "open") path (BC.pack "not a regular file") NotRegular))
       | otherwise -> do
           o <- try' (openFd path ReadOnly flags {nonBlock = True})
           case o of
-            Left e -> pure (Left (fileProblem (osError (BC.pack "open") path e)))
+            Left e -> pure (classify (osError (BC.pack "open") path e))
             Right fd -> (`finally` closeFd fd) $ do
               h <- readChunk fd (B.length header)
               pure $ case h of
-                Left e -> Left (fileProblem (osError (BC.pack "read") path e))
+                Left e -> classify (osError (BC.pack "read") path e)
                 Right bytes
-                  | bytes == header -> Right ()
-                  | otherwise -> Left (True, OsError (BC.pack "read") path (BC.pack "no age header") WrongType)
+                  | bytes == header -> HeaderOk
+                  | otherwise -> HeaderUnreadable (OsError (BC.pack "read") path (BC.pack "no age header") NotRegular)
   where
     header = BC.pack "age-encryption.org/v1\n"
-    fileProblem e = (osKind e `notElem` [Exhausted, Hardware], e)
+    classify e = if a5Unreadable (osKind e) then HeaderUnreadable e else HeaderFailure e
 
 -- ---------------------------------------------------------------- W3
 
@@ -242,9 +233,10 @@ recordHeader path = do
 writeRecipient :: StoreLayout -> ByteString -> IO (Either (Either ByteString ByteString) ())
 writeRecipient st recipient = do
   same <- sameFile (recipientFile st) (identityFile st)
-  if same
-    then pure (Left (Left (recipientFile st)))
-    else do
+  case same of
+    Same -> pure (Left (Left (recipientFile st)))
+    Unknown e -> pure (Left (Right (render e)))
+    _ -> do
       o <- try' (openFd (recipientFile st) WriteOnly flags {creat = Just 0o600, trunc = True})
       case o of
         Left e -> pure (Left (Right (render (osError (BC.pack "open") (recipientFile st) e))))
@@ -258,13 +250,24 @@ writeRecipient st recipient = do
   where
     render e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
 
-sameFile :: ByteString -> ByteString -> IO Bool
-sameFile a b = do
-  sa <- try' (getFileStatus a)
-  sb <- try' (getFileStatus b)
-  pure $ case (sa, sb) of
-    (Right x, Right y) -> deviceID x == deviceID y && fileID x == fileID y
-    _ -> False
+-- | W3's comparison. Only "recipient.txt does not exist" skips it; any other
+-- failure to compare refuses the save (PD-9).
+data Sameness = Same | NotSame | RecipientAbsent | Unknown OsError
+
+sameFile :: ByteString -> ByteString -> IO Sameness
+sameFile rp ip = do
+  sr <- try' (getFileStatus rp)
+  case sr of
+    Left e
+      | isDoesNotExistError e -> pure RecipientAbsent
+      | otherwise -> pure (Unknown (osError (BC.pack "stat") rp e))
+    Right x -> do
+      si <- try' (getFileStatus ip)
+      pure $ case si of
+        Left e -> Unknown (osError (BC.pack "stat") ip e)
+        Right y
+          | deviceID x == deviceID y && fileID x == fileID y -> Same
+          | otherwise -> NotSame
 
 writeAll :: Fd -> ByteString -> IO (Either IOException ())
 writeAll fd bytes
@@ -280,85 +283,111 @@ writeAll fd bytes
 data Published = PublishedOurs | FoundTheirs
   deriving (Eq, Show)
 
+-- | The lifecycle's guard: create a temporary file only while the command is
+-- running, registered from the moment it exists; and its release.
+type Guard = (ByteString -> IO (Either IOException Fd) -> IO (Either IOException Fd), ByteString -> IO ())
+
 -- | W2: the key line and LF, mode 0600, in a uniquely named temporary file of
 -- the store directory created exclusively and never reopened, synchronised,
 -- then published as identity.txt by a hard link, which never replaces an
 -- existing file. The temporary file is removed on every path. Left: the cause
 -- after "failed to write age identity: ".
-publishIdentity :: StoreLayout -> KeyLine -> IO (Either ByteString Published)
-publishIdentity st key = do
-  token <- randomToken 16
-  let tmp = joinPath (cleanPath (storeDir st)) (BC.pack ".hb-identity-" <> token)
-  made <- try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True})
-  case made of
-    Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
-    Right fd ->
-      ( do
-          w <- (writeAll fd (keyLineBytes key <> BC.pack "\n") >>= \r -> setFdMode fd 0o600 >> fileSynchronise fd >> pure r)
-                 `finally` closeFd fd
-          case w of
-            Left e -> pure (Left (renderOs (osError (BC.pack "write") tmp e)))
-            Right () -> do
-              l <- try' (createLink tmp (identityFile st))
-              pure $ case l of
-                Right () -> Right PublishedOurs
-                Left e
-                  | isAlreadyExistsError e -> Right FoundTheirs
-                  | otherwise -> Left (renderOs (osError (BC.pack "link") (identityFile st) e))
-      )
-        `finally` (try' (removeLink tmp) >> pure ())
-  where
-    renderOs e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
+publishIdentity :: Guard -> StoreLayout -> KeyLine -> IO (Either ByteString Published)
+publishIdentity (guard, release) st key = do
+  t <- randomToken 16
+  case t of
+    Left why -> pure (Left why)
+    Right token -> do
+      let tmp = joinPath (cleanPath (storeDir st)) (BC.pack ".hb-identity-" <> token)
+      made <- guard tmp (try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
+      case made of
+        Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
+        Right fd ->
+          ( do
+              w <- fill tmp fd (keyLineBytes key <> BC.pack "\n") `finally` closeFd fd
+              case w of
+                Left e -> pure (Left (renderOs e))
+                Right () -> do
+                  l <- try' (createLink tmp (identityFile st))
+                  pure $ case l of
+                    Right () -> Right PublishedOurs
+                    Left e
+                      | isAlreadyExistsError e -> Right FoundTheirs
+                      | otherwise -> Left (renderOs (osError (BC.pack "link") (identityFile st) e))
+          )
+            `finally` (removeTemp tmp >> release tmp)
+
+renderOs :: OsError -> ByteString
+renderOs e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
+
+-- | Write, set the mode and synchronise a new temporary file, each failure
+-- named as Go names it ("write", "chmod", "sync").
+fill :: ByteString -> Fd -> ByteString -> IO (Either OsError ())
+fill path fd bytes = do
+  w <- writeAll fd bytes
+  case w of
+    Left e -> pure (Left (osError (BC.pack "write") path e))
+    Right () -> do
+      m <- try' (setFdMode fd 0o600)
+      case m of
+        Left e -> pure (Left (osError (BC.pack "chmod") path e))
+        Right () -> either (Left . osError (BC.pack "sync") path) Right <$> try' (fileSynchronise fd)
 
 -- ---------------------------------------------------------------- W1
 
--- | A new record path, secret.<8 alphanumerics>.age, not yet present.
-newRecordPath :: ByteString -> IO (Either OsError ByteString)
+-- | A new record path, secret.<8 alphanumerics>.age, not yet present. Left:
+-- the message as the baseline prints it.
+newRecordPath :: ByteString -> IO (Either ByteString ByteString)
 newRecordPath dir = go (100 :: Int)
   where
-    go 0 = pure (Left (OsError (BC.pack "create") dir (BC.pack "could not allocate unique secret file") OtherOs))
+    go 0 = pure (Left (BC.pack "could not allocate unique secret file"))
     go n = do
-      token <- randomToken 8
-      let p = joinPath dir (newRecordName token)
-      s <- try' (getSymbolicLinkStatus p)
-      case s of
-        Left e
-          | isDoesNotExistError e -> pure (Right p)
-          | otherwise -> pure (Left (osError (BC.pack "lstat") p e))
-        Right _ -> go (n - 1)
+      t <- randomToken 8
+      case t of
+        Left why -> pure (Left why)
+        Right token -> do
+          let p = joinPath dir (newRecordName token)
+          s <- try' (getSymbolicLinkStatus p)
+          case s of
+            Left e
+              | isDoesNotExistError e -> pure (Right p)
+              | otherwise -> pure (Left (renderOs (osError (BC.pack "lstat") p e)))
+            Right _ -> go (n - 1)
 
--- | W1 and P1: the ciphertext goes to a new, uniquely named file of secrets/
--- whose name does not end in ".age", created exclusively with mode 0600,
--- written, synchronised and closed; `verify` then reads it; only if that
--- passes is it renamed over the target in one step. The target is never
--- opened, truncated or removed. The temporary file is removed on every path
--- the process survives. Left: the cause.
-commitCiphertext :: ByteString -> ByteString -> ByteString -> (ByteString -> IO (Either ByteString ())) -> IO (Either ByteString ())
-commitCiphertext dir target ciphertext verify = do
-  token <- randomToken 16
-  let tmp = joinPath dir (BC.pack ".hb-new-" <> token)
-  made <- try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True})
-  case made of
-    Left e -> pure (Left (render (osError (BC.pack "open") tmp e)))
-    Right fd ->
-      bracketOnError (pure ()) (\_ -> try' (removeLink tmp) >> pure ()) $ \_ -> do
-        w <- (do r <- writeAll fd ciphertext
-                 case r of
-                   Left e -> pure (Left e)
-                   Right () -> try' (setFdMode fd 0o600 >> fileSynchronise fd))
-               `finally` closeFd fd
-        result <- case w of
-          Left e -> pure (Left (render (osError (BC.pack "write") tmp e)))
-          Right () -> do
-            v <- verify tmp
-            case v of
-              Left why -> pure (Left why)
-              Right () -> either (Left . render . osError (BC.pack "rename") tmp) Right <$> try' (rename tmp target)
-        case result of
-          Left _ -> try' (removeLink tmp) >> pure result
-          Right () -> pure result
-  where
-    render e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
+-- | W1 with P1: the ciphertext goes to a uniquely named temporary file of
+-- secrets/ (not ending in .age), created exclusively with mode 0600 and never
+-- reopened for writing, synchronised, verified by `verify` (which may only
+-- read it), then renamed over the target in one step. The target is never
+-- truncated, removed or opened for writing; the temporary file is removed on
+-- every failure path. Left: the cause, as printed.
+commitCiphertext :: Guard -> ByteString -> ByteString -> ByteString -> (ByteString -> IO (Either ByteString ())) -> IO (Either ByteString ())
+commitCiphertext (guard, release) dir target ciphertext verify = do
+  t <- randomToken 16
+  case t of
+    Left why -> pure (Left why)
+    Right token -> do
+      let tmp = joinPath dir (BC.pack ".hb-new-" <> token)
+          discard = removeTemp tmp >> release tmp
+      made <- guard tmp (try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
+      case made of
+        Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
+        Right fd -> do
+          result <-
+            ( do
+                w <- fill tmp fd ciphertext `finally` closeFd fd
+                case w of
+                  Left e -> pure (Left (renderOs e))
+                  Right () -> do
+                    v <- verify tmp
+                    case v of
+                      Left why -> pure (Left why)
+                      -- Go's os.Rename error: "rename <old> <new>: <cause>".
+                      Right () -> either (Left . renderOs . osError (BC.pack "rename") (tmp <> BC.pack " " <> target)) Right <$> try' (rename tmp target)
+            )
+              `onException` discard
+          case result of
+            Left _ -> discard >> pure result
+            Right () -> release tmp >> pure result
 
 -- ---------------------------------------------------------------- removals
 
@@ -366,16 +395,32 @@ commitCiphertext dir target ciphertext verify = do
 removeFile :: ByteString -> IO (Either OsError ())
 removeFile p = either (Left . osError (BC.pack "remove") p) Right <$> try' (removeLink p)
 
+-- | Remove a temporary file of W1 or W2, if it is still there.
+removeTemp :: ByteString -> IO ()
+removeTemp p = () <$ try' (removeLink p)
+
 -- ---------------------------------------------------------------- randomness
 
--- | n letters and digits from the system's random device.
-randomToken :: Int -> IO ByteString
+-- | n letters and digits from the system's random device. Left: the error as
+-- printed.
+randomToken :: Int -> IO (Either ByteString ByteString)
 randomToken n = do
-  fd <- openFd (BC.pack "/dev/urandom") ReadOnly flags
-  raw <- (readN fd n) `finally` closeFd fd
-  pure (B.map (\w -> alphabet !! (fromIntegral w `mod` 62)) raw)
+  o <- try' (openFd (BC.pack "/dev/urandom") ReadOnly flags)
+  case o of
+    Left e -> pure (Left (renderOs (osError (BC.pack "open") (BC.pack "/dev/urandom") e)))
+    Right fd -> do
+      raw <- readN fd n `finally` closeFd fd
+      pure $ case raw of
+        Left e -> Left (renderOs (osError (BC.pack "read") (BC.pack "/dev/urandom") e))
+        Right bytes
+          | B.length bytes < n -> Left (BC.pack "read /dev/urandom: short read")
+          | otherwise -> Right (B.map (\w -> alphabet !! (fromIntegral w `mod` 62)) bytes)
   where
     alphabet = B.unpack (BC.pack "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
     readN fd k = do
-      chunk <- either ioError pure =<< readChunk fd k
-      if B.null chunk || B.length chunk >= k then pure chunk else B.append chunk <$> readN fd (k - B.length chunk)
+      chunk <- readChunk fd k
+      case chunk of
+        Left e -> pure (Left e)
+        Right c
+          | B.null c || B.length c >= k -> pure (Right c)
+          | otherwise -> fmap (B.append c) <$> readN fd (k - B.length c)

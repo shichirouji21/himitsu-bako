@@ -4,8 +4,8 @@
 {-# OPTIONS_GHC -Wno-orphans -Wno-incomplete-uni-patterns #-}
 module Main (main) where
 
-import qualified Data.ByteString as B
-import qualified Data.ByteString.Char8 as BC
+import qualified Data.ByteString as B (ByteString, all, drop, elem, empty, filter, init, isPrefixOf, last, length, map, null, pack, singleton, take, takeEnd, takeWhile, unpack)
+import qualified Data.ByteString.Char8 as BC (pack)
 import Data.Char (chr)
 import Data.Int (Int64)
 import Data.Maybe (isNothing)
@@ -189,11 +189,12 @@ payload =
               case mkStored n of
                 Nothing -> property False
                 Just name -> fmap (\(nm, sec) -> (storedBytes nm, secretBytes sec)) (decodePayload (encodePayload name (mkSecret s))) === Just (n, s)
+                  .&&. payloadBytes (encodePayload name (mkSecret s)) === n <> B.singleton 10 <> s
     , testCase "unreadable payloads" $ do
-        isNothing (decodePayload (b "no newline")) @?= True
-        isNothing (decodePayload (b "\nsecret")) @?= True
-        fmap (secretBytes . snd) (decodePayload (b "n\n")) @?= Just B.empty
-        fmap (secretBytes . snd) (decodePayload (b "n\nv\n\n")) @?= Just (b "v\n\n")
+        isNothing (decodePayload (mkPayload (b "no newline"))) @?= True
+        isNothing (decodePayload (mkPayload (b "\nsecret"))) @?= True
+        fmap (secretBytes . snd) (decodePayload (mkPayload (b "n\n"))) @?= Just B.empty
+        fmap (secretBytes . snd) (decodePayload (mkPayload (b "n\nv\n\n"))) @?= Just (b "v\n\n")
     ]
 
 -- ------------------------------------------------------------------ C6
@@ -259,6 +260,34 @@ identity =
         isLeft' (readIdentity (b "AGE-SECRET-KEY-PQ-1VXWANXAN8KWQ3TJ634NVQPKV6CH3N8SK2YT2YZDAD5UNSYJ6L0WQU046ND\n" <> key)) @?= True
         isLeft' (readIdentity (b "AGE-PLUGIN-FOO-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQS3PGXNK\n" <> key)) @?= True
         problem (readIdentity (b "")) @?= Just NoIdentity
+    , testCase "Go's strings.TrimSpace (Unicode white space by rune; an invalid byte is not space)" $ do
+        trimSpace (b "\xc2\xa0" <> key <> b "\xe2\x80\x83") @?= key
+        trimSpace (b "\t\v\f\r \xe3\x80\x80x\xe2\x80\xa8\xe2\x80\xa9\xe2\x80\xaf\xe2\x81\x9f\xe1\x9a\x80\xc2\x85") @?= b "x"
+        trimSpace (b "\xa0" <> key) @?= b "\xa0" <> key
+        trimSpace (key <> b "\x85") @?= key <> b "\x85"
+        trimSpace (b "\xe2\x80\x8b") @?= b "\xe2\x80\x8b"  -- U+200B is not white space
+        trimSpace (b "\xe2\x80\x8a\xe2\x80\x80") @?= B.empty  -- U+200A, U+2000
+        trimSpace (b "\xe2\x80\x8c") @?= b "\xe2\x80\x8c"  -- U+200C is not white space
+        firstKeyLine (b "\xc2\xa0\n" <> key) @?= Just key
+        firstKeyLine (b "\xc2\xa0" <> key <> b "\xe2\x80\x83\n") @?= Just key
+    , testCase "an invalid byte makes the key line mixed case (Go's ToLower/ToUpper give U+FFFD)" $ do
+        problem (readIdentity (b "\xa0" <> key)) @?= Just (InvalidIdentity (b "malformed secret key: mixed case"))
+        problem (readIdentity (key <> b "\x85")) @?= Just (InvalidIdentity (b "malformed secret key: mixed case"))
+    , testCase "age's bech32 checks go by rune (value) at byte offsets" $ do
+        problem (readIdentity (b "\xe2\x80\x8b" <> key))
+          @?= Just (InvalidIdentity (b "malformed secret key: invalid character human-readable part: s[0]=8203"))
+        problem (readIdentity (b "AGE-SECRET-KEY-1\xe2\x80\x8b\&CF30R8YKNDDKZ7NL9A44NK0TM9KX9KVKCGAHR47EWUR5TW7RJU0QNHXHH8"))
+          @?= Just (InvalidIdentity (b "malformed secret key: invalid character data part: s[0]=8203"))
+    , testCase "D4 and D6: the save's identity decision" $ do
+        identityAction IdPresent False IdPresent @?= UseExisting
+        identityAction IdPresent True IdAbsent @?= UseExisting
+        identityAction IdAbsent False IdAbsent @?= CreateNew
+        identityAction IdAbsent True IdAbsent @?= RefuseMissing
+        identityAction IdAbsent True IdDangling @?= RefuseMissing
+        identityAction IdDangling True IdDangling @?= RefuseMissing
+        identityAction IdDangling False IdDangling @?= RefuseDangling
+        identityAction IdAbsent True IdPresent @?= UseExisting  -- a concurrent first save published it
+        identityAction IdDangling True IdPresent @?= UseExisting
     ]
   where
     key = b "AGE-SECRET-KEY-1CF30R8YKNDDKZ7NL9A44NK0TM9KX9KVKCGAHR47EWUR5TW7RJU0QNHXHH8"
@@ -386,4 +415,26 @@ errors =
         renderError B.empty (IdentityMissingWithSecrets (b "/s/identity.txt"))
           @?= b "Error: identity file \"/s/identity.txt\" is missing but the store contains secrets; restore the identity file, or move the old secret files away to start a new store\n"
     , testCase "version" $ versionLine @?= b "himitsu-bako 2.0.0\n"
+    , testCase "A5's allow-list of unreadable records" $ do
+        map a5Unreadable [NotFound, Denied, LinkLoop, NotRegular] @?= [True, True, True, True]
+        a5Unreadable OtherOs @?= False
+    , testCase "the system's text of an IOException, as Go writes it" $ do
+        ioCause "/s/x: openFile: does not exist (No such file or directory)" @?= b "no such file or directory"
+        ioCause "posix_spawnp: permission denied (Permission denied)" @?= b "permission denied"
+        ioCause "user error (no pipe)" @?= b "no pipe"
+        ioCause "fdRead: end of file" @?= b "end of file"
+    , testCase "D16: a duplicate is removed only if its second look shows the saved name" $ do
+        let Just n = mkStored (b "dup")
+            Just o = mkStored (b "other")
+        removeDuplicate n (Decrypted n) @?= True
+        removeDuplicate n (Decrypted o) @?= False
+        removeDuplicate n Unreadable @?= False
+        removeDuplicate n (ToolFailureOutcome (b "exit status 2")) @?= False
+    , testCase "the environment as Go reads it (an entry without '=' is skipped)" $ do
+        parseEnviron [b "A=1", b "NOEQUALS", b "B=x=y", b "A=2", b "=empty"]
+          @?= [(b "A", b "1"), (b "B", b "x=y"), (b "A", b "2"), (B.empty, b "empty")]
+        lookup (b "A") (parseEnviron [b "A=1", b "A=2"]) @?= Just (b "1")
+    , testCase "D1: --clear-after is an undefined flag (never passed to a binary)" $
+        either (\(FlagError l) -> l) (const B.empty) (interpret [b "--clear-after", b "1", b "x"])
+          @?= b "flag provided but not defined: -clear-after"
     ]

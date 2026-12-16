@@ -7,10 +7,14 @@ module HimitsuBako.Core.Identity
   , IdentityProblem (..)
   , readIdentity
   , firstKeyLine
+  , trimSpace
+  , Presence (..)
+  , IdentityAction (..)
+  , identityAction
   ) where
 
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B (dropWhile, dropWhileEnd, length, split, uncons)
+import qualified Data.ByteString as B (drop, isPrefixOf, isSuffixOf, length, pack, split, take, uncons)
 import qualified Data.ByteString.Char8 as BC (pack)
 
 import qualified HimitsuBako.Core.Bech32 as Bech32
@@ -26,11 +30,28 @@ data IdentityProblem
   | InvalidIdentity ByteString  -- ^ the cause
   deriving (Eq, Show)
 
--- | Go's strings.TrimSpace for ASCII whitespace (the key alphabet is ASCII).
+-- | Go's strings.TrimSpace: leading and trailing white space as Unicode
+-- defines it (unicode.IsSpace), read as UTF-8 runes. A byte that does not
+-- begin a valid rune is not white space, so a lone 0x85 or 0xA0 stays.
 trimSpace :: ByteString -> ByteString
-trimSpace = B.dropWhileEnd ws . B.dropWhile ws
+trimSpace = dropEnd . dropStart
   where
-    ws w = w == 32 || (w >= 9 && w <= 13) || w == 0x85 || w == 0xA0
+    dropStart b = case [n | n <- spaceRunes, n `B.isPrefixOf` b] of
+      (n : _) -> dropStart (B.drop (B.length n) b)
+      [] -> b
+    dropEnd b = case [n | n <- spaceRunes, n `B.isSuffixOf` b] of
+      (n : _) -> dropEnd (B.take (B.length b - B.length n) b)
+      [] -> b
+
+-- | The UTF-8 encodings of Go's white space: \t \n \v \f \r, space, U+0085,
+-- U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000.
+spaceRunes :: [ByteString]
+spaceRunes =
+  map B.pack $
+    [[w] | w <- [9, 10, 11, 12, 13, 32]]
+      ++ [[0xC2, 0x85], [0xC2, 0xA0], [0xE1, 0x9A, 0x80]]
+      ++ [[0xE2, 0x80, w] | w <- [0x80 .. 0x8A] ++ [0xA8, 0xA9, 0xAF]]
+      ++ [[0xE2, 0x81, 0x9F], [0xE3, 0x80, 0x80]]
 
 firstKeyLine :: ByteString -> Maybe ByteString
 firstKeyLine content = go (B.split 10 content)
@@ -56,3 +77,25 @@ readIdentity content = case firstKeyLine content of
       | otherwise -> Right (KeyLine line)
   where
     quoted h = BC.pack "\"" <> h <> BC.pack "\""
+
+-- | What a save finds at identity.txt.
+data Presence = IdPresent | IdAbsent | IdDangling
+  deriving (Eq, Show)
+
+-- | What a save does about its identity (W2, D4, D6).
+data IdentityAction
+  = UseExisting
+  | CreateNew
+  | RefuseMissing  -- ^ D4: missing (a dangling link counts) while secrets exist
+  | RefuseDangling  -- ^ D6: a dangling link in a store without secrets
+  deriving (Eq, Show)
+
+-- | The first look at identity.txt, whether secrets/ has *.age entries (asked
+-- only when the first look did not find it), and the second look taken after
+-- that listing (so that a concurrent first save is no lost identity).
+identityAction :: Presence -> Bool -> Presence -> IdentityAction
+identityAction IdPresent _ _ = UseExisting
+identityAction _ True IdPresent = UseExisting
+identityAction _ True _ = RefuseMissing
+identityAction IdDangling False _ = RefuseDangling
+identityAction IdAbsent False _ = CreateNew

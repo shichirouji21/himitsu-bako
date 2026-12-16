@@ -140,6 +140,9 @@ def relative_path_entry():
     def calls(ctx):
         from ..sandbox import install_substitutes
         install_substitutes(ctx.root, ctx.tools, names=("pbcopy", "pbpaste"), bindir=ctx.path("cwd", "relbin"))
+        # Their recorder writes beside them: a start through the relative entry leaves a record (Lead #23 D4).
+        for d in ("records", "calls"):
+            os.makedirs(ctx.path("cwd", d), exist_ok=True)
         path = b"relbin:" + ctx.root.pb("sub", "bin") + b":" + os.fsencode(ctx.tools.age_dir)
         return [Call([b"-s"], stdin=b"x\n", subst=("pbcopy", "pbpaste", "wl-copy", "wl-paste"), path_override=path),
                 Call([b"--timeout=0", b"alpha"], subst=("pbcopy", "pbpaste", "wl-copy", "wl-paste"), path_override=path)]
@@ -149,6 +152,9 @@ def relative_path_entry():
         E.children(ctx, obs[0], ["wl-paste"], 0)
         E.exit_ok(ctx, obs[1], 1)
         E.children(ctx, obs[1], ["wl-copy"], 1)
+        ran = os.listdir(ctx.path("cwd", "records"))
+        if ran:
+            ctx.fail("a tool reached through the relative PATH entry was started: %r" % ran)
 
     scenario("c13-relative-entry-skips-tool", setup=setup, calls=calls, expect=expect)
 

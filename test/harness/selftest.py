@@ -27,7 +27,7 @@ def main():
     a = ap.parse_args()
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir, fzf_dir=a.fzf_dir)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    work = os.path.realpath(a.work)
+    work = sandbox.invocation_dir(a.work, 'self')  # one work directory per invocation
     ident, other = fixtures.new_identity(tools), fixtures.new_identity(tools)
     fixtures.MEMO = {}  # as in E3: both runs of a scenario get the same fixture bytes
     cat = {s.name: s for s in load_all()}

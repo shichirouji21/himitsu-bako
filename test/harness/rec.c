@@ -156,7 +156,11 @@ int main(int argc, char **argv) {
             fprintf(stderr, "hb-rec: record path too long\n");
             return 125;
         }
-        rfd = open(recpath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        /* Written as <name>.rec.part and renamed when complete: a recorder
+         * killed half-way leaves no record that could be read as one. */
+        char partpath[PATH_MAX + 8];
+        snprintf(partpath, sizeof partpath, "%s.part", recpath);
+        rfd = open(partpath, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (rfd < 0 && errno != EEXIST) die("create record");
     }
     if (rfd < 0) die("create record");
@@ -207,6 +211,11 @@ int main(int argc, char **argv) {
     fprintf(out, "end\n");
     if (fflush(out) != 0 || fsync(rfd) != 0) die("write record");
     if (fclose(out) != 0) die("close record");
+    {
+        char partpath[PATH_MAX + 8];
+        snprintf(partpath, sizeof partpath, "%s.part", recpath);
+        if (rename(partpath, recpath) != 0) die("publish record");
+    }
 
     /* 4. Hand over to the behaviour program; everything inherited stays as it was. */
     char **nargv = calloc((size_t)argc + 6, sizeof *nargv);

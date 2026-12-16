@@ -1,8 +1,6 @@
-diff --git a/src/HimitsuBako/Shell/Fzf.hs b/src/HimitsuBako/Shell/Fzf.hs
-index deb6092..d41d796 100644
 --- a/src/HimitsuBako/Shell/Fzf.hs
 +++ b/src/HimitsuBako/Shell/Fzf.hs
-@@ -17,7 +17,7 @@ import HimitsuBako.Shell.Process (Child (..), ChildExit (..), In (..), Out (..),
+@@ -17,7 +17,7 @@
  -- | Just stdout when fzf exited 0.
  runFzf :: Spawner -> ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)
  runFzf sp exe prompt input = do

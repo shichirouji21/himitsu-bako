@@ -7,6 +7,7 @@ module HimitsuBako.Core.Records
   , matchesFor
   , fzfInput
   , parseSelection
+  , removeDuplicate
   , isRecordName
   , newRecordName
   ) where
@@ -82,3 +83,10 @@ isRecordName n = BC.pack ".age" `B.isSuffixOf` n
 -- | secret.<8 alphanumerics>.age from eight random bytes.
 newRecordName :: ByteString -> ByteString
 newRecordName token = BC.pack "secret." <> token <> BC.pack ".age"
+
+-- | D16: after a save, a further duplicate is removed only when the second
+-- look decrypted it and it still carries the saved name; unreadable, renamed
+-- or a tool failure: it stays (A5's one exception).
+removeDuplicate :: StoredName -> Outcome -> Bool
+removeDuplicate saved (Decrypted n) = n == saved
+removeDuplicate _ _ = False

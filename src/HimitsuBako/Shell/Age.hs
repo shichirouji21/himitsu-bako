@@ -2,11 +2,14 @@
 -- payloads and keys travel on pipes only; age's stderr is captured, never
 -- passed through.
 module HimitsuBako.Shell.Age
-  ( AgeTools (..)
+  ( Age
+  , AgeKeygen
   , findAge
+  , findKeygen
   , Decrypt (..)
   , decryptRecord
   , decryptAll
+  , outcome
   , encryptPayload
   , recipientOf
   , generateKey
@@ -22,27 +25,31 @@ import qualified Data.ByteString as B (drop, dropWhileEnd, hGetContents, hPut, i
 import qualified Data.ByteString.Char8 as BC (lines, pack)
 import System.IO (hClose)
 
-import HimitsuBako.Core.Error (ToolFailure (..), renderOsError, renderToolFailure)
+import HimitsuBako.Core.Error (ToolFailure (..), ioCause, renderOsError, renderToolFailure)
 import HimitsuBako.Core.Identity (KeyLine, keyLineBytes, readIdentity)
 import HimitsuBako.Core.Records (Outcome (..))
-import HimitsuBako.Core.Secret (decodePayload)
-import HimitsuBako.Shell.Files (recordHeader)
+import HimitsuBako.Core.Secret (Payload, decodePayload, mkPayload, payloadBytes)
+import HimitsuBako.Shell.Files (Header (..), recordHeader)
 import HimitsuBako.Shell.Probe (lookPath)
 import HimitsuBako.Shell.Process (Child (..), ChildExit (..), In (..), Out (..), Spawner, signalName, spawn, waitChild)
 
-data AgeTools = AgeTools
-  { agePath :: ByteString
-  , ageKeygenPath :: ByteString
-  }
+-- | The resolved `age` (C13).
+newtype Age = Age ByteString
 
--- | Both tools per C13, or Nothing (D9: "age is not installed ...").
-findAge :: (ByteString -> Maybe ByteString) -> IO (Maybe AgeTools)
-findAge env = do
-  a <- lookPath env (BC.pack "age")
-  k <- lookPath env (BC.pack "age-keygen")
-  pure (AgeTools <$> a <*> k)
+-- | The resolved `age-keygen` (C13).
+newtype AgeKeygen = AgeKeygen ByteString
+
+-- | Ruling (e) of the cp-store review: each tool is looked up where a command
+-- needs it; Nothing gives D9's message.
+findAge :: (ByteString -> Maybe ByteString) -> IO (Maybe Age)
+findAge env = fmap Age <$> lookPath env (BC.pack "age")
+
+findKeygen :: (ByteString -> Maybe ByteString) -> IO (Maybe AgeKeygen)
+findKeygen env = fmap AgeKeygen <$> lookPath env (BC.pack "age-keygen")
 
 -- | Run a tool: stdin bytes in, stdout and stderr captured, exit observed.
+-- Left: the start failed, or a pipe of the tool could not be read (a tool
+-- failure, A5).
 runTool :: Spawner -> ByteString -> [ByteString] -> ByteString -> IO (Either ByteString (ChildExit, ByteString, ByteString))
 runTool sp exe args input = do
   started <- spawn sp exe args Nothing InPipe OutPipe OutPipe False
@@ -59,32 +66,38 @@ runTool sp exe args input = do
         out <- takeMVar outBox
         err <- takeMVar errBox
         ex <- waitChild sp c
-        pure $ Right (ex, either (const mempty) id (out :: Either IOException ByteString), either (const mempty) id (err :: Either IOException ByteString))
+        pure $ case (out :: Either IOException ByteString, err :: Either IOException ByteString) of
+          (Right o, Right e) -> Right (ex, o, e)
+          (Left e, _) -> Left (readFailure e)
+          (_, Left e) -> Left (readFailure e)
       _ -> waitChild sp c >> pure (Left (BC.pack "the tool's pipes were not created"))
+  where
+    readFailure e = BC.pack "read |0: " <> ioCause (show e)
 
 failure :: ChildExit -> ToolFailure
 failure (Exited n) = ExitStatus n
 failure (Signalled s) = KilledBy (signalName s)
 
 -- | One record, as A5 classifies it, with the payload or the cause.
-data Decrypt = DecryptOk ByteString | DecryptUnreadable ByteString | DecryptFailure ByteString
+data Decrypt = DecryptOk Payload | DecryptUnreadable ByteString | DecryptFailure ByteString
 
-decryptRecord :: Spawner -> AgeTools -> KeyLine -> ByteString -> IO Decrypt
-decryptRecord sp tools key path = do
+decryptRecord :: Spawner -> Age -> KeyLine -> ByteString -> IO Decrypt
+decryptRecord sp (Age age) key path = do
   h <- recordHeader path
   case h of
-    Left (True, e) -> pure (DecryptUnreadable (renderOsError e))
-    Left (False, e) -> pure (DecryptFailure (renderOsError e))
-    Right () -> do
-      r <- runTool sp (agePath tools) (map BC.pack ["-d", "-i", "-", "--"] ++ [path]) (keyLineBytes key <> BC.pack "\n")
+    HeaderUnreadable e -> pure (DecryptUnreadable (renderOsError e))
+    HeaderFailure e -> pure (DecryptFailure (renderOsError e))
+    HeaderOk -> do
+      r <- runTool sp age (map BC.pack ["-d", "-i", "-", "--"] ++ [path]) (keyLineBytes key <> BC.pack "\n")
       pure $ case r of
         Left why -> DecryptFailure why
         -- A payload that fails C5 is unreadable for discovery (see `outcome`);
         -- the caller that wanted this record says "has invalid payload".
-        Right (Exited 0, out, _) -> DecryptOk out
+        Right (Exited 0, out, _) -> DecryptOk (mkPayload out)
         Right (Exited 1, _, err) -> DecryptUnreadable (ageMessage err)
         Right (ex, _, err) -> DecryptFailure (renderToolFailure (failure ex) <> firstLine err)
 
+-- | Discovery's view of a record: the name only (a copy, C14), never the payload.
 outcome :: Decrypt -> Outcome
 outcome d = case d of
   DecryptOk p -> maybe Unreadable (Decrypted . fst) (decodePayload p)
@@ -105,32 +118,32 @@ firstLine err = case BC.lines err of
 
 -- | Every record, at most `bound` age processes at a time; results in the
 -- order of the paths given, whatever order the children finish in (A6).
-decryptAll :: Int -> Spawner -> AgeTools -> KeyLine -> [ByteString] -> IO [(ByteString, Outcome)]
-decryptAll bound sp tools key paths = do
+decryptAll :: Int -> Spawner -> Age -> KeyLine -> [ByteString] -> IO [(ByteString, Outcome)]
+decryptAll bound sp age key paths = do
   sem <- newQSem bound
   boxes <- forM paths $ \p -> do
     box <- newEmptyMVar
     _ <- forkIO $ do
-      r <- try (bracket_ (waitQSem sem) (signalQSem sem) (decryptRecord sp tools key p))
+      r <- try (bracket_ (waitQSem sem) (signalQSem sem) (decryptRecord sp age key p >>= evaluate . outcome))
       putMVar box $ case r of
-        Left e -> ToolFailureOutcome (BC.pack (show (e :: SomeException)))
-        Right d -> outcome d
+        Left (_ :: SomeException) -> ToolFailureOutcome (BC.pack "internal error")
+        Right o -> o
     pure (p, box)
   forM boxes $ \(p, box) -> (,) p <$> takeMVar box
 
 -- | age -e -r RECIPIENT, payload on stdin, ciphertext captured (A4).
-encryptPayload :: Spawner -> AgeTools -> ByteString -> ByteString -> IO (Either ByteString ByteString)
-encryptPayload sp tools recipient payload = do
-  r <- runTool sp (agePath tools) [BC.pack "-e", BC.pack "-r", recipient] payload
+encryptPayload :: Spawner -> Age -> ByteString -> Payload -> IO (Either ByteString ByteString)
+encryptPayload sp (Age age) recipient payload = do
+  r <- runTool sp age [BC.pack "-e", BC.pack "-r", recipient] (payloadBytes payload)
   pure $ case r of
     Left why -> Left why
     Right (Exited 0, out, _) -> Right out
     Right (ex, _, err) -> Left (renderToolFailure (failure ex) <> firstLine err)
 
 -- | age-keygen -y with the key on stdin: the recipient (A3).
-recipientOf :: Spawner -> AgeTools -> KeyLine -> IO (Either ByteString ByteString)
-recipientOf sp tools key = do
-  r <- runTool sp (ageKeygenPath tools) [BC.pack "-y"] (keyLineBytes key <> BC.pack "\n")
+recipientOf :: Spawner -> AgeKeygen -> KeyLine -> IO (Either ByteString ByteString)
+recipientOf sp (AgeKeygen keygen) key = do
+  r <- runTool sp keygen [BC.pack "-y"] (keyLineBytes key <> BC.pack "\n")
   pure $ case r of
     Left why -> Left why
     Right (Exited 0, out, _) -> case filter (not . B.null) (BC.lines out) of
@@ -139,9 +152,9 @@ recipientOf sp tools key = do
     Right (ex, _, err) -> Left (renderToolFailure (failure ex) <> firstLine err)
 
 -- | age-keygen: a new X25519 key line, checked like any identity.
-generateKey :: Spawner -> AgeTools -> IO (Either ByteString KeyLine)
-generateKey sp tools = do
-  r <- runTool sp (ageKeygenPath tools) [] mempty
+generateKey :: Spawner -> AgeKeygen -> IO (Either ByteString KeyLine)
+generateKey sp (AgeKeygen keygen) = do
+  r <- runTool sp keygen [] mempty
   pure $ case r of
     Left why -> Left why
     Right (Exited 0, out, _) -> case [l | l <- BC.lines out, BC.pack "AGE-SECRET-KEY-1" `B.isPrefixOf` l] of

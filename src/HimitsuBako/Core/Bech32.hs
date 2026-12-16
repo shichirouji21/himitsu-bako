@@ -7,10 +7,13 @@ module HimitsuBako.Core.Bech32
 
 import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B (drop, elemIndexEnd, length, map, pack, take, unpack)
+import qualified Data.ByteString as B (all, drop, elemIndexEnd, length, map, null, pack, take, unpack)
+import Data.Char (chr, ord, toLower, toUpper)
 import qualified Data.ByteString.Char8 as BC (pack)
 import Data.List (elemIndex)
 import Data.Word (Word8)
+
+import HimitsuBako.Core.Quote (decodeRune)
 
 charset :: String
 charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -23,24 +26,35 @@ decode s
   | pos < 1 || pos + 7 > B.length s =
       Left (BC.pack ("separator '1' at invalid position: pos=" ++ show pos ++ ", len=" ++ show (B.length s)))
   | otherwise = do
-      mapM_ hrpChar (zip [0 :: Int ..] (B.unpack hrp))
-      vals <- traverse value (zip [0 :: Int ..] (B.unpack (B.drop (pos + 1) lowerS)))
+      mapM_ hrpChar (runes hrp)
+      vals <- traverse value (runes (B.drop (pos + 1) lowerS))
       if not (verify (B.unpack (B.take pos lowerS)) vals)
         then Left (BC.pack "invalid checksum")
         else case convertBits (take (length vals - 6) vals) of
           Nothing -> Left (BC.pack "illegal zero padding")
           Just bytes -> Right (hrp, B.pack bytes)
   where
-    lowerS = B.map (\c -> if c >= 65 && c <= 90 then c + 32 else c) s
-    upperS = B.map (\c -> if c >= 97 && c <= 122 then c - 32 else c) s
+    lowerS = goCase toLower s
+    upperS = goCase toUpper s
     pos = maybe (-1) id (B.elemIndexEnd 49 s)  -- the last '1'
     hrp = B.take pos s
     hrpChar (i, c)
       | c < 33 || c > 126 = Left (BC.pack ("invalid character human-readable part: s[" ++ show i ++ "]=" ++ show c))
       | otherwise = Right ()
-    value (i, c) = case elemIndex (toEnum (fromIntegral c)) charset of
+    value (i, c) = case elemIndex (chr c) charset of
       Just d -> Right (fromIntegral d :: Word8)
       Nothing -> Left (BC.pack ("invalid character data part: s[" ++ show i ++ "]=" ++ show c))
+
+-- | Go's `for p, c := range s`: each rune with its byte offset; a byte that
+-- does not begin a valid rune is U+FFFD (65533), one byte wide.
+runes :: ByteString -> [(Int, Int)]
+runes = go 0
+  where
+    go off b
+      | B.null b = []
+      | otherwise = case decodeRune b of
+          Just (c, n) -> (off, ord c) : go (off + n) (B.drop n b)
+          Nothing -> (off, 0xFFFD) : go (off + 1) (B.drop 1 b)
 
 polymod :: [Word8] -> Int
 polymod = foldl step 1
@@ -69,3 +83,30 @@ convertBits = go 0 0 []
        in if bits' >= 8
             then go (acc' .&. ((1 `shiftL` (bits' - 8)) - 1)) (bits' - 8) (fromIntegral (acc' `shiftR` (bits' - 8)) : out) vs
             else go acc' bits' out vs
+
+-- | Go's strings.ToLower / ToUpper over bytes (age compares s with both):
+-- every rune mapped by Unicode's simple case mapping; a byte that does not
+-- begin a valid rune becomes U+FFFD, so a key line holding one is "mixed
+-- case" (Lead #30 PD-4).
+goCase :: (Char -> Char) -> ByteString -> ByteString
+goCase f s
+  | B.all (< 0x80) s = B.map (\w -> fromIntegral (ord (f (chr (fromIntegral w))))) s
+  | otherwise = B.pack (go s)
+  where
+    go b
+      | B.null b = []
+      | otherwise = case decodeRune b of
+          Just (c, n) -> utf8 (f c) ++ go (B.drop n b)
+          Nothing -> [0xEF, 0xBF, 0xBD] ++ go (B.drop 1 b)
+
+-- | The UTF-8 encoding of one character.
+utf8 :: Char -> [Word8]
+utf8 c
+  | n < 0x80 = [fromIntegral n]
+  | n < 0x800 = [0xC0 .|. hi 6, cont 0]
+  | n < 0x10000 = [0xE0 .|. hi 12, cont 6, cont 0]
+  | otherwise = [0xF0 .|. hi 18, cont 12, cont 6, cont 0]
+  where
+    n = ord c
+    hi k = fromIntegral (n `shiftR` k)
+    cont k = 0x80 .|. (fromIntegral (n `shiftR` k) .&. 0x3F)

@@ -9,6 +9,7 @@ let
   hb-rec = pkgs.runCommandCC "hb-rec" { } ''
     mkdir -p $out/bin
     $CC -O2 -Wall -Wextra -o $out/bin/hb-rec ${../test/harness/rec.c}
+    $CC -O2 -Wall -Wextra -o $out/bin/hb-envexec ${../test/harness/envexec.c}
   '';
   python = pkgs.python3;
   # Arguments that bind the harness to the pinned tools.

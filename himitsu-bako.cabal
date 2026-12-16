@@ -37,6 +37,7 @@ library
     HimitsuBako.Shell.Clipboard
     HimitsuBako.Shell.Files
     HimitsuBako.Shell.Fzf
+    HimitsuBako.Shell.Platform
     HimitsuBako.Shell.Probe
     HimitsuBako.Shell.Process
     HimitsuBako.Shell.Prompt

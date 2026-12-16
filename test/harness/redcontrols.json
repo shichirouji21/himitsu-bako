@@ -106,15 +106,15 @@
   },
   {
    "scenario": "q9-real-fzf-reveal",
-   "failure": "."
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   },
   {
    "scenario": "q9-real-fzf-delete",
-   "failure": "."
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   },
   {
    "scenario": "q9-real-fzf-rename",
-   "failure": "."
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   }
  ],
  "w1-remove-before-rename": [
@@ -134,6 +134,42 @@
    "scenario": "trace-first-save",
    "failure": "W2: (0 publications|rename\\w* touches identity)",
    "class_i": true
+  }
+ ],
+ "l1-spawner-never-closes": [
+  {
+   "scenario": "lt-signal-during-discovery-24-sigterm",
+   "failure": "processes (alive after exit|left behind)"
+  },
+  {
+   "scenario": "lt-signal-during-discovery-24-sigint",
+   "failure": "processes (alive after exit|left behind)"
+  }
+ ],
+ "a7-sigchld-not-restored": [
+  {
+   "scenario": "sigchld-ignored-on-entry-reveal",
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]",
+   "machines": [
+    "linux"
+   ]
+  },
+  {
+   "scenario": "sigchld-ignored-on-entry-save",
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]",
+   "machines": [
+    "linux"
+   ]
+  }
+ ],
+ "d9-keygen-everywhere": [
+  {
+   "scenario": "d9-only-age-keygen-missing-reveal-fzf",
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
+  },
+  {
+   "scenario": "d9-only-age-keygen-missing-delete",
+   "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   }
  ]
 }

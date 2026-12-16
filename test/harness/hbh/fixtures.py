@@ -84,10 +84,30 @@ def pq_key_line(tools: Tools) -> bytes:
     return memo(("age-keygen-pq",), make)
 
 
+# Go's unicode.IsSpace runes, UTF-8 encoded (strings.TrimSpace).
+GO_SPACES = [bytes([w]) for w in (9, 10, 11, 12, 13, 32)] + [
+    b"\xc2\x85", b"\xc2\xa0", b"\xe1\x9a\x80", b"\xe2\x80\xa8", b"\xe2\x80\xa9", b"\xe2\x80\xaf",
+    b"\xe2\x81\x9f", b"\xe3\x80\x80"] + [b"\xe2\x80" + bytes([w]) for w in range(0x80, 0x8b)]
+
+
+def go_trim_space(b: bytes) -> bytes:
+    """Go's strings.TrimSpace: Unicode white space by rune at both ends; a
+    byte that does not begin a valid rune is not white space."""
+    changed = True
+    while changed:
+        changed = False
+        for sp in GO_SPACES:
+            if b.startswith(sp):
+                b, changed = b[len(sp):], True
+            if b.endswith(sp) and b:
+                b, changed = b[:-len(sp)], True
+    return b
+
+
 def first_key_line(identity_file: bytes) -> bytes | None:
-    """C11: the first non-empty, non-# line, trimmed."""
+    """C11: the first non-empty, non-# line, trimmed as Go's TrimSpace trims."""
     for line in identity_file.split(b"\n"):
-        line = line.strip()
+        line = go_trim_space(line)
         if not line or line.startswith(b"#"):
             continue
         return line

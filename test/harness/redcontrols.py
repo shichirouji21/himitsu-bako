@@ -38,7 +38,7 @@ def main():
     table = json.load(open(a.table))
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir, fzf_dir=a.fzf_dir, strace=a.strace)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    work = os.path.realpath(a.work)
+    work = sandbox.invocation_dir(a.work, 'red')  # one work directory per invocation
     ident, other = fixtures.new_identity(tools), fixtures.new_identity(tools)
     cat = {s.name: s for s in load_all()}
     green = 0

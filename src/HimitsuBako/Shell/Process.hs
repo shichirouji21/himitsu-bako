@@ -18,15 +18,15 @@ module HimitsuBako.Shell.Process
   , ChildExit (..)
   , spawn
   , waitChild
-  , stopChild
+  , closeSpawner
   , stopAll
   , signalName
   ) where
 
 import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar (MVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar, takeMVar, withMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
 import Control.Exception (IOException, SomeException, mask_, try)
-import Control.Monad (forM_, unless)
+import Control.Monad (filterM, forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (isPrefixOf)
 import qualified Data.ByteString.Char8 as BC (pack)
@@ -47,18 +47,25 @@ import System.Process
   , proc
   , waitForProcess
   )
-import qualified System.Posix.Env.ByteString as Env (getEnvironment)
+import qualified System.Posix.Env.ByteString as Env (getEnvironmentPrim)
 
+import HimitsuBako.Core.Error (ioCause)
 import HimitsuBako.Core.FsString (toFsString)
+import HimitsuBako.Core.Location (parseEnviron)
 
--- | The lock of ruling (b) and the children alive (for C2's cleanup, A7).
+-- | The lock of ruling (b), whether children may still start (False once the
+-- command is ending), and the children alive (for C2's cleanup, A7).
 data Spawner = Spawner
-  { spLock :: MVar ()
+  { spLock :: MVar Bool
   , spLive :: MVar (Map.Map CPid ProcessHandle)
   }
 
 newSpawner :: IO Spawner
-newSpawner = Spawner <$> newMVar () <*> newMVar Map.empty
+newSpawner = Spawner <$> newMVar True <*> newMVar Map.empty
+
+-- | No child starts after this returns: starts happen under the same lock.
+closeSpawner :: Spawner -> IO ()
+closeSpawner sp = modifyMVar_ (spLock sp) (const (pure False))
 
 data In = InNull | InPipe
 data Out = OutInherit | OutPipe | OutNull
@@ -82,7 +89,7 @@ spawn sp exe args override i o e newSession
       env <- case override of
         Nothing -> pure Nothing
         Just (k, v) -> do
-          vars <- Env.getEnvironment
+          vars <- parseEnviron <$> Env.getEnvironmentPrim
           pure (Just [(toFsString a, toFsString b) | (a, b) <- (k, v) : filter ((/= k) . fst) vars])
       -- The null device: the one write-open outside the files module (R1).
       let nullDev mode = do
@@ -108,17 +115,21 @@ spawn sp exe args override i o e newSession
                 , delegate_ctlc = False
                 , env = env
                 }
-        withMVar (spLock sp) $ \_ -> mask_ $ do
-          marked <- cloexecAll
-          case marked of
-            Left why -> pure (Left why)
-            Right () -> do
-              (hi, ho, he, ph) <- createProcess cp
-              pid <- getPid ph
-              forM_ pid $ \p -> modifyMVar_ (spLive sp) (pure . Map.insert p ph)
-              pure (Right (Child hi ho he ph pid))
+        withMVar (spLock sp) $ \open -> mask_ $
+          if not open
+            then pure (Left (BC.pack "the command is ending"))
+            else do
+              marked <- cloexecAll
+              case marked of
+                Left why -> pure (Left why)
+                Right () -> do
+                  (hi, ho, he, ph) <- createProcess cp
+                  pid <- getPid ph
+                  forM_ pid $ \p -> modifyMVar_ (spLive sp) (pure . Map.insert p ph)
+                  pure (Right (Child hi ho he ph pid))
       pure $ case r of
-        Left err -> Left (BC.pack (show (err :: IOException)))
+        -- Go's form for a start that fails (PD-5): "fork/exec <path>: <cause>".
+        Left err -> Left (BC.pack "fork/exec " <> exe <> BC.pack ": " <> ioCause (show (err :: IOException)))
         Right x -> x
 
 -- | Every descriptor above 2 close-on-exec, from /dev/fd. Called under the lock.
@@ -149,35 +160,23 @@ waitChild sp c = do
       | n < 0 -> Signalled (negate n)
       | otherwise -> Exited n
 
--- | R3: SIGTERM to this child by its process id, then SIGKILL after the bound;
--- reaped. Never a group, 0 or -1.
-stopChild :: Int -> CPid -> ProcessHandle -> IO ()
-stopChild boundMs pid ph = do
-  done <- getProcessExitCode ph
-  case done of
-    Just _ -> pure ()
-    Nothing -> do
-      _ <- try (signalProcess sigTERM pid) :: IO (Either IOException ())
-      gone <- poll (boundMs `div` 20)
-      unless gone $ do
-        _ <- try (signalProcess sigKILL pid) :: IO (Either IOException ())
-        _ <- poll 250
-        pure ()
-  where
-    poll :: Int -> IO Bool
-    poll 0 = pure False
-    poll n = do
-      x <- getProcessExitCode ph
-      case x of
-        Just _ -> pure True
-        Nothing -> threadDelay 20000 >> poll (n - 1)
-
--- | Stop every child still alive (on a signal or an error path).
+-- | R3: end every child still alive, by its process id (never a group, 0 or
+-- -1): SIGTERM to all, a bounded wait, SIGKILL to the rest, and wait until
+-- each is gone. Call after 'closeSpawner', so the set is complete.
 stopAll :: Spawner -> IO ()
 stopAll sp = do
-  live <- takeMVar (spLive sp)
-  putMVar (spLive sp) Map.empty
-  forM_ (Map.toList live) $ \(pid, ph) -> stopChild 1000 pid ph
+  live <- Map.toList <$> readMVar (spLive sp)
+  forM_ live $ \(pid, _) -> try (signalProcess sigTERM pid) :: IO (Either IOException ())
+  rest <- waitGone 50 live
+  forM_ rest $ \(pid, _) -> try (signalProcess sigKILL pid) :: IO (Either IOException ())
+  _ <- waitGone 250 rest
+  modifyMVar_ (spLive sp) (const (pure Map.empty))
+  where
+    -- Up to n rounds of 20 ms; the children not yet gone.
+    waitGone :: Int -> [(CPid, ProcessHandle)] -> IO [(CPid, ProcessHandle)]
+    waitGone n cs = do
+      alive <- filterM (\(_, ph) -> (== Nothing) <$> getProcessExitCode ph) cs
+      if null alive || n <= 0 then pure alive else threadDelay 20000 >> waitGone (n - 1) alive
 
 -- | Go's names of signals, for "signal: <name>" (C10; others may differ: D8).
 signalName :: Int -> ByteString

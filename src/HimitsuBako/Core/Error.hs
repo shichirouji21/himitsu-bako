@@ -4,6 +4,8 @@ module HimitsuBako.Core.Error
   , OsError (..)
   , OsErrorKind (..)
   , ToolFailure (..)
+  , a5Unreadable
+  , ioCause
   , renderError
   , renderOsError
   , renderToolFailure
@@ -29,13 +31,38 @@ data OsError = OsError
 
 -- | What the error says about the file, for A5's two classes.
 data OsErrorKind
-  = NotFound  -- ^ ENOENT
+  = NotFound  -- ^ ENOENT (a dangling link included)
   | Denied  -- ^ EACCES, EPERM
-  | WrongType  -- ^ ENOTDIR, EISDIR, ELOOP and other trouble with this path
-  | Exhausted  -- ^ EMFILE, ENFILE, ENOMEM, ENOSPC: the system, not the file
-  | Hardware  -- ^ EIO
-  | OtherOs
+  | LinkLoop  -- ^ ELOOP: a link that cannot be followed
+  | NotRegular  -- ^ the file is not a regular file, or not an age file
+  | OtherOs  -- ^ anything else: the system's trouble (EIO, EMFILE, ENOMEM, ...), not the file's
   deriving (Eq, Show)
+
+-- | A5's allow-list: a record is unreadable only when it is absent, not
+-- permitted, not a regular (age) file, or a link that cannot be followed;
+-- every other error of the command's own open or read is a tool failure.
+a5Unreadable :: OsErrorKind -> Bool
+a5Unreadable k = k `elem` [NotFound, Denied, LinkLoop, NotRegular]
+
+-- | The system's text of an error as Go writes it, from GHC's rendering of an
+-- IOException ("...: <type> (<strerror>)"): the text in the last parentheses,
+-- first letter in lower case; without parentheses, the text after the last
+-- ": ".
+ioCause :: String -> ByteString
+ioCause shown = BC.pack (lowerFirst inner)
+  where
+    inner = case break (== '(') (reverse shown) of
+      (r, _ : _) | not (null r) -> takeWhile (/= ')') (reverse r)
+      _ -> lastPart shown
+    lastPart t = case breakOnColon (reverse t) of
+      Just r -> reverse r
+      Nothing -> t
+    breakOnColon r = case break (== ':') r of
+      (before, _ : _) -> Just (dropWhileEnd' before)
+      _ -> Nothing
+    dropWhileEnd' = reverse . dropWhile (== ' ') . reverse
+    lowerFirst (c : cs) | c >= 'A' && c <= 'Z' = toEnum (fromEnum c + 32) : cs
+    lowerFirst cs = cs
 
 renderOsError :: OsError -> ByteString
 renderOsError e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
@@ -44,7 +71,8 @@ renderOsError e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
 data ToolFailure
   = ExitStatus Int
   | KilledBy ByteString  -- ^ Go's name of the signal ("killed", "terminated", ...)
-  | StartFailed ByteString
+  | StartFailed ByteString  -- ^ "fork/exec <path>: <cause>"
+  | OutputFailed ByteString  -- ^ reading the tool's output failed (a tool failure, A5)
   deriving (Eq, Show)
 
 renderToolFailure :: ToolFailure -> ByteString
@@ -52,6 +80,7 @@ renderToolFailure t = case t of
   ExitStatus n -> BC.pack ("exit status " ++ show n)
   KilledBy s -> BC.pack "signal: " <> s
   StartFailed s -> s
+  OutputFailed s -> s
 
 data AppError
   = ArgErr ArgError
@@ -87,6 +116,7 @@ data AppError
   | BadName NameError
   | OsFailure OsError  -- ^ an OS error printed as it is
   | RawFailure ByteString  -- ^ a cause printed as it is
+  | Internal  -- ^ an exception the design does not expect (INV-07: never GHC's text)
   deriving (Eq, Show)
 
 usage :: ByteString -> ByteString
@@ -163,3 +193,4 @@ renderError prog e = case e of
       BadName NameHasTabOrNewline -> s "secret name must not contain tabs or newlines"
       OsFailure o -> renderOsError o
       RawFailure c -> c
+      Internal -> s "internal error"

@@ -148,6 +148,15 @@ def of(events, progs: set[bytes]):
     return [e for e in events if e.get("prog") in progs]
 
 
+def created_0600(e: dict) -> bool:
+    """The creating open passed mode 0600 (strace prints it as the last argument)."""
+    return e["args"].rstrip().endswith("0600")
+
+
+def is_sync_of(e: dict, fd) -> bool:
+    return e["call"] in ("fsync", "fdatasync") and e["args"].split(",")[0].strip() == str(fd)
+
+
 def w1_problems(events: list[dict], binary: bytes, target: bytes) -> list[str]:
     """E5: one exclusive create of a uniquely named temporary file, its
     synchronisation, one rename onto the target, no truncation, removal or
@@ -164,12 +173,15 @@ def w1_problems(events: list[dict], binary: bytes, target: bytes) -> list[str]:
     tmp, fd = creates[0]["strings"][0], creates[0]["ret"]
     if not ({"O_WRONLY", "O_NOFOLLOW"} <= flags_of(creates[0])):
         probs.append("W1: temporary file opened with %s" % sorted(flags_of(creates[0])))
-    after = mine[mine.index(creates[0]) + 1:]
-    if not any(e["call"] in ("fsync", "fdatasync") and e["args"].split(",")[0].strip() == str(fd) for e in after):
-        probs.append("W1: no fsync of the temporary file (fd %s)" % fd)
+    if not created_0600(creates[0]):
+        probs.append("W1: temporary file not created with mode 0600: %s" % creates[0]["args"][-40:])
     renames = [e for e in mine if e["call"] in ("rename", "renameat", "renameat2") and e["strings"][:2] == [tmp, target]]
     if len(renames) != 1 or renames[0]["ret"] != 0:
         probs.append("W1: %d renames of the temporary file onto the target, expected 1" % len(renames))
+    else:
+        between = mine[mine.index(creates[0]) + 1:mine.index(renames[0])]
+        if not any(is_sync_of(e, fd) for e in between):
+            probs.append("W1: the temporary file (fd %s) is not synchronised before the rename" % fd)
     for e in mine:
         if target in e["strings"] and writes(e) and e not in renames:
             probs.append("W1: %s touches the target: %s(%s)" % (e["call"], e["call"], e["args"][:200]))
@@ -201,6 +213,18 @@ def w2_problems(events: list[dict], binary: bytes, identity: bytes) -> list[str]
     if len(publish) != 1 or (tmp is not None and publish[0]["strings"][0] != tmp):
         probs.append("W2: %d publications of identity.txt by link or no-replace rename, expected 1 from the temporary file"
                      % len(publish))
+    if creates:
+        fd = creates[0]["ret"]
+        if not created_0600(creates[0]):
+            probs.append("W2: temporary identity not created with mode 0600: %s" % creates[0]["args"][-40:])
+        reopened = [e for e in events if e["call"] in ("open", "openat", "openat2") and e["strings"][:1] == [tmp]
+                    and e is not creates[0]]
+        if reopened:
+            probs.append("W2: the temporary identity was opened again (%d times)" % len(reopened))
+        if len(publish) == 1:
+            between = mine[mine.index(creates[0]) + 1:mine.index(publish[0])]
+            if not any(is_sync_of(e, fd) for e in between):
+                probs.append("W2: the temporary identity (fd %s) is not synchronised before the link" % fd)
     for e in mine:
         if identity in e["strings"] and writes(e) and e not in publish:
             probs.append("W2: %s touches identity.txt: %s(%s)" % (e["call"], e["call"], e["args"][:200]))

@@ -7,10 +7,12 @@ module HimitsuBako.Core.Location
   , layout
   , cleanPath
   , joinPath
+  , parseEnviron
   ) where
 
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B (intercalate, isPrefixOf, null, split)
+import qualified Data.ByteString as B (drop, elemIndex, intercalate, isPrefixOf, null, split, take)
+import Data.Maybe (mapMaybe)
 import qualified Data.ByteString.Char8 as BC (pack)
 
 data Platform = MacOS | Linux
@@ -82,3 +84,12 @@ cleanPath p
        in if rooted
             then BC.pack "/" <> body
             else if B.null body then BC.pack "." else body
+
+-- | The process environment as Go's syscall package reads it: an entry
+-- without '=' is skipped, and the first of several entries with one name is
+-- the one looked up (Lead #30 PD-10: unix's getEnvironment fails on such an
+-- entry).
+parseEnviron :: [ByteString] -> [(ByteString, ByteString)]
+parseEnviron = mapMaybe entry
+  where
+    entry e = (\i -> (B.take i e, B.drop (i + 1) e)) <$> B.elemIndex 61 e

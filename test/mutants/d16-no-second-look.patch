@@ -1,17 +1,12 @@
-diff --git a/src/HimitsuBako/App.hs b/src/HimitsuBako/App.hs
-index 3712ac4..fc9d023 100644
 --- a/src/HimitsuBako/App.hs
 +++ b/src/HimitsuBako/App.hs
-@@ -333,10 +333,8 @@ save ctx st = do
+@@ -343,8 +343,7 @@
    -- D16: each further duplicate is looked at again and removed only if it
    -- still decrypts to the saved name; otherwise it stays.
    forM_ (drop 1 matches) $ \dup -> do
--    again <- io (decryptRecord (cSpawner ctx) tools key (recordPath dup))
--    case again of
--      DecryptOk p | fmap fst (decodePayload p) == Just name -> io (removeFile (recordPath dup)) >> pure ()
--      _ -> pure ()
-+    _ <- io (removeFile (recordPath dup))
-+    pure ()
-   say (BC.pack "Saved " <> goQuote (storedBytes name) <> BC.pack ".\n")
+-    again <- io (decryptRecord (cSpawner ctx) age key (recordPath dup))
+-    when (removeDuplicate name (outcome again)) $ io (removeFile (recordPath dup)) >> pure ()
++    io (removeFile (recordPath dup)) >> pure ()
+   say ctx (BC.pack "Saved " <> goQuote (storedBytes name) <> BC.pack ".\n")
  
  -- | The identity for a save: the existing one, or a new one (W2), after

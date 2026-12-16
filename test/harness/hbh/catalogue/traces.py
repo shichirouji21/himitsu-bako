@@ -70,6 +70,12 @@ def check(ctx, o, kind, w1_target=None, w2=False):
     if not any(e["prog"] == staged(ctx) for e in ev):
         ctx.fail("the trace holds no event of the binary under test")
         return
+    # The trace must show the tools at work: a scenario that decrypts has age events.
+    age_events = [e for e in ev if e["prog"] == os.fsencode(ctx.tools.real_age())]
+    if not age_events:
+        ctx.fail("the trace holds no event of age although the scenario decrypts")
+    if kind == "first-save" and not any(e["prog"] == os.fsencode(ctx.tools.real_age_keygen()) for e in ev):
+        ctx.fail("the trace holds no event of age-keygen although the scenario makes an identity")
     probs = T.e7_problems(ev, progs(ctx), allowed_for(ctx, kind))
     if w1_target is not None:
         probs += T.w1_problems(ev, staged(ctx), w1_target)

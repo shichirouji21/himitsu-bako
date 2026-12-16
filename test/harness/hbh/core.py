@@ -134,6 +134,11 @@ class Call:
     trace: bool = False  # run under strace (class I); events in the observation's "_trace"
     by: str | None = None  # interop scenarios (E4): "baseline" or "port" runs this call
     before: Callable | None = None  # harness action before the call's own snapshot (E7 (1) locks the world)
+    dead_stdout: bool = False  # D12: stdout's reader gone before the start
+    dead_stderr: bool = False
+    broken: tuple = ()  # substitutes installed with an interpreter that does not exist (a start that fails)
+    raw_env: tuple = ()  # extra environment entries passed verbatim through hb-envexec (PD-10)
+    ignore_signals: tuple = ()  # signals the binary inherits as ignored
 
 
 @dataclass
@@ -540,6 +545,12 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             install_substitutes(root, tools, call.subst if call.subst is not None else
                                 ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel", "fzf")
                                 + (("age", "age-keygen") if call.with_age else ()))
+            for name in call.broken:
+                # A tool that resolves (C13) but cannot be started: its interpreter is missing.
+                bp = os.path.join(root.bindir, name)
+                with open(bp, "w") as f:
+                    f.write("#!%s\n" % root.p("sub", "no-such-interpreter"))
+                os.chmod(bp, 0o700)
             write_config(root, tools, call.tools)
             for d in ("records", "calls", "holding", "release"):
                 for n in os.listdir(os.path.join(root.sub, d)):
@@ -560,7 +571,9 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                                     stdin=call.stdin, stdin_path=call.stdin_path, keep_stdin_open=call.keep_stdin_open,
                                     umask=call.umask, tty=call.tty, steps=call.steps, deadline=call.deadline,
                                     allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4,
-                                    trace=root.p("sub", "trace.txt") if call.trace else None)
+                                    trace=root.p("sub", "trace.txt") if call.trace else None,
+                                    dead_stdout=call.dead_stdout, dead_stderr=call.dead_stderr, raw_env=call.raw_env,
+                                    ignore_signals=call.ignore_signals)
             if call.trace and os.path.exists(root.p("sub", "trace.txt")):
                 os.remove(root.p("sub", "trace.txt"))
             try:

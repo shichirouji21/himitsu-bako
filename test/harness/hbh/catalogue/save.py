@@ -40,6 +40,7 @@ def save_ok(name, stored_name, value=None, *, store="existing", stdin=None, umas
             E.tree_changes(ctx, o, added=[SECRET_RE])
         else:
             E.tree_changes(ctx, o, added=[rb"store", rb"store/secrets", rb"store/identity.txt", rb"store/recipient.txt", SECRET_RE])
+            E.new_identity_files(ctx)
         for d in (b"store", b"store/secrets"):
             E.mode(ctx, o, d, "0700")
         for f in o["tree"]:
@@ -283,6 +284,7 @@ def recipient_link_to_identity():
             E.stderr(ctx, o, E.err(b"recipient file " + E.goq(ctx.root.pb("store", "recipient.txt"))
                                    + b" is the identity file; remove it and save again"))
             E.unchanged(ctx, o)
+            E.children(ctx, o, [])  # age-keygen -y only (the recipient); no reader
             return
         E.exit_ok(ctx, o)
         E.stderr(ctx, o, b'Secret name: Saved "newone".\n')

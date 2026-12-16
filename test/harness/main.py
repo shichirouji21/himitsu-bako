@@ -84,7 +84,7 @@ def main():
                     return 2
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir, fzf_dir=a.fzf_dir, strace=a.strace)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    work = os.path.realpath(a.work)
+    work = sandbox.invocation_dir(a.work, 'main')  # one work directory per invocation
     ident = fixtures.new_identity(tools)
     other = fixtures.new_identity(tools)
 
@@ -237,6 +237,12 @@ def run_compare(a, sel, tools, work, ident, other):
                        "allowances_used": sorted(hits)})
     failed += c1_counts([rb for _, rb, _, _, _, _ in results], a.only)
     failed += c1_counts([rp for _, _, rp, _, _, _ in results], a.only)
+    # An allowance whose pattern matches no scenario of the catalogue at all is wrong data.
+    every = [sc.name for sc in load_all()]
+    for k, e in enumerate(allowances):
+        if not any(re.search(e["scenario"], n) for n in every):
+            print("FAIL allowance %d (%s) matches no scenario of the catalogue: %s" % (k, e["row"], e["scenario"]))
+            failed += 1
     # Stale: an allowance that covers a selected scenario and was never used.
     stale = [k for k in range(len(allowances)) if k not in used
              and any(re.search(allowances[k]["scenario"], s.name) for s in cmp_sel)]

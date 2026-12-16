@@ -1,13 +1,11 @@
-diff --git a/src/HimitsuBako/Shell/Files.hs b/src/HimitsuBako/Shell/Files.hs
-index 178af46..3e3c186 100644
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -350,7 +350,7 @@ commitCiphertext dir target ciphertext verify = do
-         result <- case w of
-           Left e -> pure (Left (render (osError (BC.pack "write") tmp e)))
-           Right () -> do
--            v <- verify tmp
-+            v <- pure (Right ()) :: IO (Either ByteString ())
-             case v of
-               Left why -> pure (Left why)
-               Right () -> either (Left . render . osError (BC.pack "rename") tmp) Right <$> try' (rename tmp target)
+@@ -378,7 +378,7 @@
+                 case w of
+                   Left e -> pure (Left (renderOs e))
+                   Right () -> do
+-                    v <- verify tmp
++                    v <- pure (Right ()) :: IO (Either ByteString ())
+                     case v of
+                       Left why -> pure (Left why)
+                       -- Go's os.Rename error: "rename <old> <new>: <cause>".

@@ -48,12 +48,24 @@ check "overlays.default applied to the pinned nixpkgs evaluates ($o)" [ -n "$o" 
 oo=$(nix build --no-link --print-out-paths "$F#legacyPackages.$sys.hbtest.overlayed")
 check "overlays.default package builds ($oo)" [ -x "$oo/bin/himitsu-bako" ]
 
-# The runtime closure holds neither GHC nor Go.
+# The runtime closure holds neither GHC nor Go; a failed or empty listing fails (EV-11).
 nix path-info -r "$out" > "$TMPDIR/e9-closure"
-say "     closure of $out: $(wc -l < "$TMPDIR/e9-closure") paths"
+listing=$?
+say "     closure of $out: $(wc -l < "$TMPDIR/e9-closure") paths (listing exit status $listing)"
 sed 's/^/       /' "$TMPDIR/e9-closure"
-check "closure without GHC" bash -c "! grep -Eiq -- '-ghc-[0-9]' '$TMPDIR/e9-closure'"
-check "closure without Go" bash -c "! grep -Eq -- '/[a-z0-9]{32}-go-[0-9]' '$TMPDIR/e9-closure'"
+check "closure listing succeeded and is not empty" bash -c "[ $listing = 0 ] && grep -q '^/nix/store/' '$TMPDIR/e9-closure'"
+check "closure without GHC" bash -c "[ $listing = 0 ] && ! grep -Eiq -- '-ghc-[0-9]' '$TMPDIR/e9-closure'"
+check "closure without Go" bash -c "[ $listing = 0 ] && ! grep -Eq -- '/[a-z0-9]{32}-go-[0-9]' '$TMPDIR/e9-closure'"
+
+# The installed wrapper's PATH, read from the installed file: age and fzf, and
+# on Linux wl-clipboard and xclip (H5).
+grep -aoE '/nix/store/[a-z0-9]{32}-[^/:"]+/bin' "$out/bin/himitsu-bako" | sort -u > "$TMPDIR/e9-wrapper-path"
+say "     wrapper PATH entries: $(tr '\n' ' ' < "$TMPDIR/e9-wrapper-path")"
+want="age fzf"
+case "$sys" in *-linux) want="$want wl-clipboard xclip" ;; esac
+for t in $want; do
+  check "the wrapper's PATH holds $t" grep -Eq -- "-$t-[0-9][^/]*/bin\$" "$TMPDIR/e9-wrapper-path"
+done
 
 # flake.lock byte-identical to the base.
 lock=$({ sha256sum flake.lock 2>/dev/null || shasum -a 256 flake.lock; } | cut -d' ' -f1)

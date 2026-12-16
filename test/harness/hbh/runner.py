@@ -31,6 +31,7 @@ class Step:
     kind: str  # wait_stderr | wait_tty | send_tty | send_stdin | close_stdin | signal | wait_hold | release | call | sleep
     arg: object = None
     timeout: float = 10.0
+    optional: bool = False  # may be left unreached when the binary ends first (random signal series)
 
 
 @dataclass
@@ -51,6 +52,10 @@ class Invocation:
     allow_fzf: bool = False  # pinned fzf on PATH (pty tests)
     skip_safe4: bool = False  # class I only, after SAFE-9 passed in this process
     trace: str | None = None  # write a system-call trace here (class I only)
+    raw_env: tuple = ()  # extra environment entries passed verbatim (an entry without '=', PD-10)
+    ignore_signals: tuple = ()  # signals ignored on entry (inherited SIG_IGN), e.g. SIGCHLD
+    dead_stdout: bool = False  # the read end of stdout is closed before the start (D12)
+    dead_stderr: bool = False
 
 
 @dataclass
@@ -88,6 +93,8 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
     def child_setup():
         if inv.tty:
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        for s in inv.ignore_signals:
+            signal.signal(s, signal.SIG_IGN)
 
     # Pipes made here, so that the child-side ends can be identified: on macOS
     # the two ends of a pipe have different inode numbers.
@@ -104,12 +111,24 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         stdin_arg = in_r
     out_r, out_w = os.pipe()
     err_r, err_w = os.pipe()
+    # D12: a stdout or stderr whose reader is gone before the start (writes fail with EPIPE).
+    if inv.dead_stdout:
+        os.close(out_r)
+    if inv.dead_stderr:
+        os.close(err_r)
     stdio_ids = {}
     for label, fd in (("stdin", in_r), ("stdout", out_w), ("stderr", err_w), ("tty", slave)):
         if fd is not None:
             st = os.fstat(fd)
             stdio_ids[(st.st_dev, st.st_ino)] = "binary-" + label
     argv, executable = [inv.argv0] + inv.argv, inv.binary
+    popen_env = inv.env
+    if inv.raw_env:
+        # hb-envexec builds the environment verbatim: the checked entries and the raw extras.
+        entries = [k + b"=" + v for k, v in inv.env.items()] + list(inv.raw_env)
+        argv = [tools.envexec] + [x for e in entries for x in (b"-e", e)] + [b"--", inv.binary, inv.argv0] + inv.argv
+        executable = tools.envexec
+        popen_env = {}
     if inv.trace:
         # strace leads the session; the binary under test is its child (E5-E7 traces).
         require_class_i("a traced run")
@@ -125,12 +144,12 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             stdin=stdin_arg,
             stdout=out_w,
             stderr=err_w,
-            env=inv.env,
+            env=popen_env,
             cwd=inv.cwd,
             start_new_session=True,
             umask=inv.umask,
             close_fds=True,
-            preexec_fn=child_setup if inv.tty else None,
+            preexec_fn=child_setup if (inv.tty or inv.ignore_signals) else None,
         )
     finally:
         for fd in (out_w, err_w, in_r, slave):
@@ -139,7 +158,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
 
     out, err, tty = bytearray(), bytearray(), bytearray()
     sel = selectors.DefaultSelector()
-    streams = {out_r: out, err_r: err}
+    streams = {fd: buf for fd, buf, dead in ((out_r, out, inv.dead_stdout), (err_r, err, inv.dead_stderr)) if not dead}
     status = None
     exited_at = None
     ended_wall = None
@@ -247,7 +266,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                 if time.monotonic() - exited_at > inv.drain_after_exit:
                     break
             pump(0.01)
-        if steps:
+        if [st for st in steps if not st.optional]:
             # A step list that did not run to its end proves nothing about the steps it skipped.
             step_failures.append("steps not reached before the binary ended: %s" % [(st.kind, st.arg) for st in steps])
         pipes_held = bool(sel.get_map()) and any(k.fd != master for k in sel.get_map().values())
@@ -266,7 +285,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             sel.unregister(key.fd)
         sel.close()
         close_stdin()
-        for fd in (out_r, err_r, master):
+        for fd in [f for f, dead in ((out_r, inv.dead_stdout), (err_r, inv.dead_stderr), (master, False)) if not dead]:
             if fd is not None:
                 try:
                     os.close(fd)

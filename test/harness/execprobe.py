@@ -50,7 +50,7 @@ def main():
     a = ap.parse_args()
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
-    root = sandbox.fresh_root(os.path.realpath(a.work), "execprobe")
+    root = sandbox.fresh_root(sandbox.invocation_dir(a.work, "probe"), "execprobe")
     sandbox.write_config(root, tools, {})
     env = sandbox.base_env(root, tools)
     result = {}

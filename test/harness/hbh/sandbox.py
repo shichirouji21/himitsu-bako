@@ -41,6 +41,11 @@ class Tools:
     strace: str | None = None  # strace, for traced runs (class I only)
     subst: str = field(default_factory=lambda: os.path.join(os.path.dirname(os.path.abspath(__file__)), "subst.py"))
 
+    @property
+    def envexec(self) -> str:
+        """hb-envexec, built beside hb-rec (an environment entry by entry)."""
+        return os.path.join(os.path.dirname(self.rec), "hb-envexec")
+
     def real_age(self) -> str:
         return os.path.join(self.age_dir, "age")
 
@@ -70,6 +75,19 @@ class Root:
         return self.p("sub", "bin")
 
 
+OWNED = ".hb-harness-owned"
+
+
+def mark_owned(path: str) -> None:
+    """Mark a directory the harness made; remove_tree removes nothing else."""
+    with open(os.path.join(path, OWNED), "w") as f:
+        f.write("made by the himitsu-bako test harness\n")
+
+
+def owned(path: str) -> bool:
+    return os.path.isfile(os.path.join(path, OWNED)) or os.path.isfile(os.path.join(path, "sub", OWNED))
+
+
 def fresh_root(parent: str, name: str) -> Root:
     """Create <parent>/<name> afresh (removing an earlier one of ours)."""
     path = os.path.join(parent, name)
@@ -80,11 +98,23 @@ def fresh_root(parent: str, name: str) -> Root:
     for d in ("sub/bin", "sub/records", "sub/calls", "sub/holding", "sub/release", "home", "run", "tmp", "cwd"):
         os.makedirs(root.p(d), mode=0o700, exist_ok=True)
     os.chmod(root.p("run"), 0o700)
+    # The ownership marker lives under sub/, which no snapshot reads.
+    mark_owned(root.p("sub"))
     return root
 
 
+def invocation_dir(work: str, label: str) -> str:
+    """One work directory per invocation (Lead #23 D4): <work>/<label>-<pid>."""
+    d = os.path.join(os.path.realpath(work), "%s-%d" % (label, os.getpid()))
+    os.makedirs(d, mode=0o700, exist_ok=False)
+    return d
+
+
 def remove_tree(path: str) -> None:
-    """Remove a run root, first restoring permissions the scenario took away."""
+    """Remove a run root, first restoring permissions the scenario took away.
+    Only a tree the harness marked as its own is removed."""
+    if os.path.lexists(path) and not owned(path):
+        raise RuntimeError("refusing to remove %s: it carries no harness ownership marker" % path)
     for dirpath, dirnames, filenames in os.walk(path, topdown=True, onerror=None, followlinks=False):
         for d in dirnames:
             full = os.path.join(dirpath, d)

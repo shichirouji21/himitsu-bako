@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Process.hs
++++ b/src/HimitsuBako/Shell/Process.hs
+@@ -65,7 +65,7 @@
+ 
+ -- | No child starts after this returns: starts happen under the same lock.
+ closeSpawner :: Spawner -> IO ()
+-closeSpawner sp = modifyMVar_ (spLock sp) (const (pure False))
++closeSpawner _ = pure ()
+ 
+ data In = InNull | InPipe
+ data Out = OutInherit | OutPipe | OutNull

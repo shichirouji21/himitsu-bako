@@ -2,17 +2,18 @@
  "product_prefix": "HimitsuBako",
  "spawn": "HimitsuBako.Shell.Process.spawn",
  "signals": [
-  "HimitsuBako.Shell.Process.stopChild",
+  "HimitsuBako.Shell.Process.stopAll",
   "HimitsuBako.Shell.Signals.dieBy"
  ],
  "write_open_in": {
   "HimitsuBako.Shell.Process": "spawn"
  },
  "pure_classes": [
-  "core"
+  "core",
+  "platform"
  ],
  "platform_modules": [
-  "HimitsuBako.App"
+  "HimitsuBako.Shell.Platform"
  ],
  "secret_types": [
   "Secret",
@@ -20,6 +21,10 @@
   "Payload"
  ],
  "modules": [
+  {
+   "path": "tests/*.hs",
+   "class": "test"
+  },
   {
    "pattern": "HimitsuBako.Core.*",
    "class": "core"
@@ -35,6 +40,10 @@
   {
    "pattern": "HimitsuBako.Shell.Signals",
    "class": "signals"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Platform",
+   "class": "platform"
   },
   {
    "pattern": "HimitsuBako.Shell.*",
@@ -138,7 +147,9 @@
     ],
     "System.FilePath": "*",
     "System.Posix.FilePath": "*",
-    "System.Posix.Unistd": "*"
+    "System.Posix.Unistd": "*",
+    "Foreign.C.Error": [],
+    "GHC.IO.Exception": []
    },
    "product": [
     "HimitsuBako.Core.*"
@@ -251,6 +262,9 @@
     "System.Posix.Types": "*",
     "System.Posix.Signals": [
      "signal"
+    ],
+    "System.Posix.Process": [
+     "exit"
     ]
    },
    "product": [
@@ -312,6 +326,72 @@
     "HimitsuBako.Shell.Probe"
    ]
   },
+  "platform": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [],
+    "System.Info": "*"
+   },
+   "product": [
+    "HimitsuBako.Core.Location"
+   ]
+  },
+  "test": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "Data.ByteString": [],
+    "Data.ByteString.Char8": [],
+    "Test.Tasty": "*",
+    "Test.Tasty.HUnit": "*",
+    "Test.Tasty.QuickCheck": "*",
+    "Test.QuickCheck": "*",
+    "Test.QuickCheck.*": "*"
+   },
+   "product": [
+    "HimitsuBako.Core.*"
+   ]
+  },
   "app": {
    "external": {
     "Data.Bits": "*",
@@ -357,7 +437,6 @@
     "System.Environment": [
      "environment"
     ],
-    "System.Info": "*",
     "System.Posix.Files": [],
     "System.FilePath": "*",
     "System.Posix.Env.ByteString": [

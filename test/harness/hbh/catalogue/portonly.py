@@ -521,3 +521,49 @@ def descriptors_many(n=500):
 
 
 descriptors_many()
+
+
+# ------------------------------------------------------------ ruling (e) of the cp-store review: D9 per tool
+
+def keygen_missing(label, argv, stdin, tools, port_fails, normal):
+    """Only age-keygen is missing (age is the recording substitute in front of
+    the pinned age; age-keygen is nowhere on PATH). Reveal (both routes) and
+    delete need age only and behave as the baseline; save and rename need
+    both and stop with D9's message, with nothing created, prompted or
+    started."""
+    def calls(ctx):
+        names = ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel", "fzf", "age")
+        return [Call(argv, stdin=stdin, tools=tools, with_age=False, subst=names)]
+
+    def expect(ctx, obs):
+        o = obs[0]
+        if ctx.side == "port" and port_fails:
+            E.exit_fail(ctx, o)
+            E.stdout(ctx, o, b"")
+            E.stderr(ctx, o, AGE_MISSING)
+            E.unchanged(ctx, o)
+            E.children(ctx, o, [], ignore=())
+            E.clipboard_writes(ctx, o, [])
+            return
+        normal(ctx, o)
+
+    scenario("d9-only-age-keygen-missing-" + label, setup=store_ab, calls=calls, expect=expect,
+             tags=("d-row", "D9"))
+
+
+def revealed(ctx, o):
+    E.exit_ok(ctx, o)
+    E.stderr(ctx, o, b"")
+    E.clipboard(ctx, o, ctx.value(b"alpha"))
+    E.unchanged(ctx, o)
+
+
+keygen_missing("reveal-name", [b"--timeout=0", b"alpha"], b"", {}, False, revealed)
+keygen_missing("reveal-fzf", [b"--timeout=0"], b"", pick(b"alpha"), False, revealed)
+keygen_missing("delete", [b"-d"], b"", pick(b"alpha"), False,
+               lambda ctx, o: (E.exit_ok(ctx, o), E.stderr(ctx, o, b'Deleted "alpha".\n'),
+                               E.tree_changes(ctx, o, removed=[rb"store/secrets/secret\.Fixt0001\.age"])))
+keygen_missing("save", [b"-s"], b"gamma\n", {}, True,
+               lambda ctx, o: (E.exit_ok(ctx, o), E.stderr(ctx, o, b'Secret name: Saved "gamma".\n')))
+keygen_missing("rename", [b"-r"], b"gamma\n", pick(b"alpha"), True,
+               lambda ctx, o: (E.exit_ok(ctx, o), E.stderr(ctx, o, b'New secret name: Renamed "alpha" to "gamma".\n')))

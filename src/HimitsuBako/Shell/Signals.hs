@@ -1,33 +1,142 @@
--- | C2: SIGINT, SIGTERM and SIGHUP end the command by that same signal,
--- after its cleanup (children stopped, temporary files removed), with no
--- further output. The self-signal here is R3's one exception.
+-- | The command's lifetime (C2, A7, W1, W2, D12): one owner decides that the
+-- command is ending, and nothing outlives that decision.
+--
+-- The phase is Running until the first of: a caught SIGINT, SIGTERM or SIGHUP
+-- (Stopping), or the command's own end (Finishing). Leaving Running closes
+-- the spawner under its lock, so no child starts afterwards; every child still
+-- alive is stopped and reaped; every registered temporary file is removed.
+-- A caught signal then ends the process by that signal, with no output;
+-- later signals change nothing, and a signal during Finishing ends the process
+-- by it at once. Output is written only while Running; a write that fails
+-- (a closed stdout or stderr) ends the command quietly with status 1 (D12).
+-- The self-signal in 'dieBy' is R3's one exception.
 module HimitsuBako.Shell.Signals
-  ( Interrupted (..)
-  , installInterruptHandlers
+  ( Lifecycle
+  , newLifecycle
+  , installHandlers
+  , emit
+  , guardTemp
+  , releaseTemp
+  , finish
   , dieBy
   ) where
 
-import Control.Concurrent (ThreadId, throwTo)
-import Control.Exception (Exception)
+import Control.Concurrent (threadDelay)
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
+import Control.Exception (IOException, SomeException, try)
+import Control.Monad (forM_, forever, void)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as B (hPut)
+import qualified Data.Set as Set
 import System.Exit (ExitCode (..), exitWith)
-import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigHUP, sigINT, sigTERM)
+import System.IO (Handle)
+import System.Posix.Process (exitImmediately)
+import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigTERM)
 
-newtype Interrupted = Interrupted Signal
-  deriving (Show)
+import HimitsuBako.Shell.Process (Spawner, closeSpawner, stopAll)
 
-instance Exception Interrupted
+data Phase = Running | Stopping | Finishing
+  deriving (Eq)
 
--- | The signal becomes an exception in the main thread, so that bracketed
--- cleanups run before the command ends.
-installInterruptHandlers :: ThreadId -> IO ()
-installInterruptHandlers main =
-  mapM_
-    (\s -> installHandler s (Catch (throwTo main (Interrupted s))) Nothing)
-    [sigINT, sigTERM, sigHUP]
+data State = State
+  { phase :: Phase
+  , temps :: Set.Set ByteString
+  }
+
+data Lifecycle = Lifecycle
+  { lcState :: MVar State
+  , lcSpawner :: Spawner
+  , lcRemove :: ByteString -> IO ()  -- ^ the files module's removal of a temporary file (R1)
+  }
+
+newLifecycle :: Spawner -> (ByteString -> IO ()) -> IO Lifecycle
+newLifecycle sp remove = do
+  st <- newMVar (State Running Set.empty)
+  pure (Lifecycle st sp remove)
+
+-- | The signals that end the command (C2). One list, here: hold #29 (signals
+-- ignored on entry) may change which of them are handled.
+handledSignals :: [Signal]
+handledSignals = [sigINT, sigTERM, sigHUP]
+
+-- | Also restores SIGCHLD's default: inherited as ignored, it would let the
+-- kernel reap the command's children before the command waits for them, and
+-- the children would inherit it (the baseline's runtime catches SIGCHLD
+-- whatever it inherits, so its children start with the default).
+installHandlers :: Lifecycle -> IO ()
+installHandlers lc = do
+  _ <- installHandler sigCHLD Default Nothing
+  forM_ handledSignals $ \s -> installHandler s (Catch (onSignal lc s)) Nothing
+
+-- | Runs in a thread of its own for each delivery.
+onSignal :: Lifecycle -> Signal -> IO ()
+onSignal lc s = do
+  left <- modifyMVar (lcState lc) $ \st -> case phase st of
+    Stopping -> pure (st, Nothing)
+    _ -> pure (State Stopping Set.empty, Just (temps st))
+  case left of
+    Nothing -> pure ()  -- the first signal is already ending the command
+    Just ts -> cleanup lc ts >> dieBy s
+
+-- | Leave Running: no child may start, every child ends, temporary files go.
+cleanup :: Lifecycle -> Set.Set ByteString -> IO ()
+cleanup lc ts = do
+  attempt (closeSpawner (lcSpawner lc))
+  attempt (stopAll (lcSpawner lc))
+  forM_ (Set.toList ts) (attempt . lcRemove lc)
+  where
+    attempt :: IO () -> IO ()
+    attempt m = void (try m :: IO (Either SomeException ()))
+
+-- | Write while Running (main thread). Once the command is ending, nothing
+-- more is written: this thread waits for the signal's end of the process.
+emit :: Lifecycle -> Handle -> ByteString -> IO ()
+emit lc h bytes = do
+  st <- readMVar (lcState lc)
+  if phase st /= Running
+    then waitForEnd
+    else do
+      r <- try (B.hPut h bytes) :: IO (Either IOException ())
+      either (const (finish lc (pure ()) (ExitFailure 1))) pure r
+
+-- | Create a temporary file only while Running, registered from the moment it
+-- exists until 'releaseTemp'. The creation runs under the lifecycle's lock, so
+-- a signal's cleanup either sees it registered or prevents it.
+guardTemp :: Lifecycle -> ByteString -> IO (Either e a) -> IO (Either e a)
+guardTemp lc path create = do
+  r <- modifyMVar (lcState lc) $ \st ->
+    if phase st /= Running
+      then pure (st, Nothing)
+      else do
+        x <- create
+        pure (either (const st) (const st {temps = Set.insert path (temps st)}) x, Just x)
+  maybe waitForEnd pure r
+
+-- | The temporary file was renamed, linked and removed, or removed.
+releaseTemp :: Lifecycle -> ByteString -> IO ()
+releaseTemp lc path = modifyMVar_ (lcState lc) $ \st -> pure st {temps = Set.delete path (temps st)}
+
+-- | The command's own end (main thread): leave Running, clean up, write the
+-- final text, exit. If a signal is already ending the command, wait for it.
+finish :: Lifecycle -> IO () -> ExitCode -> IO a
+finish lc final code = do
+  left <- modifyMVar (lcState lc) $ \st -> case phase st of
+    Running -> pure (st {phase = Finishing, temps = Set.empty}, Just (temps st))
+    _ -> pure (st, Nothing)
+  case left of
+    Nothing -> waitForEnd
+    Just ts -> do
+      cleanup lc ts
+      r <- try final :: IO (Either IOException ())
+      exitWith (either (const (ExitFailure 1)) (const code) r)
+
+waitForEnd :: IO a
+waitForEnd = forever (threadDelay 1000000)
 
 -- | End this process by the signal it caught (default disposition restored).
 dieBy :: Signal -> IO a
 dieBy s = do
   _ <- installHandler s Default Nothing
   raiseSignal s
-  exitWith (ExitFailure (128 + fromIntegral s))
+  -- Only if the signal did not end the process: leave with the shell's status.
+  exitImmediately (ExitFailure (128 + fromIntegral s))

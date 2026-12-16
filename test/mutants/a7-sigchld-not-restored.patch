@@ -1,0 +1,10 @@
+--- a/src/HimitsuBako/Shell/Signals.hs
++++ b/src/HimitsuBako/Shell/Signals.hs
+@@ -65,7 +65,6 @@
+ -- whatever it inherits, so its children start with the default).
+ installHandlers :: Lifecycle -> IO ()
+ installHandlers lc = do
+-  _ <- installHandler sigCHLD Default Nothing
+   forM_ handledSignals $ \s -> installHandler s (Catch (onSignal lc s)) Nothing
+ 
+ -- | Runs in a thread of its own for each delivery.

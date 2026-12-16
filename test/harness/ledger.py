@@ -30,6 +30,12 @@ def text(v, n=400):
     return s if len(s) <= n else s[:n] + " …"
 
 
+def scrub(t: str, scenario: str) -> str:
+    """No machine paths or account names in a text bound for documentation:
+    the run root of the scenario becomes <root>."""
+    return re.sub(r"[^\s'\"]*/" + re.escape(scenario) + r"(?=[/'\"\s]|$)", "<root>", t)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compare", required=True, help="main.py --compare --report output")
@@ -57,7 +63,8 @@ def main():
                 out.append("- `%s` call %d `%s`: same texts as above" % (sc, call, field))
                 continue
             seen.add(key)
-            out.append("- `%s` call %d `%s`\n  - baseline: `%s`\n  - port: `%s`" % (sc, call, field, text(vb), text(vp)))
+            out.append("- `%s` call %d `%s`\n  - baseline: `%s`\n  - port: `%s`" % (sc, call, field, scrub(text(vb), sc),
+                                                                                     scrub(text(vp), sc)))
         out.append("")
     port_only = {s.name for s in load_all() if s.sides == ("port",)}
     out.append("## 2. Failures only the port can have (D9), by trigger\n")
@@ -69,7 +76,7 @@ def main():
                 for line in str(err).split("\n"):
                     m = re.search(r"Error: .*", line)
                     if m:
-                        texts[m.group(0)].append(r["scenario"])
+                        texts[scrub(m.group(0), r["scenario"])].append(r["scenario"])
     for t in sorted(texts):
         scs = sorted(set(texts[t]))
         out.append("- `%s`\n  - triggered by: %s" % (text(t, 300), ", ".join("`%s`" % s for s in scs[:8])
@@ -84,7 +91,12 @@ def main():
                "`Warning: could not schedule clipboard clear: the clipboard cleaner is not available in this build`; "
                "the scenarios with a positive timeout are excluded by name (`^c12-`, `cleaner-pending-facts`, "
                "`e7-control-baseline-tmpfile` for the port, `^cli-timeout-value-`).")
-    print("\n".join(out))
+    doc = "\n".join(out)
+    leaks = re.findall(r"/(?:home|Users)/[^/\s'\"]+", doc)
+    if leaks:
+        print("ledger: machine paths remain: %s" % sorted(set(leaks))[:5], file=sys.stderr)
+        return 1
+    print(doc)
     return 0
 
 
