@@ -21,7 +21,7 @@ import HimitsuBako.Core.FsString (fromFsString)
 import HimitsuBako.Core.Secret (Secret, mkSecret, secretBytes, secretLength, secretNull)
 import HimitsuBako.Core.Tools (Backend (..), Role (..))
 import HimitsuBako.Shell.Clipboard (readClipboard, resolveTool, writeClipboard)
-import HimitsuBako.Shell.Process (Child (..), In (..), Out (..), Spawner, detach, spawn, stopOne)
+import HimitsuBako.Shell.Process (In (..), Out (..), Spawner, childIn, detach, spawn, stopOne)
 
 -- | The bound of each clipboard tool the cleaner runs (CL4: reader and writer
 -- each 3 s, then SIGTERM, 1 s, SIGKILL: at most about 8 s after the deadline).

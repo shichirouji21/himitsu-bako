@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Cleaner.hs
++++ b/src/HimitsuBako/Shell/Cleaner.hs
+@@ -34,7 +34,7 @@
+ scheduleClear :: Spawner -> Integer -> Secret -> IO (Either ByteString ())
+ scheduleClear sp seconds secret = do
+   self <- fromFsString <$> getExecutablePath
+-  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True
++  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull False
+   case started of
+     Left why -> pure (Left why)
+     Right c -> case childIn c of

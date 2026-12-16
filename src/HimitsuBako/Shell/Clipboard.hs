@@ -23,7 +23,7 @@ import HimitsuBako.Core.Error (ToolFailure (..), ioCause)
 import HimitsuBako.Core.Secret (Secret, mkSecret, secretBytes)
 import HimitsuBako.Core.Tools (Backend (..), Role, chooseBackend)
 import HimitsuBako.Shell.Probe (lookPath, sessionFacts)
-import HimitsuBako.Shell.Process (Child (..), ChildExit (..), In (..), Out (..), Spawner, signalName, spawn, stopOne, waitChild)
+import HimitsuBako.Shell.Process (Child, ChildExit (..), In (..), Out (..), Spawner, childIn, childOut, signalName, spawn, stopOne, waitChild)
 
 failure :: ChildExit -> ToolFailure
 failure (Exited n) = ExitStatus n

@@ -14,6 +14,8 @@ G = "src/HimitsuBako/Shell/Age.hs"
 P = "src/HimitsuBako/Shell/Process.hs"
 Z = "src/HimitsuBako/Shell/Fzf.hs"
 Sg = "src/HimitsuBako/Shell/Signals.hs"
+C = "src/HimitsuBako/Shell/Cleaner.hs"
+Cl = "src/HimitsuBako/Core/Clear.hs"
 
 M = {
     # W1: the target is removed before the rename (E5's trace must be red).
@@ -89,6 +91,34 @@ M = {
     "a7-sigchld-not-restored": [(Sg, """  _ <- installHandler sigCHLD Default Nothing\n""", "")],
     # Ruling (e): every command that chooses with fzf demands age-keygen.
     "d9-keygen-everywhere": [(A, """  when alsoKeygen (() <$ needKeygen ctx)""", """  () <$ needKeygen ctx""")],
+    # CL2, E8: the cleaner left in the command's session (the hangup ends it).
+    "cl2-cleaner-no-own-session": [(C,
+        """  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True""",
+        """  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull False""")],
+    # CL1, E7 (2): the secret also handed over in the cleaner's environment.
+    "cl1-secret-in-env": [(C,
+        """  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True""",
+        """  started <- spawn sp self [cleanerArgument] (Just (BC.pack "HB_CLEAR", secretBytes secret)) InPipe OutNull OutNull True""")],
+    # CL3: the clipboard cleared whatever it holds.
+    "cl3-no-compare": [(Cl,
+        """  Just got -> not (secretNull secret) && secretBytes got == secretBytes secret""",
+        """  Just got -> not (secretNull secret) && secretBytes got == secretBytes got""")],
+    # CL3: a handoff of the wrong length accepted.
+    "cl3-no-length-check": [(Cl,
+        """      if toInteger (B.length body) == len then Just (delay, mkSecret body) else Nothing""",
+        """      if toInteger (B.length body) == len || True then Just (delay, mkSecret body) else Nothing""")],
+    # CL4: the cleaner's tools without a bound.
+    "cl4-unbounded-tools": [
+        (C, """            got <- readClipboard sp rpath (backendArgs rb) (Just toolBoundMs)""",
+            """            got <- readClipboard sp rpath (backendArgs rb) Nothing"""),
+        (C, """(mkSecret mempty) (Just toolBoundMs)""", """(mkSecret mempty) Nothing""")],
+    # CL6: the notice printed before the handoff is complete.
+    "cl6-notice-before-handoff": [(A,
+        """      else do
+        scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""",
+        """      else do
+        notice
+        scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""")],
 }
 
 

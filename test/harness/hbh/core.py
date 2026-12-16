@@ -226,6 +226,8 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
         "stderr": fdname(fds[2]) if 2 in fds else "closed",
         "extra_fds": sorted(fdname(f) for n, f in fds.items() if n > 2),
         "parent_is_binary": rec["ppid"] == binary_pid,
+        # The tool's parent leads the tool's session: a tool the cleaner started (CL2).
+        "parent_leads_session": rec["sid"] == rec["ppid"],
         "session": "binary" if rec["sid"] == binary_pid else ("own" if rec["sid"] == rec["pid"] else "other"),
         "pgroup": "binary" if rec["pgid"] == binary_pid else ("own" if rec["pgid"] == rec["pid"] else "other"),
         "tty": bool(rec["tty"][0]),

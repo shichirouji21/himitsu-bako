@@ -203,6 +203,28 @@ def all_pids() -> list[int]:
     return _darwin_pids() if IS_DARWIN else _linux_pids()
 
 
+def children(pid: int) -> list[int]:
+    """The process ids whose parent is `pid`, read without scanning every
+    process (fast enough to poll in a tight loop)."""
+    if IS_DARWIN:
+        libc = _darwin_libc()
+        buf = (ctypes.c_int * 4096)()
+        n = libc.proc_listchildpids(pid, buf, ctypes.sizeof(buf))
+        return [buf[i] for i in range(max(0, n)) if buf[i] > 0]
+    found = []
+    try:
+        tids = os.listdir("/proc/%d/task" % pid)
+    except OSError:
+        return []
+    for tid in tids:
+        try:
+            with open("/proc/%d/task/%s/children" % (pid, tid), "rb") as f:
+                found += [int(x) for x in f.read().split()]
+        except OSError:
+            pass
+    return found
+
+
 def info(pid: int) -> ProcInfo | None:
     try:
         return _darwin_info(pid) if IS_DARWIN else _linux_info(pid)

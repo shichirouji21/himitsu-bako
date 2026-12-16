@@ -7,7 +7,7 @@ module HimitsuBako.App
   ( main
   ) where
 
-import Control.Exception (SomeException, fromException, throwIO, try)
+import Control.Exception (AsyncException (UserInterrupt), SomeException, fromException, throwIO, try)
 import Control.Monad (forM_, unless, when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hPut)
@@ -52,7 +52,7 @@ import HimitsuBako.Shell.Platform (currentPlatform)
 import HimitsuBako.Shell.Probe (lookPath, runtimeDir)
 import HimitsuBako.Shell.Process (Spawner, newSpawner)
 import HimitsuBako.Shell.Prompt (prompt)
-import HimitsuBako.Shell.Signals (Lifecycle, emit, finish, guardTemp, installHandlers, newLifecycle, releaseTemp)
+import HimitsuBako.Shell.Signals (Lifecycle, emit, finish, guardTemp, installHandlers, interrupted, newLifecycle, releaseTemp)
 
 -- ---------------------------------------------------------------- plumbing
 
@@ -126,8 +126,10 @@ main = do
   vars <- parseEnviron <$> Env.getEnvironmentPrim
   -- The hidden entry of the cleaner (section 5.3): argv exactly one argument.
   when (args == [cleanerArgument]) $ do
-    _ <- try (runCleaner sp (`lookup` vars)) :: IO (Either SomeException ())
-    finish life (pure ()) ExitSuccess
+    c <- try (runCleaner sp (`lookup` vars))
+    case c of
+      Left (ex :: SomeException) | Just UserInterrupt <- fromException ex -> interrupted life
+      _ -> finish life (pure ()) ExitSuccess
   r <- try $ do
     prog <- fromFsString <$> getProgName
     let ctx = Ctx sp life (`lookup` vars)
@@ -136,10 +138,11 @@ main = do
     Right (_, Right Done) -> finish life (pure ()) ExitSuccess
     Right (prog, Right ShowHelp) -> finish life (B.hPut stderr (usage prog)) ExitSuccess
     Right (prog, Left e) -> finish life (B.hPut stderr (renderError prog e)) (ExitFailure 1)
-    Left (ex :: SomeException) -> case fromException ex of
+    Left (ex :: SomeException)
       -- A quiet end (a closed stdout or stderr, D12) leaves as it is.
-      Just (code :: ExitCode) -> throwIO code
-      Nothing -> finish life (B.hPut stderr (renderError (BC.pack "himitsu-bako") Internal)) (ExitFailure 1)
+      | Just (code :: ExitCode) <- fromException ex -> throwIO code
+      | Just UserInterrupt <- fromException ex -> interrupted life
+      | otherwise -> finish life (B.hPut stderr (renderError (BC.pack "himitsu-bako") Internal)) (ExitFailure 1)
 
 request :: Ctx -> Platform -> [ByteString] -> App Ending
 request ctx platform args = case interpret args of

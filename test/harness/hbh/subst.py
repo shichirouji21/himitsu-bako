@@ -57,6 +57,9 @@ def main():
     hold = action.get("hold")
     if hold:
         do_hold(sub, hold, call, out, record)
+    if action.get("delay_ms"):
+        # A slow tool (the cleaner's bound, CL4): wait, then behave as configured.
+        time.sleep(action["delay_ms"] / 1000.0)
 
     kind = action.get("do", "normal")
     if kind == "signal":

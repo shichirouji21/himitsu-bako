@@ -1,0 +1,10 @@
+--- a/src/HimitsuBako/App.hs
++++ b/src/HimitsuBako/App.hs
+@@ -245,6 +245,7 @@
+       -- As the baseline: the notice, but no cleaner; an empty secret is never cleared (CL3).
+       then notice
+       else do
++        notice
+         scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)
+         case scheduled of
+           -- CL6: no notice; the reveal still ends with status 0.

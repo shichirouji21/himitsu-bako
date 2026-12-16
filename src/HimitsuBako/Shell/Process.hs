@@ -14,11 +14,13 @@ module HimitsuBako.Shell.Process
   , newSpawner
   , In (..)
   , Out (..)
-  , Child (..)
+  , Child
+  , childIn
+  , childOut
+  , childErr
   , ChildExit (..)
   , spawn
   , waitChild
-  , waitChildFor
   , closeSpawner
   , detach
   , stopOne
@@ -36,7 +38,6 @@ import qualified Data.ByteString.Char8 as BC (pack)
 import qualified Data.Map.Strict as Map
 import System.Directory (listDirectory)
 import System.Exit (ExitCode (..))
-import System.Timeout (timeout)
 import System.IO (Handle)
 import System.Posix.IO (FdOption (CloseOnExec), OpenFileFlags (cloexec), OpenMode (ReadOnly, WriteOnly), defaultFileFlags, fdToHandle, openFd, setFdOption)
 import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
@@ -164,10 +165,6 @@ waitChild sp c = do
       | n < 0 -> Signalled (negate n)
       | otherwise -> Exited n
 
--- | Wait at most `ms` milliseconds; Nothing if the child has not ended.
-waitChildFor :: Spawner -> Child -> Int -> IO (Maybe ChildExit)
-waitChildFor sp c ms = timeout (ms * 1000) (waitChild sp c)
-
 -- | The child is no longer the command's: a signal's cleanup and the
 -- command's own end leave it alone (the cleaner after a completed handoff).
 detach :: Spawner -> Child -> IO ()
@@ -192,6 +189,8 @@ endChildren cs = do
       if null alive || n <= 0 then pure alive else threadDelay 20000 >> waitGone (n - 1) alive
 
 -- | End one child (a tool past its bound, a cleaner whose handoff failed).
+-- The process id comes from the child itself: Child is exported without its
+-- constructor, so no caller can name another process (R3).
 stopOne :: Spawner -> Child -> IO ()
 stopOne sp c = forM_ (childPid c) $ \p -> do
   endChildren [(p, childHandle c)]

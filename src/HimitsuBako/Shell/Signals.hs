@@ -18,6 +18,7 @@ module HimitsuBako.Shell.Signals
   , guardTemp
   , releaseTemp
   , finish
+  , interrupted
   , dieBy
   ) where
 
@@ -77,6 +78,12 @@ onSignal lc s = do
   case left of
     Nothing -> pure ()  -- the first signal is already ending the command
     Just ts -> cleanup lc ts >> dieBy s
+
+-- | GHC's own SIGINT handler, active until 'installHandlers' replaces it,
+-- throws UserInterrupt to the main thread, possibly after ours is installed:
+-- the main thread then ends the command as a caught SIGINT does.
+interrupted :: Lifecycle -> IO a
+interrupted lc = onSignal lc sigINT >> waitForEnd
 
 -- | Leave Running: no child may start, every child ends, temporary files go.
 cleanup :: Lifecycle -> Set.Set ByteString -> IO ()

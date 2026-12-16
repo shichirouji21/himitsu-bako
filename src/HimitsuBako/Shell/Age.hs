@@ -31,7 +31,7 @@ import HimitsuBako.Core.Records (Outcome (..))
 import HimitsuBako.Core.Secret (Payload, decodePayload, mkPayload, payloadBytes)
 import HimitsuBako.Shell.Files (Header (..), recordHeader)
 import HimitsuBako.Shell.Probe (lookPath)
-import HimitsuBako.Shell.Process (Child (..), ChildExit (..), In (..), Out (..), Spawner, signalName, spawn, waitChild)
+import HimitsuBako.Shell.Process (ChildExit (..), In (..), Out (..), Spawner, childErr, childIn, childOut, signalName, spawn, waitChild)
 
 -- | The resolved `age` (C13).
 newtype Age = Age ByteString

@@ -171,5 +171,65 @@
    "scenario": "d9-only-age-keygen-missing-delete",
    "failure": "status \\['exit', 1\\], expected \\['exit', 0\\]"
   }
+ ],
+ "cl2-cleaner-no-own-session": [
+  {
+   "scenario": "cl2-terminal-hangup-still-clears",
+   "failure": "clipboard writes"
+  },
+  {
+   "scenario": "cleaner-pending-facts",
+   "failure": "not in its own session"
+  }
+ ],
+ "cl1-secret-in-env": [
+  {
+   "scenario": "cleaner-pending-facts",
+   "failure": "environment differs from the command's"
+  }
+ ],
+ "cl3-no-compare": [
+  {
+   "scenario": "cl3-changed-kept",
+   "failure": "clipboard writes"
+  },
+  {
+   "scenario": "cl3-prefix-kept",
+   "failure": "clipboard writes"
+  },
+  {
+   "scenario": "c12-changed-clipboard-kept",
+   "failure": "clipboard writes"
+  }
+ ],
+ "cl3-no-length-check": [
+  {
+   "scenario": "cl3-incomplete-handoff-short",
+   "failure": "clipboard writes"
+  },
+  {
+   "scenario": "cl6-t2-parent-killed-during-handoff",
+   "failure": "a cleaner was left"
+  }
+ ],
+ "cl4-unbounded-tools": [
+  {
+   "scenario": "cl4-reader-hangs",
+   "failure": "hit its deadline"
+  },
+  {
+   "scenario": "cl4-writer-ignores-term",
+   "failure": "hit its deadline"
+  }
+ ],
+ "cl6-notice-before-handoff": [
+  {
+   "scenario": "cl6-t2-signal-during-handoff-sigterm",
+   "failure": "does not match"
+  },
+  {
+   "scenario": "cl6-t1-start-fails",
+   "failure": "stderr"
+  }
  ]
 }

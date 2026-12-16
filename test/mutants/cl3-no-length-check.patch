@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Core/Clear.hs
++++ b/src/HimitsuBako/Core/Clear.hs
+@@ -38,7 +38,7 @@
+       delay <- decimal d
+       len <- decimal n
+       let body = B.drop 1 rest
+-      if toInteger (B.length body) == len then Just (delay, mkSecret body) else Nothing
++      if toInteger (B.length body) == len || True then Just (delay, mkSecret body) else Nothing
+     _ -> Nothing
+   where
+     decimal t

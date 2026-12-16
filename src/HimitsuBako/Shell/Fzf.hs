@@ -12,7 +12,7 @@ import qualified Data.ByteString as B (hGetContents, hPut)
 import System.IO (hClose)
 
 import HimitsuBako.Core.Tools (fzfArgs)
-import HimitsuBako.Shell.Process (Child (..), ChildExit (..), In (..), Out (..), Spawner, spawn, waitChild)
+import HimitsuBako.Shell.Process (ChildExit (..), In (..), Out (..), Spawner, childIn, childOut, spawn, waitChild)
 
 -- | Just stdout when fzf exited 0.
 runFzf :: Spawner -> ByteString -> ByteString -> ByteString -> IO (Maybe ByteString)

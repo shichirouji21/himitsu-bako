@@ -11,7 +11,7 @@
  -- ---------------------------------------------------------------- removals
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -109,7 +109,7 @@
+@@ -116,7 +116,7 @@
        then pure (st, Nothing)
        else do
          x <- create

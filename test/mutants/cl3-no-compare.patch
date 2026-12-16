@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Core/Clear.hs
++++ b/src/HimitsuBako/Core/Clear.hs
+@@ -51,7 +51,7 @@
+ -- complete, non-empty secret.
+ shouldClear :: Secret -> Maybe Secret -> Bool
+ shouldClear secret readBack = case readBack of
+-  Just got -> not (secretNull secret) && secretBytes got == secretBytes secret
++  Just got -> not (secretNull secret) && secretBytes got == secretBytes got
+   Nothing -> False
+ 
+ -- | The longest single wait: one hour, in microseconds (fits any Int of 64 bits).

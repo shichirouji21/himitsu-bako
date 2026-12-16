@@ -130,6 +130,7 @@ def main():
             print("       ! " + r.error.strip().replace("\n", "\n         "))
     for side_name, _ in sides:
         failed += c1_counts([r for r in results if r.side == side_name], a.only)
+    cl4_report(results)
     for name in unrunnable:
         if a.only:
             # Explicitly requested, and no binary given for any of its sides.
@@ -146,6 +147,15 @@ def main():
                 "observations": [{k: v for k, v in o.items() if k != "tree"} for o in r.observations],
             } for r in results]), f, indent=1)
     return 1 if failed else 0
+
+
+def cl4_report(outcomes):
+    """E8: CL4's measured times from a cleaner's deadline to its end, and the worst."""
+    rows = [(r.scenario, o["cl4_after_deadline"]) for r in outcomes for o in r.observations if "cl4_after_deadline" in o]
+    if rows:
+        for name, t in sorted(rows):
+            print("CL4 measured %-40s %6.3f s after the deadline" % (name, t))
+        print("CL4 worst case %.3f s (ceiling 10 s), machine %s" % (max(t for _, t in rows), MACHINE))
 
 
 def c1_counts(outcomes, only) -> int:

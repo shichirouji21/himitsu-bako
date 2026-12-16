@@ -28,7 +28,7 @@ from .sandbox import Root, Tools, require_class_i, safe4_check
 
 @dataclass
 class Step:
-    kind: str  # wait_stderr | wait_tty | send_tty | send_stdin | close_stdin | signal | wait_hold | release | call | sleep
+    kind: str  # wait_stderr | wait_tty | send_tty | send_stdin | close_stdin | signal | wait_hold | release | call | call_pid | until | sleep
     arg: object = None
     timeout: float = 10.0
     optional: bool = False  # may be left unreached when the binary ends first (random signal series)
@@ -320,6 +320,13 @@ def _try_step(step: Step, proc, root: Root, err: bytearray, tty: bytearray, mast
     if k == "call":
         step.arg()
         return True
+    if k == "call_pid":
+        # A harness action that needs the binary's process id (it may block, polling under its own deadline).
+        step.arg(proc.pid)
+        return True
+    if k == "until":
+        # Polled once per loop round until it returns true, within the step's timeout.
+        return bool(step.arg(proc.pid))
     if k == "sleep":
         time.sleep(step.arg)
         return True

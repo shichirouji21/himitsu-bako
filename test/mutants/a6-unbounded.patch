@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/App.hs
 +++ b/src/HimitsuBako/App.hs
-@@ -98,7 +98,7 @@
+@@ -100,7 +100,7 @@
  
  -- | Discovery runs at most this many age processes at once (A6).
  discoveryBound :: Int
