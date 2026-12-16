@@ -442,7 +442,8 @@ def a6_reorder():
     def calls(ctx):
         # Earlier calls answer later: completions arrive in reverse order of starts.
         slow = {"calls": {str(i + 1): {"do": "delay_pass", "ms": 100 * (6 - i)} for i in range(6)}}
-        return [Call([], tools=dict(pick(b"r03"), **age(decrypt=slow))), Call([], tools=pick(b"r03"))]
+        return [Call([b"--timeout=0"], tools=dict(pick(b"r03"), **age(decrypt=slow))),
+                Call([b"--timeout=0"], tools=pick(b"r03"))]
 
     def expect(ctx, obs):
         lines = []
@@ -485,7 +486,7 @@ def a6_bound(n=24, bound=8):
         ctx.notes["peak"] = peak
 
     scenario("a6-bound-of-live-children", setup=setup,
-             calls=[Call([b"s07"], tools=age(decrypt=every({"do": "delay_pass", "ms": 150})))],
+             calls=[Call([b"--timeout=0", b"s07"], tools=age(decrypt=every({"do": "delay_pass", "ms": 150})))],
              expect=expect, sides=PORT, tags=("A6",))
 
 

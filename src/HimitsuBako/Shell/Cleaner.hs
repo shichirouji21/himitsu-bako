@@ -1,0 +1,83 @@
+-- | The clipboard cleaner (section 5.3, CL1-CL8): the parent's handoff and the
+-- cleaner process itself (the hidden entry). Its lifetime against signals and
+-- the command's end is the lifecycle's (Shell.Signals): see the design note.
+module HimitsuBako.Shell.Cleaner
+  ( scheduleClear
+  , runCleaner
+  ) where
+
+import Control.Concurrent (threadDelay)
+import Control.Exception (IOException, try)
+import Control.Monad (unless, when)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString as B (hGetSome, hPut, null)
+import qualified Data.ByteString.Char8 as BC (pack)
+import System.Environment (getExecutablePath)
+import System.IO (hClose, stdin)
+
+import HimitsuBako.Core.Clear (cleanerArgument, delayChunks, handoffHeader, parseHandoff, shouldClear)
+import HimitsuBako.Core.Error (ioCause)
+import HimitsuBako.Core.FsString (fromFsString)
+import HimitsuBako.Core.Secret (Secret, mkSecret, secretBytes, secretLength, secretNull)
+import HimitsuBako.Core.Tools (Backend (..), Role (..))
+import HimitsuBako.Shell.Clipboard (readClipboard, resolveTool, writeClipboard)
+import HimitsuBako.Shell.Process (Child (..), In (..), Out (..), Spawner, detach, spawn, stopOne)
+
+-- | The bound of each clipboard tool the cleaner runs (CL4: reader and writer
+-- each 3 s, then SIGTERM, 1 s, SIGKILL: at most about 8 s after the deadline).
+toolBoundMs :: Int
+toolBoundMs = 3000
+
+-- | Start the cleaner and hand it the secret: Right once the handoff is
+-- complete and the cleaner is no longer the command's (detached); Left the
+-- cause for the warning, after ending a cleaner that got only part of it.
+scheduleClear :: Spawner -> Integer -> Secret -> IO (Either ByteString ())
+scheduleClear sp seconds secret = do
+  self <- fromFsString <$> getExecutablePath
+  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True
+  case started of
+    Left why -> pure (Left why)
+    Right c -> case childIn c of
+      Nothing -> stopOne sp c >> pure (Left (BC.pack "the cleaner's pipe was not created"))
+      Just h -> do
+        r <- try $ do
+          B.hPut h (handoffHeader (seconds * 1000) (secretLength secret))
+          B.hPut h (secretBytes secret)
+          hClose h
+        case r of
+          Left e -> do
+            _ <- try (hClose h) :: IO (Either IOException ())
+            stopOne sp c
+            pure (Left (BC.pack "write |1: " <> ioCause (show (e :: IOException))))
+          Right () -> detach sp c >> pure (Right ())
+
+readAll :: [ByteString] -> IO ByteString
+readAll acc = do
+  chunk <- B.hGetSome stdin 65536
+  if B.null chunk then pure (mconcat (reverse acc)) else readAll (chunk : acc)
+
+-- | The cleaner process: read the handoff to end of file, wait the delay in
+-- full, read the clipboard once, clear it only when it still holds exactly
+-- the complete, non-empty secret (CL3). Anything else ends it without a
+-- clipboard write. Signals are the lifecycle's (CL5).
+runCleaner :: Spawner -> (ByteString -> Maybe ByteString) -> IO ()
+runCleaner sp env = do
+  -- Read to end of file without closing stdin: an open descriptor 0 is never
+  -- reused by the cleaner's own opens (the null device of its reader).
+  input <- try (readAll []) :: IO (Either IOException ByteString)
+  case either (const Nothing) parseHandoff input of
+    Nothing -> pure ()
+    Just (delayMs, secret) -> do
+      mapM_ threadDelay (delayChunks delayMs)
+      unless (secretNull secret) $ do
+        reader <- resolveTool env Reader
+        case reader of
+          Nothing -> pure ()
+          Just (rb, rpath) -> do
+            got <- readClipboard sp rpath (backendArgs rb) (Just toolBoundMs)
+            when (shouldClear secret (either (const Nothing) Just got)) $ do
+              writer <- resolveTool env Writer
+              case writer of
+                Nothing -> pure ()
+                -- The clear: empty content, no D15 override.
+                Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) (Just toolBoundMs)

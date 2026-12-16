@@ -44,7 +44,7 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
 
 
 def reveal_clears(name, argv, *, value=None, clip_after=None, settle=6.0, expect_writes, notice, children,
-                  env=None, tools=None, tags=(), clear_after=None):
+                  env=None, tools=None, tags=(), clear_after=None, port=None):
     def setup(ctx):
         ctx.make_store(ctx.ident.file_bytes)
         ctx.secret(b"alpha", value(ctx) if value else ctx.value(b"alpha"), "Fixt0001")
@@ -70,7 +70,26 @@ def reveal_clears(name, argv, *, value=None, clip_after=None, settle=6.0, expect
             if t is None or not (clear_after - 0.5 <= t <= clear_after + 3.0):
                 ctx.fail("clear at %r s after the command ended, expected about %s s" % (t, clear_after))
 
-    scenario(name, setup=setup, calls=calls, expect=expect, tags=tuple(tags))
+    scenario(name, setup=setup, calls=calls, expect=expect, tags=tuple(tags), expect_port=port)
+
+
+def pending_cleaner(ctx, o):
+    """The one process alive at the command's end is the port's cleaner."""
+    pend = o["pending"]
+    if len(pend) != 1 or pend[0]["argv"][1:] != ["--internal-clipboard-cleaner"]:
+        ctx.fail("expected the cleaner pending, got %r" % [p["argv"] for p in pend])
+
+
+def overflow_port(ctx, obs):
+    """D13: the port waits a timeout beyond the runtime's largest delay in full."""
+    o = obs[0]
+    E.exit_ok(ctx, o)
+    E.stderr(ctx, o, b"Clipboard will be cleared in 9223372036854775807s.\n")
+    E.clipboard_writes(ctx, o, [ctx.value(b"alpha")])
+    E.clipboard(ctx, o, ctx.value(b"alpha"))
+    E.children(ctx, o, ["pbcopy"])
+    E.unchanged(ctx, o)
+    pending_cleaner(ctx, o)
 
 
 reveal_clears("c12-clears-after-timeout", [b"--timeout=1", b"alpha"], notice=b"Clipboard will be cleared in 1s.\n",
@@ -99,7 +118,7 @@ reveal_clears("c12-reader-fails-at-deadline", [b"--timeout=1", b"alpha"], notice
 reveal_clears("c12-overflowing-timeout-clears-at-once", [b"--timeout=9223372036854775807", b"alpha"], settle=5,
               notice=b"Clipboard will be cleared in 9223372036854775807s.\n",
               expect_writes=lambda ctx: [ctx.value(b"alpha"), b""], children=["pbcopy", "pbpaste", "pbcopy"],
-              tags=("d-row", "D13"))
+              tags=("d-row", "D13", "allow_leftovers"), port=overflow_port)
 reveal_clears("c12-timeout-zero-no-cleaner", [b"--timeout=0", b"alpha"], notice=b"",
               expect_writes=lambda ctx: [ctx.value(b"alpha")], children=["pbcopy"])
 
@@ -126,10 +145,32 @@ def cleaner_facts():
         if ctx.side == "baseline":
             if c["argv"][1:3] != ["--clear-after", "3"]:
                 ctx.fail("baseline cleaner argv %r" % c["argv"])
+        else:
+            # The hidden entry, argv exactly one argument; the command's own environment (E7 (2)).
+            if c["argv"][1:] != ["--internal-clipboard-cleaner"]:
+                ctx.fail("port cleaner argv %r" % c["argv"])
+            if sorted(c["env"]) != sorted(o["command_env"]):
+                ctx.fail("port cleaner environment differs from the command's: %r"
+                         % sorted(set(c["env"]) ^ set(o["command_env"]))[:6])
         std = {fd: kind_path for fd, *kind_path in c["fds"] if fd in (0, 1, 2)}
+        # The baseline's cleaner reads a file; the port's stdin is the handoff pipe (CL1, CL2).
+        want = {0: "/dev/null"} if ctx.side == "baseline" else {}
         for fd in (0, 1, 2):
+            if ctx.side == "port" and fd == 0:
+                if fd not in std or std[fd][0] != "pipe":
+                    ctx.fail("port cleaner fd 0 is %r, expected the handoff pipe" % (std.get(fd),))
+                continue
             if fd not in std or std[fd][1] != "/dev/null":
                 ctx.fail("cleaner fd %d is %r, expected the null device" % (fd, std.get(fd)))
+        if ctx.side == "port":
+            # CL2: nothing of the parent's: not its stdout or stderr (pipes_held: still open after the
+            # command ended), no file of the run root. The cleaner's own runtime opens its own descriptors.
+            if o["pipes_held"]:
+                ctx.fail("the command's stdout or stderr is still held after it ended (by the cleaner?)")
+            root = ctx.root.path + "/"
+            ours = [f for f in c["fds"] if f[0] > 2 and isinstance(f[2], str) and f[2].startswith(root)]
+            if ours:
+                ctx.fail("port cleaner holds files of the run root: %r" % ours)
 
     scenario("cleaner-pending-facts", setup=setup, calls=[Call([b"--timeout=3", b"alpha"], settle=8)], expect=expect)
 
@@ -172,7 +213,16 @@ def scheduling_fails(name, tmpdir_setup, message):
         E.stderr_re(ctx, o, message(ctx))
         E.no_pending(ctx, o)
 
-    scenario(name, setup=setup, calls=[Call([b"--timeout=5", b"alpha"], settle=1)], expect=expect, tags=("d-row", "D1"))
+    def expect_port(ctx, obs):
+        # D1: the port stages nothing in $TMPDIR, so its clear is scheduled as usual.
+        o = obs[0]
+        E.exit_ok(ctx, o)
+        E.clipboard(ctx, o, ctx.value(b"alpha"))
+        E.stderr(ctx, o, b"Clipboard will be cleared in 5s.\n")
+        pending_cleaner(ctx, o)
+
+    scenario(name, setup=setup, calls=[Call([b"--timeout=5", b"alpha"], settle=1)], expect=expect,
+             expect_port=expect_port, tags=("d-row", "D1", "allow_leftovers"))
 
 
 scheduling_fails("c12-schedule-fails-tmpdir-readonly", lambda ctx: os.chmod(ctx.path("tmp"), 0o500),

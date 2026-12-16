@@ -15,6 +15,7 @@ import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
 
 import HimitsuBako.Core.Args
+import HimitsuBako.Core.Clear
 import HimitsuBako.Core.Error
 import HimitsuBako.Core.FsString
 import HimitsuBako.Core.Identity
@@ -26,7 +27,7 @@ import HimitsuBako.Core.Secret
 import HimitsuBako.Core.Tools
 
 main :: IO ()
-main = defaultMain (testGroup "core" [args, ints, quote, names, payload, location, identity, tools, records, fsString, errors])
+main = defaultMain (testGroup "core" [args, ints, quote, names, payload, location, identity, tools, records, fsString, errors, clear])
 
 b :: String -> B.ByteString
 b = BC.pack
@@ -437,4 +438,43 @@ errors =
     , testCase "D1: --clear-after is an undefined flag (never passed to a binary)" $
         either (\(FlagError l) -> l) (const B.empty) (interpret [b "--clear-after", b "1", b "x"])
           @?= b "flag provided but not defined: -clear-after"
+    ]
+
+-- ------------------------------------------------------------------ section 5.3 (CL1, CL3, D13)
+
+clear :: TestTree
+clear =
+  testGroup
+    "clipboard cleaner (CL1, CL3, D13)"
+    [ testProperty "the handoff carries any secret and delay exactly" $ \(NonNegative d) s ->
+        let input = handoffHeader d (B.length s) <> s
+         in fmap (\(d', sec) -> (d', secretBytes sec)) (parseHandoff input) === Just (d, s)
+    , testProperty "an incomplete or overlong handoff is rejected" $ \(NonNegative d) s (Positive k) ->
+        let full = handoffHeader d (B.length s) <> s
+            short = B.take (B.length full - min k (B.length s + 1)) full
+         in isNothing (parseHandoff short) .&&. isNothing (parseHandoff (full <> b "x"))
+    , testCase "malformed headers" $ do
+        mapM_ (\h -> isNothing (parseHandoff (b h)) @?= True)
+          ["", "HBC1 1 0", "HBC2 1 0\n", "HBC1 -1 0\n", "HBC1 1 +0\n", "HBC1 1\n", "HBC1 1 0 0\n", "HBC1  1 0\n", "hbc1 1 0\n"]
+        fmap (secretBytes . snd) (parseHandoff (b "HBC1 0 0\n")) @?= Just B.empty
+        fmap fst (parseHandoff (b "HBC1 9223372036854775807000 1\nx")) @?= Just 9223372036854775807000
+    , testCase "CL3: clear only the complete, non-empty secret read back" $ do
+        let s = mkSecret (b "secret")
+        shouldClear s (Just (mkSecret (b "secret"))) @?= True
+        shouldClear s (Just (mkSecret (b "secre"))) @?= False
+        shouldClear s (Just (mkSecret (b "secret\n"))) @?= False
+        shouldClear s (Just (mkSecret (b "other"))) @?= False
+        shouldClear s Nothing @?= False
+        shouldClear (mkSecret B.empty) (Just (mkSecret B.empty)) @?= False
+    , testProperty "the delay is waited in full, in chunks of at most an hour" $ \(NonNegative ms) ->
+        let cs = delayChunks ms
+         in sum (map toInteger cs) === ms * 1000 .&&. all (\c -> c > 0 && c <= maxChunkMicros) cs
+    , testCase "D13: a timeout beyond the runtime's largest delay is not shortened" $ do
+        let ms = 9223372036854775807 * 1000
+        take 3 (delayChunks ms) @?= replicate 3 maxChunkMicros
+        delayChunks 0 @?= []
+        delayChunks 1 @?= [1000]
+    , testCase "the hidden entry is an undefined flag to the grammar (C1)" $
+        either (\(FlagError l) -> l) (const B.empty) (interpret [cleanerArgument])
+          @?= b "flag provided but not defined: -internal-clipboard-cleaner"
     ]

@@ -19,6 +19,7 @@ import System.IO (BufferMode (NoBuffering), hSetBinaryMode, hSetBuffering, mkTex
 import qualified System.Posix.Env.ByteString as Env (getArgs, getEnvironmentPrim)
 
 import HimitsuBako.Core.Args (Command (..), Request (..), command, interpret)
+import HimitsuBako.Core.Clear (cleanerArgument)
 import HimitsuBako.Core.Error (AppError (..), OsErrorKind (..), osKind, renderError, usage, versionLine)
 import HimitsuBako.Core.FsString (fromFsString)
 import HimitsuBako.Core.Identity (IdentityAction (..), IdentityProblem (..), KeyLine, Presence (..), identityAction, readIdentity)
@@ -27,9 +28,10 @@ import HimitsuBako.Core.Name (StoredName, storedBytes, toStored, trimTypedLine, 
 import HimitsuBako.Core.Quote (goQuote)
 import HimitsuBako.Core.Records (Discovery (..), Record (..), discovery, fzfInput, matchesFor, parseSelection, removeDuplicate)
 import HimitsuBako.Core.Secret (Secret, decodePayload, encodePayload, samePayload, secretNull)
-import HimitsuBako.Core.Tools (Backend (..), Role (..), chooseBackend, d15Tmpdir)
+import HimitsuBako.Core.Tools (Backend (..), Role (..), d15Tmpdir)
 import HimitsuBako.Shell.Age (Age, AgeKeygen, Decrypt (..), decryptAll, decryptRecord, encryptPayload, findAge, findKeygen, generateKey, outcome, recipientOf)
-import HimitsuBako.Shell.Clipboard (readClipboard, writeClipboard)
+import HimitsuBako.Shell.Cleaner (runCleaner, scheduleClear)
+import HimitsuBako.Shell.Clipboard (readClipboard, resolveTool, writeClipboard)
 import HimitsuBako.Shell.Files
   ( Guard
   , Published (..)
@@ -47,7 +49,7 @@ import HimitsuBako.Shell.Files
   )
 import HimitsuBako.Shell.Fzf (runFzf)
 import HimitsuBako.Shell.Platform (currentPlatform)
-import HimitsuBako.Shell.Probe (lookPath, runtimeDir, sessionFacts)
+import HimitsuBako.Shell.Probe (lookPath, runtimeDir)
 import HimitsuBako.Shell.Process (Spawner, newSpawner)
 import HimitsuBako.Shell.Prompt (prompt)
 import HimitsuBako.Shell.Signals (Lifecycle, emit, finish, guardTemp, installHandlers, newLifecycle, releaseTemp)
@@ -120,9 +122,13 @@ main = do
   mapM_ (`hSetBinaryMode` True) [stdin, stdout, stderr]
   -- Unbuffered: a write either reaches its descriptor or fails at once (D12).
   mapM_ (`hSetBuffering` NoBuffering) [stdout, stderr]
+  args <- Env.getArgs
+  vars <- parseEnviron <$> Env.getEnvironmentPrim
+  -- The hidden entry of the cleaner (section 5.3): argv exactly one argument.
+  when (args == [cleanerArgument]) $ do
+    _ <- try (runCleaner sp (`lookup` vars)) :: IO (Either SomeException ())
+    finish life (pure ()) ExitSuccess
   r <- try $ do
-    args <- Env.getArgs
-    vars <- parseEnviron <$> Env.getEnvironmentPrim
     prog <- fromFsString <$> getProgName
     let ctx = Ctx sp life (`lookup` vars)
     (,) prog <$> runApp (request ctx currentPlatform args)
@@ -219,26 +225,28 @@ secretOf ctx age key r = do
     DecryptFailure cause -> failWith (AgeFailed cause)
 
 clipboardTool :: Ctx -> Role -> App (Backend, ByteString)
-clipboardTool ctx role = do
-  let names = map BC.pack ["pbpaste", "pbcopy", "wl-paste", "wl-copy", "xclip", "xsel"]
-  found <- io (mapM (\n -> (,) n <$> lookPath (cEnv ctx) n) names)
-  session <- io (sessionFacts (cEnv ctx))
-  let available n = maybe False (/= Nothing) (lookup n found)
-  case chooseBackend role available session of
-    Nothing -> failWith (if role == Reader then NoReader else NoWriter)
-    Just b -> case lookup (backendName b) found of
-      Just (Just path) -> pure (b, path)
-      _ -> failWith (if role == Reader then NoReader else NoWriter)
+clipboardTool ctx role =
+  io (resolveTool (cEnv ctx) role) >>= maybe (failWith (if role == Reader then NoReader else NoWriter)) pure
 
+-- | The reveal's write and, with a positive timeout, the clear (C12): the
+-- Secret goes to the writer's stdin and to the cleaner's, nowhere else (CL1).
 copyToClipboard :: Ctx -> Secret -> Integer -> App ()
 copyToClipboard ctx secret timeout = do
   (b, path) <- clipboardTool ctx Writer
   rd <- io (runtimeDir (cEnv ctx))
   let override = (\d -> (BC.pack "TMPDIR", d)) <$> d15Tmpdir (backendTool b) Writer (not (secretNull secret)) rd
-  writeClipboard (cSpawner ctx) path (backendArgs b) override secret `orFail` ToolFailed
-  -- Interim state of cp-store: the cleaner arrives at cp-cleaner.
+  writeClipboard (cSpawner ctx) path (backendArgs b) override secret Nothing `orFail` ToolFailed
+  let notice = say ctx (BC.pack ("Clipboard will be cleared in " ++ show timeout ++ "s.\n"))
   when (timeout > 0) $
-    say ctx (BC.pack "Warning: could not schedule clipboard clear: the clipboard cleaner is not available in this build\n")
+    if secretNull secret
+      -- As the baseline: the notice, but no cleaner; an empty secret is never cleared (CL3).
+      then notice
+      else do
+        scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)
+        case scheduled of
+          -- CL6: no notice; the reveal still ends with status 0.
+          Left why -> say ctx (BC.pack "Warning: could not schedule clipboard clear: " <> why <> BC.pack "\n")
+          Right () -> notice
 
 -- ---------------------------------------------------------------- reveal
 
@@ -331,7 +339,7 @@ save ctx st = do
   line <- prompt (emit (cLife ctx) stderr) (BC.pack "Secret name: ") `orFail` ReadNameFailed
   name <- toStored <$> either (failWith . BadName) pure (validateEntered (trimTypedLine line))
   (rb, readerPath) <- clipboardTool ctx Reader
-  secret <- readClipboard (cSpawner ctx) readerPath (backendArgs rb) `orFail` ToolFailed
+  secret <- readClipboard (cSpawner ctx) readerPath (backendArgs rb) Nothing `orFail` ToolFailed
   when (secretNull secret) (failWith ClipboardEmpty)
   paths <- io (listRecords (secretsDir st))
   d <- discover ctx age key paths

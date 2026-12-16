@@ -2,7 +2,7 @@
  "product_prefix": "HimitsuBako",
  "spawn": "HimitsuBako.Shell.Process.spawn",
  "signals": [
-  "HimitsuBako.Shell.Process.stopAll",
+  "HimitsuBako.Shell.Process.endChildren",
   "HimitsuBako.Shell.Signals.dieBy"
  ],
  "write_open_in": {
@@ -44,6 +44,10 @@
   {
    "pattern": "HimitsuBako.Shell.Platform",
    "class": "platform"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Cleaner",
+   "class": "cleaner"
   },
   {
    "pattern": "HimitsuBako.Shell.*",
@@ -212,7 +216,8 @@
     ],
     "System.Posix.Env.ByteString": [
      "environment"
-    ]
+    ],
+    "System.Timeout": "*"
    },
    "product": [
     "HimitsuBako.Core.*"
@@ -317,7 +322,8 @@
     "System.Posix.Files": [],
     "System.Posix.Files.ByteString": [],
     "System.FilePath": "*",
-    "System.Posix.User": []
+    "System.Posix.User": [],
+    "System.Timeout": "*"
    },
    "product": [
     "HimitsuBako.Core.*",
@@ -445,7 +451,8 @@
     "GHC.IO.Encoding": "*"
    },
    "product": [
-    "HimitsuBako.*"
+    "HimitsuBako.*",
+    "HimitsuBako.Shell.Cleaner"
    ]
   },
   "main": {
@@ -456,6 +463,65 @@
    },
    "product": [
     "HimitsuBako.App"
+   ]
+  },
+  "cleaner": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": [
+     "std-io"
+    ],
+    "Data.ByteString": [
+     "std-io"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Posix.Files": [],
+    "System.Posix.Files.ByteString": [],
+    "System.FilePath": "*",
+    "System.Posix.User": [],
+    "System.Timeout": "*",
+    "System.Environment": [
+     "environment"
+    ]
+   },
+   "product": [
+    "HimitsuBako.Core.*",
+    "HimitsuBako.Shell.Clipboard",
+    "HimitsuBako.Shell.Files",
+    "HimitsuBako.Shell.Probe",
+    "HimitsuBako.Shell.Process"
    ]
   }
  }

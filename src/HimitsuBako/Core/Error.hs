@@ -73,6 +73,7 @@ data ToolFailure
   | KilledBy ByteString  -- ^ Go's name of the signal ("killed", "terminated", ...)
   | StartFailed ByteString  -- ^ "fork/exec <path>: <cause>"
   | OutputFailed ByteString  -- ^ reading the tool's output failed (a tool failure, A5)
+  | TimedOut  -- ^ the tool did not finish within the cleaner's bound (CL4); it was ended
   deriving (Eq, Show)
 
 renderToolFailure :: ToolFailure -> ByteString
@@ -81,6 +82,7 @@ renderToolFailure t = case t of
   KilledBy s -> BC.pack "signal: " <> s
   StartFailed s -> s
   OutputFailed s -> s
+  TimedOut -> BC.pack "did not finish in time"
 
 data AppError
   = ArgErr ArgError

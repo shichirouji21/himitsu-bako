@@ -3,12 +3,6 @@
 let
   lib = pkgs.lib;
   py = "${harness.python}/bin/python3";
-  # Scenarios with a positive timeout: the cleaner arrives at cp-cleaner. At
-  # cp-store the reveal prints the "could not schedule" warning instead, an
-  # interim state, so these are excluded by name and listed in the log.
-  interimSkips = [
-    "^c12-" "^cleaner-pending-facts$" "^e7-control-baseline-tmpfile$" "^cli-timeout-value-"
-  ];
 in
 {
   e2 = pkgs.runCommand "himitsu-bako-e2" { } ''
@@ -26,12 +20,10 @@ in
     ${py} -I -B main.py ${lib.optionalString pkgs.stdenv.isLinux "--class-i"} \
       ${lib.escapeShellArgs harness.toolArgs} \
       --port ${himitsu-bako.executable}/bin/himitsu-bako --work "$TMPDIR/work" \
-      ${lib.concatMapStringsSep " " (p: "--skip ${lib.escapeShellArg p}") interimSkips} \
       --report $out/report.json > $out/log.txt 2>&1
     status=$?
     set -e
     cat $out/log.txt >&2
-    echo "interim skips (cp-store): ${lib.concatStringsSep " " interimSkips}" | tee -a $out/log.txt >&2
     exit $status
   '';
 }

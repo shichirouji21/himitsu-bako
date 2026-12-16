@@ -179,5 +179,23 @@
   "scenario": "^d17-(sigint|sighup)-ignored-on-entry$",
   "why": "started with SIGINT or SIGHUP ignored: the port ends by the signal and its tools get the default disposition; 1.1.0 keeps the ignore and passes it on (Operator #31, Lead #33)",
   "fields": "status|stderr|children"
+ },
+ {
+  "row": "D13",
+  "scenario": "^c12-overflowing-timeout-clears-at-once$",
+  "why": "a --timeout beyond the runtime's largest delay: the baseline's duration overflows and it clears at once; the port waits it out in full (its cleaner is still waiting at the end)",
+  "fields": "clipboard|clipboard_writes|children|pending|leftovers"
+ },
+ {
+  "row": "D1",
+  "scenario": "^c12-schedule-fails-tmpdir-readonly$",
+  "why": "the baseline cannot stage the secret in an unwritable $TMPDIR and warns; the port stages nothing and schedules its clear (ruling (d))",
+  "fields": "stderr|pending|leftovers"
+ },
+ {
+  "row": "D1",
+  "scenario": "^e7-control-baseline-tmpfile$",
+  "why": "the baseline's pending cleaner keeps the revealed value in $TMPDIR (the leak detector's control); the port stages nothing",
+  "fields": "secret_hits|diff|tree:.*"
  }
 ]

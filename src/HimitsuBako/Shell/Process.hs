@@ -18,7 +18,10 @@ module HimitsuBako.Shell.Process
   , ChildExit (..)
   , spawn
   , waitChild
+  , waitChildFor
   , closeSpawner
+  , detach
+  , stopOne
   , stopAll
   , signalName
   ) where
@@ -33,6 +36,7 @@ import qualified Data.ByteString.Char8 as BC (pack)
 import qualified Data.Map.Strict as Map
 import System.Directory (listDirectory)
 import System.Exit (ExitCode (..))
+import System.Timeout (timeout)
 import System.IO (Handle)
 import System.Posix.IO (FdOption (CloseOnExec), OpenFileFlags (cloexec), OpenMode (ReadOnly, WriteOnly), defaultFileFlags, fdToHandle, openFd, setFdOption)
 import System.Posix.Signals (sigKILL, sigTERM, signalProcess)
@@ -160,23 +164,46 @@ waitChild sp c = do
       | n < 0 -> Signalled (negate n)
       | otherwise -> Exited n
 
--- | R3: end every child still alive, by its process id (never a group, 0 or
--- -1): SIGTERM to all, a bounded wait, SIGKILL to the rest, and wait until
--- each is gone. Call after 'closeSpawner', so the set is complete.
-stopAll :: Spawner -> IO ()
-stopAll sp = do
-  live <- Map.toList <$> readMVar (spLive sp)
-  forM_ live $ \(pid, _) -> try (signalProcess sigTERM pid) :: IO (Either IOException ())
-  rest <- waitGone 50 live
+-- | Wait at most `ms` milliseconds; Nothing if the child has not ended.
+waitChildFor :: Spawner -> Child -> Int -> IO (Maybe ChildExit)
+waitChildFor sp c ms = timeout (ms * 1000) (waitChild sp c)
+
+-- | The child is no longer the command's: a signal's cleanup and the
+-- command's own end leave it alone (the cleaner after a completed handoff).
+detach :: Spawner -> Child -> IO ()
+detach sp c = forM_ (childPid c) $ \p -> modifyMVar_ (spLive sp) (pure . Map.delete p)
+
+-- | R3: end the children given, by process id (never a group, 0 or -1):
+-- SIGTERM to each still running, a bounded wait, SIGKILL to the rest, and
+-- wait until each is gone.
+endChildren :: [(CPid, ProcessHandle)] -> IO ()
+endChildren cs = do
+  running <- filterM (\(_, ph) -> (== Nothing) <$> getProcessExitCode ph) cs
+  forM_ running $ \(pid, _) -> try (signalProcess sigTERM pid) :: IO (Either IOException ())
+  rest <- waitGone 50 running
   forM_ rest $ \(pid, _) -> try (signalProcess sigKILL pid) :: IO (Either IOException ())
   _ <- waitGone 250 rest
-  modifyMVar_ (spLive sp) (const (pure Map.empty))
+  pure ()
   where
     -- Up to n rounds of 20 ms; the children not yet gone.
     waitGone :: Int -> [(CPid, ProcessHandle)] -> IO [(CPid, ProcessHandle)]
-    waitGone n cs = do
-      alive <- filterM (\(_, ph) -> (== Nothing) <$> getProcessExitCode ph) cs
+    waitGone n xs = do
+      alive <- filterM (\(_, ph) -> (== Nothing) <$> getProcessExitCode ph) xs
       if null alive || n <= 0 then pure alive else threadDelay 20000 >> waitGone (n - 1) alive
+
+-- | End one child (a tool past its bound, a cleaner whose handoff failed).
+stopOne :: Spawner -> Child -> IO ()
+stopOne sp c = forM_ (childPid c) $ \p -> do
+  endChildren [(p, childHandle c)]
+  modifyMVar_ (spLive sp) (pure . Map.delete p)
+
+-- | End every child still alive. Call after 'closeSpawner', so the set is
+-- complete.
+stopAll :: Spawner -> IO ()
+stopAll sp = do
+  live <- Map.toList <$> readMVar (spLive sp)
+  endChildren live
+  modifyMVar_ (spLive sp) (const (pure Map.empty))
 
 -- | Go's names of signals, for "signal: <name>" (C10; others may differ: D8).
 signalName :: Int -> ByteString

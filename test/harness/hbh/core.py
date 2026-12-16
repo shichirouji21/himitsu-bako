@@ -416,6 +416,8 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
     hits = scan_for(needles, root, extra, exclude)
 
     obs = {
+        # The command's own environment, as the OS reports a process's (E7 (2) for the pending cleaner).
+        "command_env": [(k + b"=" + v).decode("utf-8", "backslashreplace") for k, v in env.items()],
         "status": list(result.status),
         "stdout": result.stdout,
         "stderr": result.stderr,

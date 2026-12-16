@@ -24,6 +24,7 @@ library
     HimitsuBako.App
     HimitsuBako.Core.Args
     HimitsuBako.Core.Bech32
+    HimitsuBako.Core.Clear
     HimitsuBako.Core.Error
     HimitsuBako.Core.FsString
     HimitsuBako.Core.Identity
@@ -34,6 +35,7 @@ library
     HimitsuBako.Core.Secret
     HimitsuBako.Core.Tools
     HimitsuBako.Shell.Age
+    HimitsuBako.Shell.Cleaner
     HimitsuBako.Shell.Clipboard
     HimitsuBako.Shell.Files
     HimitsuBako.Shell.Fzf
