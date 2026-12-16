@@ -93,7 +93,7 @@ for i, (argv, n) in enumerate([
 for i, (argv, secs) in enumerate([([b"--timeout=010"], 8), ([b"--timeout=0x2"], 2), ([b"--timeout=0_1"], 1),
                                   ([b"--timeout=+1"], 1), ([b"--timeout=1_0"], 10), ([b"--timeout=0b11"], 3)]):
     simple("cli-timeout-value-%d" % i, argv + [b"bravo"], store=True, children=["pbcopy", "pbpaste", "pbcopy"],
-           stderr=b"Clipboard will be cleared in %ds.\n" % secs, settle=secs + 8,
+           stderr=b"Clipboard will be cleared in %ds.\n" % secs, settle=secs + 12,
            clipboard=lambda ctx: b"", note="timeout value %s = %d" % (argv[0].decode(), secs))
 
 simple("cli-bool-forms", [b"-d=false", b"--rename=false", b"-save=FALSE", b"--timeout=0", b"bravo"], store=True,

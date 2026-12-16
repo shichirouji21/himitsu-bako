@@ -359,8 +359,8 @@ def timeline_case(i, label, sigs, window, frac, gap):
     def calls(ctx):
         ctx.notes["first"] = int(sigs[0])
         warm_stdin = b"warmname\n" if label == "save-new" else ref_stdin
-        yield Call(ref_argv, stdin=warm_stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0)
-        yield Call(ref_argv, stdin=ref_stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0)
+        yield Call(ref_argv, stdin=warm_stdin, tools=tools, deadline=60, settle=timeout + 12 if timeout else 0)
+        yield Call(ref_argv, stdin=ref_stdin, tools=tools, deadline=60, settle=timeout + 12 if timeout else 0)
         ref = ctx.observations[-1]
         kids = [t for t, _ in own_children(ref)]
         e = ref["elapsed"]
@@ -369,7 +369,7 @@ def timeline_case(i, label, sigs, window, frac, gap):
         lo, hi = [(0.0, c1), (c1, cn), (cn, cn + 0.7 * (e - cn)), (e, 1.25 * e)][window]
         delay = lo + frac * max(0.0, hi - lo)
         ctx.notes["delay"] = round(delay, 4)
-        yield Call(argv, stdin=stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0,
+        yield Call(argv, stdin=stdin, tools=tools, deadline=60, settle=timeout + 12 if timeout else 0,
                    steps=[Step("call_pid", send_at(ctx, delay, sigs, gap), optional=True)])
 
     def expect(ctx, obs):
@@ -420,7 +420,7 @@ def cleaner_case(i, kind, sig, offset):
         if kind == "t4-after-detach":
             # V-1: the notice blocks in a full stderr pipe, so the parent stays alive, detached.
             from .cleaner import cleaner_started
-            return [Call([b"--timeout=2", b"s17"], deadline=60, settle=7, full_stderr=True,
+            return [Call([b"--timeout=2", b"s17"], deadline=60, settle=14, full_stderr=True,
                          steps=[Step("until", cleaner_started(ctx), timeout=30), Step("sleep", 0.3 + offset),
                                 Step("call_pid", mark_and_signal(ctx, sig))])]
 

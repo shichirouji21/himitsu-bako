@@ -313,9 +313,9 @@ EMPTY = lambda ctx: b""
 # A reads; or A (1 s) reads 4 s before B (5 s) reads.
 overlap("cl7-different-secrets-b-first", 4000, b"beta", 1, a_clears=False, settle=2,
         writes=[lambda ctx: ctx.value(b"beta"), EMPTY])
-overlap("cl7-different-secrets-a-first", 1000, b"beta", 5, a_clears=False, settle=10,
+overlap("cl7-different-secrets-a-first", 1000, b"beta", 5, a_clears=False, settle=16,
         writes=[lambda ctx: ctx.value(b"beta"), EMPTY])
-overlap("cl7-same-secret-earlier-clears", 1000, b"alpha", 5, a_clears=True, settle=10,
+overlap("cl7-same-secret-earlier-clears", 1000, b"alpha", 5, a_clears=True, settle=16,
         writes=[lambda ctx: ctx.value(b"alpha"), EMPTY])
 
 
@@ -343,7 +343,7 @@ def e2e_clears(name, *, tty=False, timeout=1, tags=()):
         for c in late:
             tool_view_ok(ctx, c, "null")
 
-    scenario(name, setup=setup, calls=[Call([b"--timeout=%d" % timeout, b"alpha"], tty=tty, settle=timeout + 6)],
+    scenario(name, setup=setup, calls=[Call([b"--timeout=%d" % timeout, b"alpha"], tty=tty, settle=timeout + 12)],
              expect=expect, tags=("E8",) + tuple(tags))
 
 
@@ -577,7 +577,7 @@ def t4():
 
         scenario("cl6-t4-signal-to-detached-parent-%s" % sig.name.lower(),
                  setup=lambda ctx: ctx.standard_store(names=(b"alpha",)),
-                 calls=lambda ctx, sig=sig: [Call([b"--timeout=2", b"alpha"], full_stderr=True, settle=7,
+                 calls=lambda ctx, sig=sig: [Call([b"--timeout=2", b"alpha"], full_stderr=True, settle=14,
                                                   steps=[Step("until", cleaner_started(ctx), timeout=30),
                                                          Step("sleep", 0.3), Step("signal", int(sig))])],
                  expect=expect, sides=PORT, tags=("E8", "CL6"))

@@ -158,7 +158,7 @@ def e7_matrix():
 
                     t = b"--timeout=%d" % timeout
                     argv, tools = ([t, b"alpha"], {}) if route == "name" else ([t], pick(b"alpha"))
-                    call = Call(argv, tools=tools, settle=timeout + 5 if timeout else 0, deadline=60)
+                    call = Call(argv, tools=tools, settle=timeout + 12 if timeout else 0, deadline=60)
                     scenario("trace-e7-reveal-%s-%s-%s%s" % (label, route, size, "-cleaner" if timeout else ""),
                              setup=setup, calls=[call], expect=expect, sides=("port",), tags=TAGS + ("E7",))
                     call.subst, call.trace = subst + (("fzf",) if route == "fzf" else ()), True

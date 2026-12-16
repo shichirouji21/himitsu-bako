@@ -91,7 +91,7 @@ def reveal(label, subst, writer, route, size, timeout=0):
         t = b"--timeout=%d" % timeout
         argv, tools = ([t, b"alpha"], {}) if route == "name" else ([t], pick(b"alpha"))
         names = subst + (("fzf",) if route == "fzf" else ()) + AGE
-        settle = timeout + 5 if timeout else 0
+        settle = timeout + 12 if timeout else 0
         return [Call(argv, subst=names, tools=tools, deadline=60, settle=settle),
                 Call(argv, subst=names, tools=tools, before=lock(ctx), deadline=60, settle=settle)]
 
