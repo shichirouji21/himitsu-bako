@@ -93,12 +93,12 @@ M = {
     "d9-keygen-everywhere": [(A, """  when alsoKeygen (() <$ needKeygen ctx)""", """  () <$ needKeygen ctx""")],
     # CL2, E8: the cleaner left in the command's session (the hangup ends it).
     "cl2-cleaner-no-own-session": [(C,
-        """  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True""",
-        """  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull False""")],
+        """    Right self -> spawn sp (fromFsString self) [cleanerArgument] Nothing InPipe OutNull OutNull True""",
+        """    Right self -> spawn sp (fromFsString self) [cleanerArgument] Nothing InPipe OutNull OutNull False""")],
     # CL1, E7 (2): the secret also handed over in the cleaner's environment.
     "cl1-secret-in-env": [(C,
-        """  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True""",
-        """  started <- spawn sp self [cleanerArgument] (Just (BC.pack "HB_CLEAR", secretBytes secret)) InPipe OutNull OutNull True""")],
+        """    Right self -> spawn sp (fromFsString self) [cleanerArgument] Nothing InPipe OutNull OutNull True""",
+        """    Right self -> spawn sp (fromFsString self) [cleanerArgument] (Just (BC.pack "HB_CLEAR", secretBytes secret)) InPipe OutNull OutNull True""")],
     # CL3: the clipboard cleared whatever it holds.
     "cl3-no-compare": [(Cl,
         """  Just got -> not (secretNull secret) && secretBytes got == secretBytes secret""",
@@ -114,11 +114,9 @@ M = {
         (C, """(mkSecret mempty) (Just toolBoundMs)""", """(mkSecret mempty) Nothing""")],
     # CL6: the notice printed before the handoff is complete.
     "cl6-notice-before-handoff": [(A,
-        """      else do
-        scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""",
-        """      else do
-        notice
-        scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""")],
+        """    scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""",
+        """    say ctx (BC.pack ("Clipboard will be cleared in " ++ show timeout ++ "s.\\n"))
+    scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""")],
 }
 
 
@@ -141,6 +139,19 @@ def patch_of(name):
                                     fromfile="a/" + path, tofile="b/" + path)
     return "".join(out)
 
+
+if sys.argv[1:] == ["--check"]:
+    # The committed patches must be exactly what the source gives now, and no
+    # other patch may exist (run by the flake's e2 check).
+    stale = [n for n in M if not os.path.exists("test/mutants/%s.patch" % n)
+             or open("test/mutants/%s.patch" % n).read() != patch_of(n)]
+    extra = sorted(set(f[:-6] for f in os.listdir("test/mutants") if f.endswith(".patch")) - set(M))
+    for n in stale:
+        print("stale or missing patch: %s (run test/mutants/make.py)" % n)
+    for n in extra:
+        print("patch without an entry: %s" % n)
+    print("%d mutants, %d stale, %d without an entry" % (len(M), len(stale), len(extra)))
+    sys.exit(1 if stale or extra else 0)
 
 for name in sys.argv[1:] or list(M):
     d = patch_of(name)

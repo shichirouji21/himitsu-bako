@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Cleaner.hs
 +++ b/src/HimitsuBako/Shell/Cleaner.hs
-@@ -74,10 +74,10 @@
+@@ -78,10 +78,10 @@
          case reader of
            Nothing -> pure ()
            Just (rb, rpath) -> do

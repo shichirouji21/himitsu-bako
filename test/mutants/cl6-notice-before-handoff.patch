@@ -1,10 +1,10 @@
 --- a/src/HimitsuBako/App.hs
 +++ b/src/HimitsuBako/App.hs
-@@ -245,6 +245,7 @@
-       -- As the baseline: the notice, but no cleaner; an empty secret is never cleared (CL3).
-       then notice
-       else do
-+        notice
-         scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)
-         case scheduled of
-           -- CL6: no notice; the reveal still ends with status 0.
+@@ -244,6 +244,7 @@
+   -- CL3); the notice after a complete handoff, the warning when there is
+   -- none (CL6).
+   when (timeout > 0) $ do
++    say ctx (BC.pack ("Clipboard will be cleared in " ++ show timeout ++ "s.\n"))
+     scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)
+     case scheduled of
+       -- CL6: no notice; the reveal still ends with status 0.

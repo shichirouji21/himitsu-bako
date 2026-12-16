@@ -10,6 +10,7 @@ in
     ${py} -I -B test/e2/check.py test/e2/product-profile.json --cabal himitsu-bako.cabal \
       $(find src app tests -name '*.hs' | sort)
     ${py} -I -B test/e2/test_plants.py
+    ${py} -I -B test/mutants/make.py --check
     touch $out
   '';
 

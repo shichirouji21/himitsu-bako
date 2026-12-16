@@ -33,8 +33,12 @@ toolBoundMs = 3000
 -- cause for the warning, after ending a cleaner that got only part of it.
 scheduleClear :: Spawner -> Integer -> Secret -> IO (Either ByteString ())
 scheduleClear sp seconds secret = do
-  self <- fromFsString <$> getExecutablePath
-  started <- spawn sp self [cleanerArgument] Nothing InPipe OutNull OutNull True
+  -- The path the operating system reports for this executable; when it
+  -- cannot (the file replaced or removed meanwhile), the start fails (CL6).
+  path <- try getExecutablePath
+  started <- case path of
+    Left e -> pure (Left (BC.pack "executable path: " <> ioCause (show (e :: IOException))))
+    Right self -> spawn sp (fromFsString self) [cleanerArgument] Nothing InPipe OutNull OutNull True
   case started of
     Left why -> pure (Left why)
     Right c -> case childIn c of
