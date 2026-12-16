@@ -8,7 +8,7 @@ module HimitsuBako.Shell.Cleaner
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (IOException, try)
-import Control.Monad (unless, when)
+import Control.Monad (when)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hGetSome, hPut, null)
 import qualified Data.ByteString.Char8 as BC (pack)
@@ -24,13 +24,16 @@ import HimitsuBako.Core.Tools (Backend (..), Role (..))
 import HimitsuBako.Shell.Clipboard (readClipboard, resolveTool, writeClipboard)
 import HimitsuBako.Shell.Process (In (..), Out (..), Spawner, childIn, detach, spawn, stopOne)
 
--- | CL4: after the deadline the reader may take up to 4.5 s, and reader and
--- writer together 6 s; a tool past either bound gets SIGTERM, 1 s, SIGKILL
--- (stopOne). Worst case about 7 s after the deadline (a writer that ignores
--- SIGTERM when the budget runs out), inside CL4's 10 s with room for the
--- cleaner's own start and exit. A machine slowed down for a few seconds
--- leaves the tools time to start (with 3 s per tool, tools stopped before
--- they had run left the clipboard uncleared).
+-- | CL4, the arithmetic after the deadline:
+--   the reader runs at most readerBoundMs (4.5 s), reader and writer together
+--   at most toolsBudgetMs (6 s); a tool past either is stopped by stopOne:
+--   SIGTERM, at most 1 s, SIGKILL, at most 1 s to be reaped, uninterruptibly,
+--   so the budget running out during a stop waits for it and does not start
+--   it again. One stop at most ends the phase (a stopped reader leaves no
+--   writer). Worst case: 6 s + 2 s = 8 s (a reader stopped at 4.5 s ends by
+--   6.5 s), plus the cleaner's own exit: under CL4's 10 s on every path,
+--   whatever a stopped tool does. A machine slowed down for a few seconds
+--   still leaves the tools time to start (3 s per tool did not).
 readerBoundMs, toolsBudgetMs :: Int
 readerBoundMs = 4500
 toolsBudgetMs = 6000
@@ -78,19 +81,20 @@ runCleaner sp env = do
   input <- try (readAll []) :: IO (Either IOException ByteString)
   case either (const Nothing) parseHandoff input of
     Nothing -> pure ()
+    -- Nothing to clear: end at once, as 1.1.0 does (CL3).
+    Just (_, secret) | secretNull secret -> pure ()
     Just (delayMs, secret) -> do
       mapM_ threadDelay (delayChunks delayMs)
-      unless (secretNull secret) $ do
-        _ <- timeout (toolsBudgetMs * 1000) $ do
-          reader <- resolveTool env Reader
-          case reader of
-            Nothing -> pure ()
-            Just (rb, rpath) -> do
-              got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)
-              when (shouldClear secret (either (const Nothing) Just got)) $ do
-                writer <- resolveTool env Writer
-                case writer of
-                  Nothing -> pure ()
-                  -- The clear: empty content, no D15 override; bounded by the shared budget.
-                  Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) Nothing
-        pure ()
+      _ <- timeout (toolsBudgetMs * 1000) $ do
+        reader <- resolveTool env Reader
+        case reader of
+          Nothing -> pure ()
+          Just (rb, rpath) -> do
+            got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)
+            when (shouldClear secret (either (const Nothing) Just got)) $ do
+              writer <- resolveTool env Writer
+              case writer of
+                Nothing -> pure ()
+                -- The clear: empty content, no D15 override; bounded by the shared budget.
+                Just (wb, wpath) -> () <$ writeClipboard sp wpath (backendArgs wb) Nothing (mkSecret mempty) Nothing
+      pure ()

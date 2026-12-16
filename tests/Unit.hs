@@ -464,6 +464,9 @@ clear =
         shouldClear s (Just (mkSecret (b "secre"))) @?= False
         shouldClear s (Just (mkSecret (b "secret\n"))) @?= False
         shouldClear s (Just (mkSecret (b "other"))) @?= False
+        -- The same length, one byte flipped: kept (the comparison is by content, not length).
+        shouldClear s (Just (mkSecret (b "secreT"))) @?= False
+        shouldClear s (Just (mkSecret (b "Secret"))) @?= False
         shouldClear s Nothing @?= False
         shouldClear (mkSecret B.empty) (Just (mkSecret B.empty)) @?= False
     , testProperty "the delay is waited in full, in chunks of at most an hour" $ \(NonNegative ms) ->
@@ -474,6 +477,13 @@ clear =
         take 3 (delayChunks ms) @?= replicate 3 maxChunkMicros
         delayChunks 0 @?= []
         delayChunks 1 @?= [1000]
+    , testCase "a delay that crosses an hour boundary is split there and adds up" $ do
+        let hour = 3600 * 1000 :: Integer
+        delayChunks (hour - 1) @?= [fromInteger ((hour - 1) * 1000)]
+        delayChunks hour @?= [maxChunkMicros]
+        delayChunks (hour + 1) @?= [maxChunkMicros, 1000]
+        delayChunks (2 * hour + 1500) @?= [maxChunkMicros, maxChunkMicros, 1500000]
+        sum (map toInteger (delayChunks (5 * hour + 7))) @?= (5 * hour + 7) * 1000
     , testCase "the hidden entry is an undefined flag to the grammar (C1)" $
         either (\(FlagError l) -> l) (const B.empty) (interpret [cleanerArgument])
           @?= b "flag provided but not defined: -internal-clipboard-cleaner"

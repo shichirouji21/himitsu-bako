@@ -53,12 +53,13 @@ run_app() { # run_app label stdin args...: sets A_ST, A_OUT, A_ERR, A_END (secon
   hb_say "  exit status $A_ST; stdout $(printf '%q' "$A_OUT"); stderr $(printf '%q' "$A_ERR")"
 }
 
-clip_is() { # clip_is label expected
-  local got
+clip_is() { # clip_is label expected: the tool's read succeeded (exit 0) and gave exactly the expected bytes
+  local got st
   get > "$out/io/$1.clip" 2> "$out/io/$1.clip.err"
+  st=$?
   got=$(cat "$out/io/$1.clip")
-  hb_say "  clipboard read with the tool: $(wc -c < "$out/io/$1.clip") bytes $(printf '%q' "$got"); stderr $(tr '\n' ' ' < "$out/io/$1.clip.err")"
-  cmp -s <(printf '%s' "$2") "$out/io/$1.clip"
+  hb_say "  clipboard read with the tool: exit $st, $(wc -c < "$out/io/$1.clip") bytes $(printf '%q' "$got"); stderr $(tr '\n' ' ' < "$out/io/$1.clip.err")"
+  [ "$st" = 0 ] && cmp -s <(printf '%s' "$2") "$out/io/$1.clip"
 }
 
 cleaner_pid() { hb_pids_matching "--internal-clipboard-cleaner" | head -n1; }
@@ -154,15 +155,15 @@ if [ "$B" = wayland ]; then
   [ -n "$cp" ] && wait_cleaner_gone "$cp" 15
   clip_is cleared-3 ""
   check "cleared at the deadline" $?
+  # The clear's wl-copy keeps serving the (empty) selection: it is the newest owner.
   newest=$(for p in $(owners); do echo "$p"; done | sort -n | tail -n1)
+  : > "$S/clear-tmpdir"
   if [ -n "$newest" ]; then
     tr '\0' '\n' < "/proc/$newest/environ" | grep -E '^TMPDIR=' > "$S/clear-tmpdir"
-    hb_say "  the clear's wl-copy owner $newest: $(cat "$S/clear-tmpdir")"
-    grep -qx "TMPDIR=$E/tmp" "$S/clear-tmpdir"
-    check "D15 absent for the clear: its wl-copy has the session's TMPDIR" $?
-  else
-    hb_say "  no wl-copy owner remains after the clear (empty content); its environment cannot be read"
   fi
+  hb_say "  the clear's wl-copy owner: ${newest:-none found} $(cat "$S/clear-tmpdir")"
+  [ -n "$newest" ] && grep -qx "TMPDIR=$E/tmp" "$S/clear-tmpdir"
+  check "D15 absent for the clear: its wl-copy (found) has the session's TMPDIR" $?
 fi
 
 hb_say "== teardown"

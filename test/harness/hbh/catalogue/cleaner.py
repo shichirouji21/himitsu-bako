@@ -57,7 +57,8 @@ def clear_time_from_start(o) -> float | None:
 
 # ------------------------------------------------------------------ CL3: the decision, each with its sibling
 
-def decision(name, *, clip, secret, delay_ms=200, clears, children=None, tools=None, subst=None, stdin=None, note=""):
+def decision(name, *, clip, secret, delay_ms=200, clears, children=None, tools=None, subst=None, stdin=None, note="",
+             max_elapsed=None):
     def calls(ctx):
         s = secret(ctx)
         return [entry(stdin(ctx) if stdin else handoff(delay_ms, s), tools=tools or {}, subst=subst)]
@@ -71,6 +72,8 @@ def decision(name, *, clip, secret, delay_ms=200, clears, children=None, tools=N
         want = children if children is not None else (["pbpaste", "pbcopy"] if clears else ["pbpaste"])
         E.children(ctx, o, want)
         E.no_pending(ctx, o)
+        if max_elapsed is not None and o["elapsed"] > max_elapsed:
+            ctx.fail("the cleaner lived %.3f s, more than %.1f s" % (o["elapsed"], max_elapsed))
         if clears:
             t = clear_time_from_start(o)
             # The delay is waited in full before the clipboard is touched.
@@ -98,8 +101,16 @@ decision("cl3-clears", clip=SECRET, secret=SECRET, clears=True, note="the siblin
 decision("cl3-changed-kept", clip=lambda ctx: b"something else", secret=SECRET, clears=False)
 decision("cl3-prefix-kept", clip=lambda ctx: ctx.value(b"alpha")[:-1], secret=SECRET, clears=False)
 decision("cl3-longer-kept", clip=lambda ctx: ctx.value(b"alpha") + b"\n", secret=SECRET, clears=False)
+# V-4: the same length with one byte flipped (a comparison by length would clear).
+decision("cl3-one-byte-flipped-kept", clip=lambda ctx: ctx.value(b"alpha")[:-1] + bytes([ctx.value(b"alpha")[-1] ^ 1]),
+         secret=SECRET, clears=False)
+# V-7: the reader prints exactly the secret but exits non-zero: the read did not succeed.
+decision("cl3-reader-prints-secret-then-fails-kept", clip=SECRET, secret=SECRET, clears=False,
+         tools={"pbpaste": {"default": {"do": "output_exit", "code": 1}}})
 decision("cl3-empty-clipboard-kept", clip=lambda ctx: b"", secret=SECRET, clears=False)
-decision("cl3-empty-secret-nothing-runs", clip=lambda ctx: b"", secret=lambda ctx: b"", clears=False, children=[])
+# C-1: given an empty secret the cleaner ends at once, before its (here 12 s) delay.
+decision("cl3-empty-secret-ends-at-once", clip=lambda ctx: b"", secret=lambda ctx: b"", clears=False, children=[],
+         delay_ms=12000, max_elapsed=5.0)
 decision("cl3-reader-fails-kept", clip=SECRET, secret=SECRET, clears=False,
          tools={"pbpaste": {"default": {"do": "exit", "code": 1}}})
 decision("cl3-reader-missing-kept", clip=SECRET, secret=SECRET, clears=False, children=[], subst=("pbcopy",))
@@ -108,10 +119,10 @@ decision("cl3-writer-fails", clip=SECRET, secret=SECRET, clears=False, children=
          tools={"pbcopy": {"default": {"do": "exit", "code": 1}}})
 decision("cl3-binary-secret-clears", clip=lambda ctx: bytes(range(256)) * 4 + ctx.canary,
          secret=lambda ctx: bytes(range(256)) * 4 + ctx.canary, clears=True)
-decision("cl3-big-secret-clears", clip=lambda ctx: ctx.canary * (1 << 20 // len(ctx.canary) + 1),
-         secret=lambda ctx: ctx.canary * (1 << 20 // len(ctx.canary) + 1), clears=True, note="above a pipe buffer")
-decision("cl3-big-secret-one-byte-short-kept", clip=lambda ctx: ctx.canary * (1 << 20 // len(ctx.canary) + 1),
-         secret=lambda ctx: ctx.canary * (1 << 20 // len(ctx.canary) + 1) + b"x", clears=False)
+decision("cl3-big-secret-clears", clip=lambda ctx: ctx.canary * ((1 << 20) // len(ctx.canary) + 1),
+         secret=lambda ctx: ctx.canary * ((1 << 20) // len(ctx.canary) + 1), clears=True, note="above a pipe buffer")
+decision("cl3-big-secret-one-byte-short-kept", clip=lambda ctx: ctx.canary * ((1 << 20) // len(ctx.canary) + 1),
+         secret=lambda ctx: ctx.canary * ((1 << 20) // len(ctx.canary) + 1) + b"x", clears=False)
 
 # An incomplete handoff ends the cleaner at once (no wait, no tool, CL3): it
 # announces 20 s and must be gone well before (10 s leaves room for a slow
@@ -401,13 +412,14 @@ def resume_cleaner(ctx):
     def fn():
         pid = ctx.notes.get("stopped")
         p = procs.info(pid) if pid else None
-        if p is not None and p.argv[1:] == [ARG]:
+        ctx.notes["alive_before_resume"] = p is not None and p.argv[1:] == [ARG]
+        if ctx.notes["alive_before_resume"]:
             os.kill(pid, signal.SIGCONT)
             ctx.notes["resumed"] = True
     return fn
 
 
-def t2(name, action, expect_status, expect_stderr_re, note):
+def t2(name, action, expect_status, expect_stderr_re, note, gone_before_resume=True):
     def calls(ctx):
         steps = [Step("call_pid", stop_cleaner(ctx))] + action(ctx)
         return [Call([b"--timeout=30", b"big"], steps=steps, after_exit=resume_cleaner(ctx), settle=4, deadline=90)]
@@ -422,6 +434,11 @@ def t2(name, action, expect_status, expect_stderr_re, note):
         E.clipboard_writes(ctx, o, [big_value(ctx)])
         if o["leftovers"]:
             ctx.fail("a cleaner was left: %r" % [p["argv"] for p in o["leftovers"]])
+        # V-6: when the parent's cleanup ends the stopped cleaner, it is gone before the harness
+        # would continue it; when the parent is killed outright, it is still there, stopped.
+        if ctx.notes.get("alive_before_resume") == gone_before_resume:
+            ctx.fail("the stopped cleaner was %s before the harness continued it"
+                     % ("still there" if gone_before_resume else "already gone"))
 
     scenario(name, setup=big_store, calls=calls, expect=expect, sides=PORT, tags=("E8", "CL6", "serial"), note=note)
 
@@ -444,7 +461,7 @@ for sig in SIGS:
 # The parent killed outright during the handoff: the cleaner, continued, sees
 # fewer bytes than announced and ends without a clipboard write (CL3).
 t2("cl6-t2-parent-killed-during-handoff", lambda ctx: [Step("sleep", 0.2), Step("signal", int(signal.SIGKILL))],
-   ("signal", int(signal.SIGKILL)), rb"\A\Z", "SIGKILL to the parent during the handoff")
+   ("signal", int(signal.SIGKILL)), rb"\A\Z", "SIGKILL to the parent during the handoff", gone_before_resume=False)
 # The cleaner dies during the handoff: the write fails; the warning, status 0, no notice (CL6).
 t2("cl6-t2-cleaner-dies-during-handoff", kill_stopped, ("exit", 0),
    rb"\AWarning: could not schedule clipboard clear: [^\n]+\n\Z", "the cleaner killed while the parent writes")

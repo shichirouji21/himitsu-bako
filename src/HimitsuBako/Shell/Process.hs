@@ -30,7 +30,7 @@ module HimitsuBako.Shell.Process
 
 import Control.Concurrent (forkIO, threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar, withMVar)
-import Control.Exception (IOException, SomeException, mask_, try)
+import Control.Exception (IOException, SomeException, mask_, try, uninterruptibleMask_)
 import Control.Monad (filterM, forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (isPrefixOf)
@@ -171,15 +171,15 @@ detach :: Spawner -> Child -> IO ()
 detach sp c = forM_ (childPid c) $ \p -> modifyMVar_ (spLive sp) (pure . Map.delete p)
 
 -- | R3: end the children given, by process id (never a group, 0 or -1):
--- SIGTERM to each still running, a bounded wait, SIGKILL to the rest, and
--- wait until each is gone.
-endChildren :: [(CPid, ProcessHandle)] -> IO ()
-endChildren cs = do
+-- SIGTERM to each still running, up to 1 s for them to go, SIGKILL to the
+-- rest, and up to `killRounds` x 20 ms for those to be reaped.
+endChildren :: Int -> [(CPid, ProcessHandle)] -> IO ()
+endChildren killRounds cs = do
   running <- filterM (\(_, ph) -> (== Nothing) <$> getProcessExitCode ph) cs
   forM_ running $ \(pid, _) -> try (signalProcess sigTERM pid) :: IO (Either IOException ())
   rest <- waitGone 50 running
   forM_ rest $ \(pid, _) -> try (signalProcess sigKILL pid) :: IO (Either IOException ())
-  _ <- waitGone 250 rest
+  _ <- waitGone killRounds rest
   pure ()
   where
     -- Up to n rounds of 20 ms; the children not yet gone.
@@ -190,10 +190,12 @@ endChildren cs = do
 
 -- | End one child (a tool past its bound, a cleaner whose handoff failed).
 -- The process id comes from the child itself: Child is exported without its
--- constructor, so no caller can name another process (R3).
+-- constructor, so no caller can name another process (R3). It takes at most
+-- 2 s (SIGTERM, 1 s, SIGKILL, 1 s to be reaped) and cannot be interrupted, so
+-- a bound running out during a stop does not start the stop again (CL4).
 stopOne :: Spawner -> Child -> IO ()
-stopOne sp c = forM_ (childPid c) $ \p -> do
-  endChildren [(p, childHandle c)]
+stopOne sp c = uninterruptibleMask_ $ forM_ (childPid c) $ \p -> do
+  endChildren 50 [(p, childHandle c)]
   modifyMVar_ (spLive sp) (pure . Map.delete p)
 
 -- | End every child still alive. Call after 'closeSpawner', so the set is
@@ -201,7 +203,7 @@ stopOne sp c = forM_ (childPid c) $ \p -> do
 stopAll :: Spawner -> IO ()
 stopAll sp = do
   live <- Map.toList <$> readMVar (spLive sp)
-  endChildren live
+  endChildren 250 live
   modifyMVar_ (spLive sp) (const (pure Map.empty))
 
 -- | Go's names of signals, for "signal: <name>" (C10; others may differ: D8).

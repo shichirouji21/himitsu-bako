@@ -116,6 +116,22 @@ def main():
     control("GHC exception text is detected (INV-07)",
             bool(core.ghc_exception_text(b"himitsu-bako: /s/identity.txt: openFile: does not exist (No such file or directory)\n"))
             and not core.ghc_exception_text(b"Error: open /s/identity.txt: no such file or directory\n"))
+    # S-1: a remembered pid that is not (or no longer) the run's is never signalled.
+    import subprocess as _sp, time as _t
+    from hbh import runner as _runner, procs as _procs
+    stranger = _sp.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"], start_new_session=True, env={})
+    try:
+        _t.sleep(0.2)
+        root0 = sandbox.fresh_root(work, "s1-control")
+        confirmed, unconfirmed = _runner.confirm_ours(root0, -1, [stranger.pid], {stranger.pid: [b"remembered"]})
+        control("S-1: a remembered process that is not the run's is reported, not confirmed",
+                not confirmed and len(unconfirmed) == 1 and unconfirmed[0]["unconfirmed"] == "no longer the run's",
+                repr(unconfirmed))
+        control("S-1: and it was not signalled", _procs.alive(stranger.pid))
+        sandbox.remove_tree(root0.path)
+    finally:
+        stranger.kill()
+        stranger.wait()
     d18 = dict(copy.deepcopy(base), status=["exit", 252], stderr=b"himitsu-bako: interrupted\n", stdout=b"",
                children=[], pending=[], diff={"added": [], "removed": [], "changed": []})
     control("D18's outcome is accepted exactly as the row states it", core.d18_outcome(d18))

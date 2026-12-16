@@ -124,6 +124,28 @@ reveal_clears("c12-timeout-zero-no-cleaner", [b"--timeout=0", b"alpha"], notice=
               expect_writes=lambda ctx: [ctx.value(b"alpha")], children=["pbcopy"])
 
 
+def empty_secret_cleaner_ends():
+    """C-1: with an empty secret both versions schedule a cleaner, and it ends
+    at once: a second after the reveal, with a 9 s timeout, none is pending."""
+    def setup(ctx):
+        ctx.make_store(ctx.ident.file_bytes)
+        ctx.secret(b"alpha", b"", "Fixt0001")
+
+    def expect(ctx, obs):
+        o = obs[0]
+        E.exit_ok(ctx, o)
+        E.stderr(ctx, o, b"Clipboard will be cleared in 9s.\n")
+        E.clipboard_writes(ctx, o, [b""])
+        E.children(ctx, o, ["pbcopy"])
+        E.no_pending(ctx, o)
+
+    scenario("c12-empty-secret-cleaner-ends-at-once", setup=setup,
+             calls=[Call([b"--timeout=9", b"alpha"], pending_grace=1.0, settle=1)], expect=expect)
+
+
+empty_secret_cleaner_ends()
+
+
 def cleaner_facts():
     """What the baseline's cleaner looks like while it waits: its own session,
     the null device for its standard streams (CL2)."""

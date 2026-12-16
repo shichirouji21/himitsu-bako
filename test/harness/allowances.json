@@ -177,8 +177,37 @@
  {
   "row": "D17",
   "scenario": "^d17-(sigint|sighup)-ignored-on-entry$",
-  "why": "started with SIGINT or SIGHUP ignored: the port ends by the signal and its tools get the default disposition; 1.1.0 keeps the ignore and passes it on (Operator #31, Lead #33)",
-  "fields": "status|stderr|children"
+  "call": 0,
+  "why": "started with SIGINT or SIGHUP ignored, the save is signalled at its prompt: the port ends by the signal, 1.1.0 keeps the ignore and goes on (Operator #31, Lead #33)",
+  "fields": "status|stderr"
+ },
+ {
+  "row": "D17",
+  "scenario": "^d17-sigint-ignored-on-entry$",
+  "call": 1,
+  "why": "the reveal's clipboard writer: 1.1.0 passes the inherited ignore of signal 2 on, the port's tools get the default",
+  "child": {
+   "tool": "pbcopy",
+   "key": "ignored",
+   "baseline": [
+    2
+   ],
+   "port": []
+  }
+ },
+ {
+  "row": "D17",
+  "scenario": "^d17-sighup-ignored-on-entry$",
+  "call": 1,
+  "why": "the reveal's clipboard writer: 1.1.0 passes the inherited ignore of signal 1 on, the port's tools get the default",
+  "child": {
+   "tool": "pbcopy",
+   "key": "ignored",
+   "baseline": [
+    1
+   ],
+   "port": []
+  }
  },
  {
   "row": "D13",
@@ -197,5 +226,51 @@
   "scenario": "^e7-control-baseline-tmpfile$",
   "why": "the baseline's pending cleaner keeps the revealed value in $TMPDIR (the leak detector's control); the port stages nothing",
   "fields": "secret_hits|diff|tree:.*"
+ },
+ {
+  "row": "D17",
+  "scenario": "^d17-sigint-ignored-on-entry$",
+  "call": 1,
+  "machines": [
+   "linux"
+  ],
+  "why": "the same as the kernel reports it (Linux): the writer's SigIgn mask has signal 2 set under 1.1.0 only",
+  "child": {
+   "tool": "pbcopy",
+   "key": "procsig",
+   "baseline": {
+    "SigBlk:\t0000000000000000": "",
+    "SigIgn:\t0000000000000002": "",
+    "SigCgt:\t0000000000000000": ""
+   },
+   "port": {
+    "SigBlk:\t0000000000000000": "",
+    "SigIgn:\t0000000000000000": "",
+    "SigCgt:\t0000000000000000": ""
+   }
+  }
+ },
+ {
+  "row": "D17",
+  "scenario": "^d17-sighup-ignored-on-entry$",
+  "call": 1,
+  "machines": [
+   "linux"
+  ],
+  "why": "the same as the kernel reports it (Linux): the writer's SigIgn mask has signal 1 set under 1.1.0 only",
+  "child": {
+   "tool": "pbcopy",
+   "key": "procsig",
+   "baseline": {
+    "SigBlk:\t0000000000000000": "",
+    "SigIgn:\t0000000000000001": "",
+    "SigCgt:\t0000000000000000": ""
+   },
+   "port": {
+    "SigBlk:\t0000000000000000": "",
+    "SigIgn:\t0000000000000000": "",
+    "SigCgt:\t0000000000000000": ""
+   }
+  }
  }
 ]

@@ -401,28 +401,41 @@ def account(root: Root, binary_pid: int, settle: float = 0.0, grace: float = 0.0
                 lost.append((round(time.monotonic() - t0, 3), hidden,
                              [[a.decode("utf-8", "replace") for a in known[pid]] for pid in hidden]))
     seen = {p.pid for p in alive}
-    unread = []
-    for pid in hidden:
-        p = procs.info(pid)
-        if p is not None and pid not in seen:
-            alive.append(p)
-        elif p is None:
-            unread.append({"pid": pid, "argv": [a.decode("utf-8", "replace") for a in known[pid]], "unreadable": True})
-    leftovers = [describe(p) for p in alive] + unread
-    for pid in sorted({p.pid for p in alive} | set(hidden)):
+    confirmed, unconfirmed = confirm_ours(root, binary_pid, [pid for pid in hidden if pid not in seen], known)
+    alive += confirmed
+    leftovers = [describe(p) for p in alive] + unconfirmed
+    # SIGKILL only to processes just read and found to be the run's (SAFE-7):
+    # the latest listing and the re-read hidden ones; never a pid from memory.
+    for p in alive:
         try:
-            os.kill(pid, signal.SIGKILL)
+            os.kill(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    survivors = []
-    if alive or hidden:
+    survivors = list(unconfirmed)  # never signalled: they fail the scenario
+    if alive:
         t = time.monotonic() + 5
         rest = _ours(root, binary_pid)
         while rest and time.monotonic() < t:
             time.sleep(0.05)
             rest = _ours(root, binary_pid)
-        survivors = [describe(p) for p in rest]
+        survivors += [describe(p) for p in rest]
     return pending, leftovers, survivors
+
+
+def confirm_ours(root: Root, binary_pid: int, pids: list, known: dict) -> tuple[list, list]:
+    """S-1: a pid remembered as the run's but missing from the latest
+    listing is read again; it counts as the run's (and may be signalled) only
+    if it still passes the accounting's own test. One that cannot be read or
+    no longer belongs is reported, never signalled."""
+    confirmed, unconfirmed = [], []
+    for pid in pids:
+        p = procs.info(pid)
+        if p is not None and belongs(p, root, binary_pid):
+            confirmed.append(p)
+        elif procs.alive(pid):
+            unconfirmed.append({"pid": pid, "argv": [a.decode("utf-8", "replace") for a in known.get(pid, [])],
+                                "unconfirmed": "unreadable" if p is None else "no longer the run's"})
+    return confirmed, unconfirmed
 
 
 def describe(p: procs.ProcInfo) -> dict:

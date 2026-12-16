@@ -504,6 +504,11 @@ def build_env(ctx: Ctx, call: Call) -> dict[bytes, bytes]:
             env.pop(kb, None)
         else:
             env[kb] = v if isinstance(v, bytes) else v.encode()
+    # procs ends a macOS process's environment at the first name beginning
+    # with a lowercase letter (the kernel's strings follow it): never give one.
+    lower = [k for k in env if k[:1].islower()]
+    if lower:
+        raise RuntimeError("a command environment name begins with a lowercase letter: %r" % lower)
     return env
 
 
@@ -654,7 +659,8 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             if o["leftovers"] and "allow_leftovers" not in sc.tags:
                 ctx.fail("call %d: processes left behind: %s" % (i, [l["argv"] for l in o["leftovers"]]))
             if o["survivors"]:
-                ctx.fail("call %d: processes survived the final kill: %s" % (i, [l["argv"] for l in o["survivors"]]))
+                ctx.fail("call %d: processes survived the final kill, or could not be confirmed as the run's and were "
+                         "not signalled: %s" % (i, [(l["argv"], l.get("unconfirmed")) for l in o["survivors"]]))
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
             if side == "port":

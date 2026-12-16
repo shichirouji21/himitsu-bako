@@ -155,19 +155,18 @@ def _darwin_procargs(pid: int) -> tuple[bytes, list[bytes], list[bytes]] | None:
     argv = items[:argc]
     env = []
     for item in items[argc:]:
-        # The kernel's "apple" strings follow the environment, not always
-        # after an empty string (it depends on padding, so on the strings'
-        # lengths): the first of them ends the environment too.
-        if item == b"" or _APPLE_STRING.match(item):
+        # The kernel's strings (executable_path=, pfz=, ptr_munge=, ...) follow
+        # the environment, not always after an empty string (padding): every
+        # one of them begins with a lowercase letter, and no name the harness
+        # gives a command does (build_env refuses one), so the first such
+        # string ends the environment.
+        if item == b"" or item[:1].islower():
             break
         env.append(item)
     return exe, argv, env
 
 
-_APPLE_STRING = __import__("re").compile(
-    rb"(executable_path|executable_file|executable_cdhash|executable_boothash|executable_TeamIdentifier|dyld_file"
-    rb"|dyld_flags|ptr_munge|main_stack|malloc_entropy|stack_guard|th_port|arm64e_abi|has_sec_transition"
-    rb"|libmalloc_experiments)=")
+
 
 
 def _darwin_info(pid: int) -> ProcInfo | None:
@@ -228,6 +227,9 @@ def alive(pid: int) -> bool:
             return stat[stat.rfind(b")") + 2:][:1] not in (b"Z", b"X")
         except OSError:
             return False
+    bsd = ctypes.create_string_buffer(136)
+    if _darwin_libc().proc_pidinfo(pid, 3, 0, bsd, 136) == 136:  # PROC_PIDTBSDINFO
+        return struct.unpack_from("I", bsd.raw, 4)[0] != 5  # pbi_status SZOMB: ended
     return True
 
 

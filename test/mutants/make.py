@@ -109,9 +109,9 @@ M = {
         """      if toInteger (B.length body) == len || True then Just (delay, mkSecret body) else Nothing""")],
     # CL4: the cleaner's tools without a bound.
     "cl4-unbounded-tools": [
-        (C, """              got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)""",
-            """              got <- readClipboard sp rpath (backendArgs rb) Nothing"""),
-        (C, """        _ <- timeout (toolsBudgetMs * 1000) $ do""", """        _ <- fmap Just $ do""")],
+        (C, """            got <- readClipboard sp rpath (backendArgs rb) (Just readerBoundMs)""",
+            """            got <- readClipboard sp rpath (backendArgs rb) Nothing"""),
+        (C, """      _ <- timeout (toolsBudgetMs * 1000) $ do""", """      _ <- fmap Just $ do""")],
     # CL6: the notice printed before the handoff is complete.
     "cl6-notice-before-handoff": [(A,
         """    scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)""",

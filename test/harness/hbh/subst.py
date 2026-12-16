@@ -95,7 +95,9 @@ def main():
         else:
             data = read_file(clip)
         sys.stdout.buffer.write(data)
-        finish(0, role="read", out_len=len(data), out_sha256=sha(data))
+        # "output_exit": the content is printed, but the tool reports failure.
+        finish(action.get("code", 1) if kind == "output_exit" else 0, role="read", out_len=len(data),
+               out_sha256=sha(data))
     # writer
     if kind == "exit_unread":
         finish(action.get("code", 0), role="write", unread=True)
