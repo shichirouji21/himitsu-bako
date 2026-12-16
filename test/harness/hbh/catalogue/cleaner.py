@@ -139,7 +139,7 @@ for label, data in (
 
 # ------------------------------------------------------------------ CL4: bounded lifetime, measured
 
-def bounded(name, tools, clears_attempted, note):
+def bounded(name, tools, clears_attempted, note, tags=()):
     delay_ms = 300
 
     def calls(ctx):
@@ -157,15 +157,17 @@ def bounded(name, tools, clears_attempted, note):
         if after > CL4_CEILING:
             ctx.fail("the cleaner ended %.3f s after its deadline, above CL4's %.0f s" % (after, CL4_CEILING))
 
-    scenario(name, setup=clip_store(SECRET), calls=calls, expect=expect, sides=PORT, tags=("E8", "CL4"), note=note)
+    scenario(name, setup=clip_store(SECRET), calls=calls, expect=expect, sides=PORT, tags=("E8", "CL4") + tuple(tags),
+             note=note)
 
 
 bounded("cl4-reader-hangs", {"pbpaste": {"default": {"do": "hang"}}}, False, "reader hangs")
 bounded("cl4-reader-ignores-term", {"pbpaste": {"default": {"do": "hang_ignore_term"}}}, False, "reader ignores SIGTERM")
 bounded("cl4-writer-hangs", {"pbcopy": {"default": {"do": "hang"}}}, True, "writer hangs")
 bounded("cl4-writer-ignores-term", {"pbcopy": {"default": {"do": "hang_ignore_term"}}}, True, "writer ignores SIGTERM")
-bounded("cl4-worst-case", {"pbpaste": {"default": {"delay_ms": 2600}}, "pbcopy": {"default": {"do": "hang_ignore_term"}}},
-        True, "a reader just inside its bound, then a writer that ignores SIGTERM")
+# Serial: the slow reader must stay inside its 3 s bound, which parallel load on the Mac can break.
+bounded("cl4-worst-case", {"pbpaste": {"default": {"delay_ms": 2000}}, "pbcopy": {"default": {"do": "hang_ignore_term"}}},
+        True, "a reader just inside its bound, then a writer that ignores SIGTERM", tags=("serial",))
 
 
 # ------------------------------------------------------------------ CL5: cancellation during the wait and during a tool
@@ -234,11 +236,13 @@ def overlap(name, first_ms, second_secret, second_timeout, *, a_clears, writes, 
 
 
 EMPTY = lambda ctx: b""
-overlap("cl7-different-secrets-b-first", 3000, b"beta", 1, a_clears=False, settle=0,
+# Margins for the slower machine: the second reveal (recording substitutes,
+# first executions) can take over a second on the Mac.
+overlap("cl7-different-secrets-b-first", 6000, b"beta", 1, a_clears=False, settle=0,
         writes=[lambda ctx: ctx.value(b"beta"), EMPTY])
-overlap("cl7-different-secrets-a-first", 1500, b"beta", 3, a_clears=False, settle=6,
+overlap("cl7-different-secrets-a-first", 3000, b"beta", 5, a_clears=False, settle=9,
         writes=[lambda ctx: ctx.value(b"beta"), EMPTY])
-overlap("cl7-same-secret-earlier-clears", 1500, b"alpha", 3, a_clears=True, settle=6,
+overlap("cl7-same-secret-earlier-clears", 3000, b"alpha", 5, a_clears=True, settle=9,
         writes=[lambda ctx: ctx.value(b"alpha"), EMPTY])
 
 

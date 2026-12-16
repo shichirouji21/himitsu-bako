@@ -153,7 +153,8 @@ for sig in SIGS:
 # ------------------------------------------------------------ the seeded random series (L-4)
 #
 # Delays are drawn against this machine's own timing: a "timeline" case first
-# runs its command without a signal (the reference) and draws the signal's
+# runs its command twice without a signal (a warm-up, since the first run of a
+# freshly staged executable is slower on macOS, then the reference) and draws the signal's
 # moment inside one of the windows that run shows: before the first child,
 # while children start, after the last child started, after the end. The
 # cleaner's short instants are reached from hold points instead, with a
@@ -171,6 +172,7 @@ STAGES = ("before-children", "children", "after-last-child", "normal-end",
 TIMELINE = {
     # label: (reference argv, reference stdin, argv, stdin, tools, normal stderr, saved name or None, timeout)
     "save-new": ([b"-s"], b"refname\n", [b"-s"], b"newname\n", {}, b'Secret name: Saved "newname".\n', b"newname", 0),
+    # (the warm-up of save-new saves "warmname")
     "save-existing": ([b"-s"], b"s05\n", [b"-s"], b"s05\n", {}, b'Secret name: Saved "s05".\n', b"s05", 0),
     "reveal-name": ([b"--timeout=0", b"s17"], b"", [b"--timeout=0", b"s17"], b"", {}, b"", None, 0),
     "reveal-fzf": ([b"--timeout=0"], b"", [b"--timeout=0"], b"",
@@ -242,6 +244,8 @@ def timeline_case(i, label, sigs, window, frac, gap):
 
     def calls(ctx):
         ctx.notes["first"] = int(sigs[0])
+        warm_stdin = b"warmname\n" if label == "save-new" else ref_stdin
+        yield Call(ref_argv, stdin=warm_stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0)
         yield Call(ref_argv, stdin=ref_stdin, tools=tools, deadline=60, settle=timeout + 5 if timeout else 0)
         ref = ctx.observations[-1]
         kids = [t for t, _ in own_children(ref)]
@@ -254,11 +258,13 @@ def timeline_case(i, label, sigs, window, frac, gap):
                    steps=[Step("call_pid", send_at(ctx, delay, sigs, gap), optional=True)])
 
     def expect(ctx, obs):
-        ref, o = obs
-        E.exit_ok(ctx, ref, 0)
+        warm, ref, o = obs
+        E.exit_ok(ctx, warm, 0)
+        E.exit_ok(ctx, ref, 1)
         before = {n: ctx.value(n) for n in NAMES}
         if label == "save-new":
             before[b"refname"] = ctx.canary + b"-new"
+            before[b"warmname"] = ctx.canary + b"-new"
         if label == "save-existing":
             before[b"s05"] = ctx.canary + b"-new"
         after = dict(before)

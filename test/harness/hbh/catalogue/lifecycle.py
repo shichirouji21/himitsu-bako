@@ -44,7 +44,7 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
 
 
 def reveal_clears(name, argv, *, value=None, clip_after=None, settle=6.0, expect_writes, notice, children,
-                  env=None, tools=None, tags=(), clear_after=None, port=None):
+                  env=None, tools=None, tags=(), clear_after=None, port=None, pending_grace=0.0):
     def setup(ctx):
         ctx.make_store(ctx.ident.file_bytes)
         ctx.secret(b"alpha", value(ctx) if value else ctx.value(b"alpha"), "Fixt0001")
@@ -54,7 +54,7 @@ def reveal_clears(name, argv, *, value=None, clip_after=None, settle=6.0, expect
         if clip_after is not None:
             def after():
                 ctx.clipboard(clip_after(ctx))
-        return [Call(argv, settle=settle, after_exit=after, env=env, tools=tools or {})]
+        return [Call(argv, settle=settle, after_exit=after, env=env, tools=tools or {}, pending_grace=pending_grace)]
 
     def expect(ctx, obs):
         o = obs[0]
@@ -105,7 +105,8 @@ reveal_clears("c12-prefix-of-secret-kept", [b"--timeout=2", b"alpha"], notice=b"
               clip_after=lambda ctx: ctx.value(b"alpha")[:-1], expect_writes=lambda ctx: [ctx.value(b"alpha")],
               children=["pbcopy", "pbpaste"])
 reveal_clears("c12-empty-secret-not-cleared", [b"--timeout=1", b"alpha"], value=lambda ctx: b"",
-              notice=b"Clipboard will be cleared in 1s.\n", expect_writes=lambda ctx: [b""], children=["pbcopy"])
+              notice=b"Clipboard will be cleared in 1s.\n", expect_writes=lambda ctx: [b""], children=["pbcopy"],
+              pending_grace=1.0)
 reveal_clears("c12-multiline-secret-cleared", [b"--timeout=1", b"alpha"], value=lambda ctx: ctx.canary + b"\nx\n\n",
               notice=b"Clipboard will be cleared in 1s.\n", expect_writes=lambda ctx: [ctx.canary + b"\nx\n\n", b""],
               children=["pbcopy", "pbpaste", "pbcopy"])

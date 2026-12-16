@@ -79,7 +79,8 @@ class StepFailed(Exception):
     pass
 
 
-def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after_exit=None) -> Result:
+def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after_exit=None,
+        pending_grace: float = 0.0) -> Result:
     if inv.skip_safe4:
         require_class_i("a run without the SAFE-4 check")
     else:
@@ -291,7 +292,8 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                     os.close(fd)
                 except OSError:
                     pass
-        pending, leftovers, survivors = account(root, proc.pid, settle=settle if status is not None else 0.0)
+        pending, leftovers, survivors = account(root, proc.pid, settle=settle if status is not None else 0.0,
+                                                grace=pending_grace if status is not None else 0.0)
     elapsed = (exited_at or time.monotonic()) - started
     return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, ended_wall or time.time(),
                   pipes_held, step_failures, pending, leftovers, survivors, stdio_ids)
@@ -365,12 +367,17 @@ def _ours(root: Root, binary_pid: int) -> list[procs.ProcInfo]:
     return found
 
 
-def account(root: Root, binary_pid: int, settle: float = 0.0) -> tuple[list[dict], list[dict], list[dict]]:
-    """Processes of this run still alive now (pending); after waiting up to
-    `settle` seconds for them to end, the ones still alive (leftovers), which
-    are then killed by process id; and any that survive that kill (survivors,
-    always a failure)."""
+def account(root: Root, binary_pid: int, settle: float = 0.0, grace: float = 0.0) -> tuple[list[dict], list[dict], list[dict]]:
+    """Processes of this run still alive now, or after up to `grace` seconds
+    for ones that end at once (pending); after waiting up to `settle` seconds
+    for them to end, the ones still alive (leftovers), which are then killed
+    by process id; and any that survive that kill (survivors, always a
+    failure)."""
     first = _ours(root, binary_pid)
+    end_grace = time.monotonic() + grace
+    while first and time.monotonic() < end_grace:
+        time.sleep(0.02)
+        first = _ours(root, binary_pid)
     pending = [describe(p) for p in first]
     end = time.monotonic() + settle
     alive = first

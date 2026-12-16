@@ -239,17 +239,16 @@ copyToClipboard ctx secret timeout = do
   rd <- io (runtimeDir (cEnv ctx))
   let override = (\d -> (BC.pack "TMPDIR", d)) <$> d15Tmpdir (backendTool b) Writer (not (secretNull secret)) rd
   writeClipboard (cSpawner ctx) path (backendArgs b) override secret Nothing `orFail` ToolFailed
-  let notice = say ctx (BC.pack ("Clipboard will be cleared in " ++ show timeout ++ "s.\n"))
-  when (timeout > 0) $
-    if secretNull secret
-      -- As the baseline: the notice, but no cleaner; an empty secret is never cleared (CL3).
-      then notice
-      else do
-        scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)
-        case scheduled of
-          -- CL6: no notice; the reveal still ends with status 0.
-          Left why -> say ctx (BC.pack "Warning: could not schedule clipboard clear: " <> why <> BC.pack "\n")
-          Right () -> notice
+  -- As 1.1.0: a cleaner for every positive timeout, an empty secret's too
+  -- (the cleaner decides: it ends at once without touching the clipboard,
+  -- CL3); the notice after a complete handoff, the warning when there is
+  -- none (CL6).
+  when (timeout > 0) $ do
+    scheduled <- io (scheduleClear (cSpawner ctx) timeout secret)
+    case scheduled of
+      -- CL6: no notice; the reveal still ends with status 0.
+      Left why -> say ctx (BC.pack "Warning: could not schedule clipboard clear: " <> why <> BC.pack "\n")
+      Right () -> say ctx (BC.pack ("Clipboard will be cleared in " ++ show timeout ++ "s.\n"))
 
 -- ---------------------------------------------------------------- reveal
 

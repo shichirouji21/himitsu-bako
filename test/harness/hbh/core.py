@@ -121,6 +121,7 @@ class Call:
     tty: bool = False
     cwd: str | None = None
     settle: float = 0.0  # seconds to wait for detached processes to finish
+    pending_grace: float = 0.0  # seconds a process may take to end before it counts as pending (a cleaner that ends at once)
     deadline: float = 30.0
     tools: dict = field(default_factory=dict)  # substitute behaviours
     extra_path: tuple = ()
@@ -605,7 +606,8 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             if call.trace and os.path.exists(root.p("sub", "trace.txt")):
                 os.remove(root.p("sub", "trace.txt"))
             try:
-                result = runner.run(inv, root, tools, settle=call.settle, after_exit=call.after_exit)
+                result = runner.run(inv, root, tools, settle=call.settle, after_exit=call.after_exit,
+                                    pending_grace=call.pending_grace)
             except Refusal as refusal:
                 if "expect_refusal" not in sc.tags:
                     raise
