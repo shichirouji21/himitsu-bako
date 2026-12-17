@@ -201,7 +201,10 @@ class Term:
             self.closed = True
         end = time.monotonic() + 10
         while time.monotonic() < end:
-            done, _ = os.waitpid(self.pid, os.WNOHANG)
+            try:
+                done, _ = os.waitpid(self.pid, os.WNOHANG)
+            except ChildProcessError:  # already reaped by an earlier close
+                return True
             if done:
                 return True
             time.sleep(0.1)
@@ -381,6 +384,12 @@ class Run:
 
     def main_run(self, b):
         t = self.term(role="main")
+        try:
+            self.steps(t, b)
+        finally:
+            t.close()  # also when a step raises: the transcript is kept
+
+    def steps(self, t, b):
         self.step(t, "setup", b["setup"])
         self.step(t, VARIANTS[self.variant][0], b[VARIANTS[self.variant][0]])
         for n in ("step-1", "step-2", "step-3", "step-4"):
@@ -401,7 +410,6 @@ class Run:
             self.fail("cleanup", "the smoke directory is still there: %r" % smoke)
         else:
             self.ok("cleanup", "the setup's directory is gone")
-        t.close()
 
     def smoke_dirs(self):
         tmp = self.env["TMPDIR"]
@@ -417,12 +425,15 @@ class Run:
             line = ls[i]
             self.set_clipboard(line)  # the reader copies the printed line
             t2 = self.term(role="step8-second-window")
-            s2 = len(t2.buf)
-            t2.paste(line)
-            _, j = t2.wait_line(r"Clipboard will be cleared in 10s\.", s2, 20)
-            if j is None:
-                self.fail("step-8", "the second window did not reveal: %r" % lines(bytes(t2.buf[s2:]))[-4:])
-            if not t2.close():
+            try:
+                s2 = len(t2.buf)
+                t2.paste(line)
+                _, j = t2.wait_line(r"Clipboard will be cleared in 10s\.", s2, 20)
+                if j is None:
+                    self.fail("step-8", "the second window did not reveal: %r" % lines(bytes(t2.buf[s2:]))[-4:])
+            finally:
+                closed = t2.close()
+            if not closed:
                 self.fail("step-8", "the second window's shell did not end when its terminal closed")
             elif j is not None:
                 self.ok("step-8", "the second window revealed and was closed at once")
@@ -432,7 +443,12 @@ class Run:
         tmp = self.env["TMPDIR"]
         os.mkfifo(os.path.join(tmp, "hb-fifo"))
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.bind(os.path.join(tmp, "hb-sock"))
+        here = os.getcwd()
+        os.chdir(tmp)  # bound by a relative name: a socket's path is limited to about 100 bytes
+        try:
+            sock.bind("hb-sock")
+        finally:
+            os.chdir(here)
         sock.listen(1)
         try:
             self.step(t, "step-11", block, timeout=60)
@@ -461,23 +477,28 @@ class Run:
             f.write("keep\n")
         for case, prefix in (("unset", None), ("empty", "HB_SMOKE_DIR=''")):
             t = self.term(cwd=canary, role="cleanup-%s" % case)
-            if prefix:
-                t.paste(prefix)
-                t.settle(0.5, 5)
-            self.set_clipboard(block)
-            start = len(t.buf)
-            t.paste(block)
-            _, i = t.wait_line(r".*" + re.escape(NOT_SET), start, 20)
-            t.settle(1.0, 5)
-            ls = lines(bytes(t.buf[start:]))
-            removed_said = any(l == "removed the smoke directory" for l in ls)
-            kept = os.path.isfile(os.path.join(canary, "keep"))
-            if i is not None and not removed_said and kept:
-                self.ok("cleanup-%s" % case, "nothing removed, and it says so")
-            else:
-                self.fail("cleanup-%s" % case, "message %s, 'removed' said %s, canary kept %s"
-                          % (i is not None, removed_said, kept))
-            t.close()
+            try:
+                self.cleanup_case(t, case, prefix, block, canary)
+            finally:
+                t.close()
+
+    def cleanup_case(self, t, case, prefix, block, canary):
+        if prefix:
+            t.paste(prefix)
+            t.settle(0.5, 5)
+        self.set_clipboard(block)
+        start = len(t.buf)
+        t.paste(block)
+        _, i = t.wait_line(r".*" + re.escape(NOT_SET), start, 20)
+        t.settle(1.0, 5)
+        ls = lines(bytes(t.buf[start:]))
+        removed_said = any(l == "removed the smoke directory" for l in ls)
+        kept = os.path.isfile(os.path.join(canary, "keep"))
+        if i is not None and not removed_said and kept:
+            self.ok("cleanup-%s" % case, "nothing removed, and it says so")
+        else:
+            self.fail("cleanup-%s" % case, "message %s, 'removed' said %s, canary kept %s"
+                      % (i is not None, removed_said, kept))
 
     def account(self):
         """Every process this run caused has ended (cleaners end after their deadline)."""
