@@ -30,9 +30,18 @@ name, fzf, age, age-keygen, himitsu-bako and every utility the checklist calls. 
 this check built: the variables exactly (the display ones unset), each name in this check's own
 directory or not found. Any difference: nothing more is typed, the window is closed, and the check
 fails with the difference. A shell whose start-up files change the environment it was given (the
-nixpkgs zsh on NixOS sources /etc/set-environment) is refused there. --control runs the tripwire
-alone: "mismatch" with a planted wrong PATH expectation, "as-built" with the expectation as built;
-either way no line of the checklist is typed. Every process the run causes carries a marker in its
+nixpkgs zsh on NixOS sources /etc/set-environment) is refused there. A second guard, also builtins
+only, is typed right after the setup block and before the tools block and step 1: the setup's
+HB_SMOKE_DIR and SECRET_STORE_DIR must lie inside the run's TMPDIR (BSD mktemp without a template
+ignores TMPDIR), or nothing more is typed, the window is closed and the check fails. The one run of
+the binary before that guard is the setup's `--version`, which prints the version line before any
+store location is resolved (C1's precedence) and so opens no store path. --control runs a guard
+alone: "mismatch" the tripwire with a planted wrong PATH expectation, "as-built" the tripwire with the
+expectation as built, "old-setup" the setup block of an older checklist (--old-doc, taken from the
+repository's history) followed by the second guard, which must refuse where that block's bare
+`mktemp -d` leaves TMPDIR (macOS) and is reported "not applicable" where it follows TMPDIR (GNU); in
+no case is a step of the checklist typed. What that old block itself creates outside the run's root
+(one empty directory and its stamp file) is removed again, and nothing else. Every process the run causes carries a marker in its
 environment and is accounted for at the end.
 
 Asserted: every expected line of every step, as the lines just before the step's own last line. After
@@ -103,9 +112,9 @@ for _block, _last, _ in VARIANTS.values():
     EXPECT[_block] = (_last, [])
 
 
-def blocks():
+def blocks(doc=DOC):
     out = {}
-    for m in FENCE.finditer(open(DOC, encoding="utf-8").read()):
+    for m in FENCE.finditer(open(doc, encoding="utf-8").read()):
         indent, name, body = m.group(1), m.group(2), m.group(3)
         out[name] = "\n".join(l[len(indent):] if l.startswith(indent) else l for l in body.split("\n")).rstrip("\n")
     return out
@@ -230,6 +239,7 @@ class Run:
         self.transcripts = os.path.abspath(a.transcripts or self.work)
         os.makedirs(self.transcripts, exist_ok=True)
         self.sessions = 0
+        self.guard_seen = {}
         self.make_bin(bash_path)
         self.env = {
             "PATH": self.bin, "HOME": os.path.join(self.work, "home"), "TMPDIR": os.path.join(self.work, "tmp"),
@@ -389,8 +399,41 @@ class Run:
         finally:
             t.close()  # also when a step raises: the transcript is kept
 
+    def store_guard(self, t):
+        """After the setup, before step 1: the store the setup chose lies inside the run's TMPDIR."""
+        start = len(t.buf)
+        t.paste("printf 'hb-guard %s=%s\\n' HB_SMOKE_DIR \"${HB_SMOKE_DIR-}\" SECRET_STORE_DIR \"${SECRET_STORE_DIR-}\"; "
+                "printf 'hb-guard-end\\n'")
+        ls, i = t.wait_line(r"hb-guard-end", start, 20)
+        got = dict(re.fullmatch(r"hb-guard (\w+)=(.*)", l).groups() for l in (ls[:i] if i is not None else [])
+                   if re.fullmatch(r"hb-guard (\w+)=(.*)", l))
+        self.guard_seen = got
+        root = os.path.realpath(self.env["TMPDIR"]) + os.sep
+        bad = ["%s=%r" % (k, got.get(k)) for k in ("HB_SMOKE_DIR", "SECRET_STORE_DIR")
+               if not got.get(k) or not os.path.realpath(got[k]).startswith(root)]
+        if bad:
+            raise Refused("the setup chose a store outside the run's TMPDIR %s; nothing was typed after the "
+                          "setup: %s" % (root, ", ".join(bad)))
+        t.settle(0.5, 5)
+
+    def undo_old_setup(self):
+        """Remove what an old setup block made outside the run's root: its directory, if it holds
+        nothing but the stamp file `started`. Anything else is left and reported."""
+        d = self.guard_seen.get("HB_SMOKE_DIR", "")
+        root = os.path.realpath(self.env["TMPDIR"]) + os.sep
+        if not d or os.path.realpath(d).startswith(root) or not os.path.isdir(d):
+            return "nothing (%r)" % d
+        entries = os.listdir(d)
+        if entries not in ([], ["started"]):
+            return "nothing: %s holds %r" % (d, entries)
+        if entries:
+            os.remove(os.path.join(d, "started"))
+        os.rmdir(d)
+        return "%s and its stamp file" % d
+
     def steps(self, t, b):
         self.step(t, "setup", b["setup"])
+        self.store_guard(t)
         self.step(t, VARIANTS[self.variant][0], b[VARIANTS[self.variant][0]])
         for n in ("step-1", "step-2", "step-3", "step-4"):
             self.step(t, n, b[n])
@@ -529,15 +572,35 @@ def control(a, shells, variants):
         r = Run(a, name, shells[name], shells["bash"], variants[0])
         t = Term([r.shell] + r.flags() + ["-i"], r.env, r.cwd, save_to=r.session_file("control-" + a.control))
         diffs = r.tripwire(t, r.cwd, plant=(a.control == "mismatch"))
-        typed_after = False  # the check sends nothing between the tripwire and closing the window
+        if a.control == "old-setup" and not diffs:
+            old = blocks(a.old_doc)["setup"]
+            r.set_clipboard(old)
+            start = len(t.buf)
+            t.paste(old)
+            t.wait_line(r"(OK|STOP): .*", start, 20)
+            t.settle(0.5, 5)
+            try:
+                r.store_guard(t)
+                diffs = None
+                print("%-8s %-5s not applicable: here the old setup's directory lies inside TMPDIR "
+                      "(GNU mktemp follows TMPDIR)" % (a.control, name))
+            except Refused as e:
+                diffs = [str(e)]
+                print("%-8s %-5s removed what the old setup made outside: %s" % (a.control, name, r.undo_old_setup()))
+        # Typed after the tripwire: nothing, or, for old-setup, the old setup block and the store guard.
+        typed_after = ("the old setup block, then the store guard" if a.control == "old-setup" and r.guard_seen
+                       else "nothing")
         t.close()
         r.account()
         verdict = "refused" if diffs else "accepted"
-        print("%-8s %-5s tripwire %s%s" % (a.control, name, verdict, (": " + "; ".join(diffs)) if diffs else ""))
-        print("%-8s %-5s typed after the tripwire: %s; checklist lines typed: 0" % (a.control, name, typed_after))
+        guard = "tripwire and store guard" if a.control == "old-setup" else "tripwire"
+        print("%-8s %-5s %s %s%s" % (a.control, name, guard, verdict, (": " + "; ".join(diffs)) if diffs else ""))
+        print("%-8s %-5s typed after the tripwire: %s; steps of the checklist typed: 0" % (a.control, name, typed_after))
         out.append((name, verdict, r.fails))
     bad = [n for n, v, f in out if f]
     if a.control == "mismatch":
+        bad += [n for n, v, _ in out if v != "refused"]
+    if a.control == "old-setup" and sys.platform == "darwin":
         bad += [n for n, v, _ in out if v != "refused"]
     print("tripwire control %s: %d shells, %d not as required" % (a.control, len(out), len(bad)))
     return 1 if bad or not out else 0
@@ -554,8 +617,10 @@ def main():
     ap.add_argument("--work", required=True)
     ap.add_argument("--transcripts", help="where every session's transcript is kept (default: the work directory)")
     ap.add_argument("--class-i", action="store_true", help="isolated build: SAFE-9 first")
-    ap.add_argument("--control", choices=("mismatch", "as-built"),
-                    help="the tripwire alone, in each shell: with a planted wrong PATH, or as built")
+    ap.add_argument("--control", choices=("mismatch", "as-built", "old-setup"),
+                    help="a guard alone, in each shell: the tripwire with a planted wrong PATH or as built, "
+                         "or an older checklist's setup block (--old-doc) and the guard that follows it")
+    ap.add_argument("--old-doc", help="an older smoke checklist, for --control old-setup")
     a = ap.parse_args()
     if a.class_i:
         sandbox.safe9_check()
