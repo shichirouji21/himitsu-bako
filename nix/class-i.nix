@@ -7,7 +7,7 @@
 # it started, and leaves its evidence in $out/report.txt (also in the log).
 # The outputs hold random canaries and pids, so `nix build --rebuild` reports
 # a difference by design; a rebuild needs a changed derivation.
-{ pkgs, baseline, harness, himitsu-bako, mutants, overlayed }:
+{ pkgs, baseline, harness, himitsu-bako, mutants, overlayed, src }:
 let
   probe = name: script: tools:
     pkgs.runCommand "hb-class-i-${name}"
@@ -118,6 +118,26 @@ in
     HB_AGE = "${harness.age}/bin/age";
     HB_COREUTILS = "${pkgs.coreutils}";
   });
+
+  # The smoke checklist as its reader runs it (docs/smoke-checklist.md, test/smoke/check.py): each
+  # block pasted whole into interactive zsh and bash on a pseudo-terminal, for the three clipboard
+  # tool choices of its setup, with substitutes. zsh runs here on Linux: outside the sandbox the
+  # system's /etc/zshenv would replace the PATH the check builds, and the check refuses that.
+  smoke = pkgs.runCommand "hb-class-i-smoke" { preferLocalBuild = true; allowSubstitutes = false; } ''
+    mkdir -p $out
+    cd ${src}
+    set +e
+    ${harness.python}/bin/python3 -I -B test/smoke/check.py --class-i \
+      --binary ${himitsu-bako.executable}/bin/himitsu-bako \
+      --shell zsh=${pkgs.zsh}/bin/zsh --shell bash=${pkgs.bash}/bin/bash --variants macos,wayland,x11 \
+      --tools ${pkgs.coreutils}/bin --tools ${pkgs.findutils}/bin --tools ${pkgs.gnugrep}/bin \
+      --age-dir ${harness.age}/bin --fzf-dir ${harness.fzf}/bin --work "$TMPDIR/smoke" > $out/log.txt 2>&1
+    status=$?
+    set -e
+    cat $out/log.txt >&2
+    echo "smoke exit status: $status" | tee -a $out/log.txt >&2
+    exit $status
+  '';
 
   # What wl-copy and xclip write while they own the selection (D15, CL8).
   selection-owner-wl-copy = probe "selection-owner-wl-copy" ../test/class-i/selection-owner-wl-copy.sh (sway // wl // strace);

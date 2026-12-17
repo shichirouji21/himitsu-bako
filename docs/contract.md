@@ -29,7 +29,9 @@ lands, files left after SIGKILL, and the others there).
   exceptions: D17 and D18; and at the command's own end, after its final text, a signal caught but not handed to
   its handler within the final 5 ms wait is lost, and during that wait a later, different signal can end the
   process before the first one's handler does, so that the process ends by a signal it was sent but not
-  necessarily the first (`docs/maintainer.md`, the command's own end).
+  necessarily the first (`docs/maintainer.md`, the command's own end). A signal caught while the command is
+  already ending and still stopping a child can be followed by the one line the command had decided to print; the
+  process still ends by the signal (a matter of timing: 1.1.0 too can print its text and then end by a signal).
 - **C3** Messages are reproduced byte for byte: every text authored in the baseline's own source, prompts
   without a newline included; the Go `flag` package's error lines followed by the usage and the `Error:` line;
   `exit status N` for a failed clipboard tool; `open <path>: no such file or directory` or `permission denied`

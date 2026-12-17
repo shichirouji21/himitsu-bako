@@ -51,7 +51,7 @@
           overlayed = (import nixpkgs { inherit system; overlays = [ self.overlays.default ]; }).himitsu-bako;
           # Class-I runs (docs/contract.md, Test safety): Linux sandboxed builds only.
           classI = pkgs.lib.optionalAttrs pkgs.stdenv.isLinux
-            (import ./nix/class-i.nix { inherit pkgs baseline harness himitsu-bako mutants overlayed; });
+            (import ./nix/class-i.nix { inherit pkgs baseline harness himitsu-bako mutants overlayed; src = self; });
         };
       }) // {
         overlays.default = final: _prev: {

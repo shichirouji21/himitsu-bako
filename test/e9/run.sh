@@ -12,6 +12,9 @@ base_lock=${1:?the sha256 of flake.lock at the base commit}
 F="path:$PWD"
 sys=$(nix eval --impure --raw --expr builtins.currentSystem)
 fail=0
+# Its own work directory, so that it runs with TMPDIR unset too; removed on exit.
+W=$(mktemp -d "${TMPDIR:-/tmp}/hb-e9.XXXXXX") || { printf 'FAIL cannot make a work directory\n'; exit 1; }
+trap 'rm -rf "${W:?}"' EXIT
 say() { printf '%s\n' "$*"; }
 check() { local name=$1; shift; if "$@"; then say "ok   $name"; else say "FAIL $name"; fail=1; fi; }
 
@@ -34,10 +37,10 @@ check "apps.default program is $out/bin/himitsu-bako" [ "$prog" = "$out/bin/himi
 for s in x86_64-linux aarch64-linux x86_64-darwin aarch64-darwin; do
   for attr in "packages.$s.default.drvPath" "packages.$s.himitsu-bako.drvPath" "apps.$s.default.program" \
               "devShells.$s.default.drvPath" "checks.$s.unit.drvPath" "checks.$s.e2.drvPath" "checks.$s.blackbox.drvPath"; do
-    if v=$(nix eval --option allow-import-from-derivation false --raw "$F#$attr" 2>"$TMPDIR/e9-eval.err"); then
+    if v=$(nix eval --option allow-import-from-derivation false --raw "$F#$attr" 2>"$W/e9-eval.err"); then
       say "ok   eval $attr = $v"
     else
-      say "FAIL eval $attr: $(tail -n 3 "$TMPDIR/e9-eval.err")"; fail=1
+      say "FAIL eval $attr: $(tail -n 3 "$W/e9-eval.err")"; fail=1
     fi
   done
   n=$(nix eval --option allow-import-from-derivation false --json "$F#checks.$s" --apply builtins.attrNames)
@@ -50,22 +53,22 @@ check "overlays.default package builds ($oo)" [ -x "$oo/bin/himitsu-bako" ]
 
 # The runtime closure holds neither GHC nor Go; a failed or empty listing fails
 # (an empty listing would pass both greps).
-nix path-info -r "$out" > "$TMPDIR/e9-closure"
+nix path-info -r "$out" > "$W/e9-closure"
 listing=$?
-say "     closure of $out: $(wc -l < "$TMPDIR/e9-closure") paths (listing exit status $listing)"
-sed 's/^/       /' "$TMPDIR/e9-closure"
-check "closure listing succeeded and is not empty" bash -c "[ $listing = 0 ] && grep -q '^/nix/store/' '$TMPDIR/e9-closure'"
-check "closure without GHC" bash -c "[ $listing = 0 ] && ! grep -Eiq -- '-ghc-[0-9]' '$TMPDIR/e9-closure'"
-check "closure without Go" bash -c "[ $listing = 0 ] && ! grep -Eq -- '/[a-z0-9]{32}-go-[0-9]' '$TMPDIR/e9-closure'"
+say "     closure of $out: $(wc -l < "$W/e9-closure") paths (listing exit status $listing)"
+sed 's/^/       /' "$W/e9-closure"
+check "closure listing succeeded and is not empty" bash -c "[ $listing = 0 ] && grep -q '^/nix/store/' '$W/e9-closure'"
+check "closure without GHC" bash -c "[ $listing = 0 ] && ! grep -Eiq -- '-ghc-[0-9]' '$W/e9-closure'"
+check "closure without Go" bash -c "[ $listing = 0 ] && ! grep -Eq -- '/[a-z0-9]{32}-go-[0-9]' '$W/e9-closure'"
 
 # The installed wrapper's PATH, read from the installed file: age and fzf, and
 # on Linux wl-clipboard and xclip (the clipboard tools D3 chooses among).
-grep -aoE '/nix/store/[a-z0-9]{32}-[^/:"]+/bin' "$out/bin/himitsu-bako" | sort -u > "$TMPDIR/e9-wrapper-path"
-say "     wrapper PATH entries: $(tr '\n' ' ' < "$TMPDIR/e9-wrapper-path")"
+grep -aoE '/nix/store/[a-z0-9]{32}-[^/:"]+/bin' "$out/bin/himitsu-bako" | sort -u > "$W/e9-wrapper-path"
+say "     wrapper PATH entries: $(tr '\n' ' ' < "$W/e9-wrapper-path")"
 want="age fzf"
 case "$sys" in *-linux) want="$want wl-clipboard xclip" ;; esac
 for t in $want; do
-  check "the wrapper's PATH holds $t" grep -Eq -- "-$t-[0-9][^/]*/bin\$" "$TMPDIR/e9-wrapper-path"
+  check "the wrapper's PATH holds $t" grep -Eq -- "-$t-[0-9][^/]*/bin\$" "$W/e9-wrapper-path"
 done
 
 # flake.lock byte-identical to the base.
@@ -84,14 +87,14 @@ for m in $(nix eval --json "$F#legacyPackages.$sys.hbtest.mutants" --apply built
 done
 say "     $(echo $forbidden | wc -w) forbidden derivations (baseline, its source and Go modules, comparison, mutants)"
 for c in unit e2 blackbox; do
-  nix-store -qR "$(nix eval --raw "$F#checks.$sys.$c.drvPath")" > "$TMPDIR/e9-$c.closure"
+  nix-store -qR "$(nix eval --raw "$F#checks.$sys.$c.drvPath")" > "$W/e9-$c.closure"
   hit=""
-  for d in $forbidden; do grep -qxF "$d" "$TMPDIR/e9-$c.closure" && hit="$hit $d"; done
-  check "checks.$sys.$c ($(wc -l < "$TMPDIR/e9-$c.closure") derivations and sources) depends on none of them" [ -z "$hit" ]
+  for d in $forbidden; do grep -qxF "$d" "$W/e9-$c.closure" && hit="$hit $d"; done
+  check "checks.$sys.$c ($(wc -l < "$W/e9-$c.closure") derivations and sources) depends on none of them" [ -z "$hit" ]
 done
 # Control: the same check sees the baseline in the comparison test's closure.
-nix-store -qR "$(nix eval --raw "$F#legacyPackages.$sys.hbtest.compare.drvPath")" > "$TMPDIR/e9-compare.closure"
+nix-store -qR "$(nix eval --raw "$F#legacyPackages.$sys.hbtest.compare.drvPath")" > "$W/e9-compare.closure"
 bdrv=$(nix eval --raw "$F#legacyPackages.$sys.hbtest.baseline.unwrapped.drvPath")
-check "control: the check finds the baseline in hbtest.compare's closure" grep -qxF "$bdrv" "$TMPDIR/e9-compare.closure"
+check "control: the check finds the baseline in hbtest.compare's closure" grep -qxF "$bdrv" "$W/e9-compare.closure"
 
 exit $fail

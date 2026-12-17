@@ -84,7 +84,10 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
 - A SIGINT or SIGHUP ignored when the command starts still ends it, and the tools it starts get the default
   disposition (D17 in docs/contract.md); 1.1.0 kept the ignore and passed it on.
 - With descriptor 0, 1 or 2 closed at start, the runtime may reuse the number for its own files.
-- A signal that lands while a line is being written may leave that line, which was decided before the signal.
+- A signal that lands while a line is being written may leave that line, which was decided before the signal. In
+  particular, a signal caught while the command is already ending and still stopping a child can be followed by
+  the one line the command had decided to print (an error, for example); the process still ends by the signal, as
+  1.1.0's does when a signal lands just after its text.
 - After SIGKILL, `.hb-new-*` or `.hb-identity-*` files may remain in the store; they are never listed or used
   and may be deleted.
 - The installed package's `wl-copy` (nixpkgs) runs `cat` and `xdg-mime` from the session's PATH, as for 1.1.0.
