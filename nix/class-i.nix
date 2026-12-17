@@ -131,7 +131,8 @@ in
       --binary ${himitsu-bako.executable}/bin/himitsu-bako \
       --shell zsh=${pkgs.zsh}/bin/zsh --shell bash=${pkgs.bash}/bin/bash --variants macos,wayland,x11 \
       --tools ${pkgs.coreutils}/bin --tools ${pkgs.findutils}/bin --tools ${pkgs.gnugrep}/bin \
-      --age-dir ${harness.age}/bin --fzf-dir ${harness.fzf}/bin --work "$TMPDIR/smoke" > $out/log.txt 2>&1
+      --age-dir ${harness.age}/bin --fzf-dir ${harness.fzf}/bin --work "$TMPDIR/smoke" \
+      --transcripts $out/transcripts > $out/log.txt 2>&1
     status=$?
     set -e
     cat $out/log.txt >&2

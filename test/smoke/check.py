@@ -2,7 +2,11 @@
 
   python3 -I -B test/smoke/check.py --binary BIN --shell zsh=PATH --shell bash=PATH
       --variants macos,wayland,x11 --tools DIR [--tools DIR ...] --age-dir A --fzf-dir F --work DIR
-      [--class-i]
+      [--transcripts DIR] [--class-i] [--control mismatch|as-built]
+
+Every session's output (the main window, step 8's second window, the clean-up sessions, a refused
+session) is kept as a transcript, one file per session, under --transcripts (default: the work
+directory).
 
 Each block is taken from the document itself and pasted whole into an interactive shell on a
 pseudo-terminal this check made (as a bracketed paste when the shell asks for one), after the
@@ -122,7 +126,8 @@ def lines(raw: bytes) -> list[str]:
 class Term:
     """An interactive shell on a pseudo-terminal: the reader's terminal window."""
 
-    def __init__(self, argv, env, cwd):
+    def __init__(self, argv, env, cwd, save_to=None):
+        self.save_to = save_to
         pid, fd = pty.fork()
         if pid == 0:
             try:
@@ -186,7 +191,11 @@ class Term:
             self.pump(0.2)
 
     def close(self):
-        """Close the window: the terminal hangs up on the shell."""
+        """Close the window: the terminal hangs up on the shell. Its transcript is kept."""
+        if self.save_to:
+            with open(self.save_to, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines(bytes(self.buf))) + "\n")
+            self.save_to = None
         if not self.closed:
             os.close(self.fd)
             self.closed = True
@@ -215,6 +224,9 @@ class Run:
         self.bin = os.path.join(self.work, "bin")
         self.clip = os.path.join(self.work, "clipboard")
         self.marker = "HB_SMOKE_RUN=%s" % uuid.uuid4().hex
+        self.transcripts = os.path.abspath(a.transcripts or self.work)
+        os.makedirs(self.transcripts, exist_ok=True)
+        self.sessions = 0
         self.make_bin(bash_path)
         self.env = {
             "PATH": self.bin, "HOME": os.path.join(self.work, "home"), "TMPDIR": os.path.join(self.work, "tmp"),
@@ -308,9 +320,13 @@ class Run:
         diffs = ["%s: %r, built %r" % (k, got.get(k), v) for k, v in exp.items() if got.get(k) != v]
         return diffs or None
 
-    def term(self, cwd=None, plant=False):
+    def session_file(self, role):
+        self.sessions += 1
+        return os.path.join(self.transcripts, "%s-%s-%02d-%s.txt" % (self.name, self.variant, self.sessions, role))
+
+    def term(self, cwd=None, plant=False, role="window"):
         cwd = cwd or self.cwd
-        t = Term([self.shell] + self.flags() + ["-i"], self.env, cwd)
+        t = Term([self.shell] + self.flags() + ["-i"], self.env, cwd, save_to=self.session_file(role))
         diffs = self.tripwire(t, cwd, plant)
         if diffs:
             t.close()
@@ -364,7 +380,7 @@ class Run:
         return interact
 
     def main_run(self, b):
-        t = self.term()
+        t = self.term(role="main")
         self.step(t, "setup", b["setup"])
         self.step(t, VARIANTS[self.variant][0], b[VARIANTS[self.variant][0]])
         for n in ("step-1", "step-2", "step-3", "step-4"):
@@ -385,8 +401,6 @@ class Run:
             self.fail("cleanup", "the smoke directory is still there: %r" % smoke)
         else:
             self.ok("cleanup", "the setup's directory is gone")
-        with open(os.path.join(self.work, "transcript.txt"), "w", encoding="utf-8") as f:
-            f.write("\n".join(lines(bytes(t.buf))))
         t.close()
 
     def smoke_dirs(self):
@@ -402,7 +416,7 @@ class Run:
                 return
             line = ls[i]
             self.set_clipboard(line)  # the reader copies the printed line
-            t2 = self.term()
+            t2 = self.term(role="step8-second-window")
             s2 = len(t2.buf)
             t2.paste(line)
             _, j = t2.wait_line(r"Clipboard will be cleared in 10s\.", s2, 20)
@@ -446,7 +460,7 @@ class Run:
         with open(os.path.join(canary, "keep"), "w") as f:
             f.write("keep\n")
         for case, prefix in (("unset", None), ("empty", "HB_SMOKE_DIR=''")):
-            t = self.term(cwd=canary)
+            t = self.term(cwd=canary, role="cleanup-%s" % case)
             if prefix:
                 t.paste(prefix)
                 t.settle(0.5, 5)
@@ -492,7 +506,7 @@ def control(a, shells, variants):
         if name not in shells:
             continue
         r = Run(a, name, shells[name], shells["bash"], variants[0])
-        t = Term([r.shell] + r.flags() + ["-i"], r.env, r.cwd)
+        t = Term([r.shell] + r.flags() + ["-i"], r.env, r.cwd, save_to=r.session_file("control-" + a.control))
         diffs = r.tripwire(t, r.cwd, plant=(a.control == "mismatch"))
         typed_after = False  # the check sends nothing between the tripwire and closing the window
         t.close()
@@ -517,6 +531,7 @@ def main():
     ap.add_argument("--age-dir", required=True)
     ap.add_argument("--fzf-dir", required=True)
     ap.add_argument("--work", required=True)
+    ap.add_argument("--transcripts", help="where every session's transcript is kept (default: the work directory)")
     ap.add_argument("--class-i", action="store_true", help="isolated build: SAFE-9 first")
     ap.add_argument("--control", choices=("mismatch", "as-built"),
                     help="the tripwire alone, in each shell: with a planted wrong PATH, or as built")
