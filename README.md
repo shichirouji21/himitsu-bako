@@ -11,20 +11,20 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 
 </div>
 
-## Why Himitsu Bako?
+## ✨ Why Himitsu Bako?
 
 - **Encrypted by default** — keep text secrets encrypted on disk using `age`.
 - **Clipboard-first workflow** — save or reveal a secret without opening an editor.
 - **Quick retrieval** — search interactively with `fzf` or reveal a secret by name.
 - **Automatic cleanup** — clear a revealed secret after a configurable delay when the clipboard is unchanged.
 
-## Tech Stack
+## ⚙️ Tech Stack
 
 - **Language:** Haskell
 - **Toolchain:** GHC · Cabal
 - **Build & packaging:** Nix
 
-## Dependencies
+## 🧩 Dependencies
 
 - **`age` and `age-keygen`** — encryption, decryption, and identity creation.
 - **`fzf`** — interactive selection; not needed for exact-name reveal.
@@ -32,15 +32,15 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 
 The Nix package bundles the needed external runtime tools. See [installation details](docs/installation.md) for other setups.
 
-## Install
+## 📦 Install
 
-### mise (imperative)
+### Imperative (mise)
 
 ```bash
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-### Nix (declarative)
+### Declarative (Nix)
 
 Add the flake input:
 
@@ -58,7 +58,7 @@ environment.systemPackages = [
 
 For Home Manager, overlays, and alternative Nix installs, see [installation details](docs/installation.md).
 
-## Build from Source
+## 🛠️ Build from Source
 
 ```bash
 git clone https://github.com/shichirouji21/himitsu-bako.git
@@ -66,7 +66,7 @@ cd himitsu-bako
 nix build
 ```
 
-## Usage
+## ⌨️ Usage
 
 ```bash
 himitsu-bako               # select and reveal a secret
@@ -78,7 +78,7 @@ himitsu-bako -d            # delete a secret
 
 **Important:** Back up `identity.txt` or stored secrets may become unrecoverable. Clipboard auto-clear is best-effort: it cannot erase clipboard-manager history. See [security and limitations](docs/security-and-limitations.md).
 
-## Documentation
+## 📚 Documentation
 
 - [Installation and dependencies](docs/installation.md) — Nix options, development commands, runtime requirements.
 - [Command reference](docs/usage.md) — complete workflows, flags, and version information.
