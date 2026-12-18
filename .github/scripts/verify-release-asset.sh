@@ -78,17 +78,23 @@ harness_tools() {
     cp "$tools/fzf" "$work/fzf-dir/"
 }
 blackbox() {
-  local jobs
-  jobs=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
-  (( jobs > 4 )) && jobs=4
+  # Timing scenarios need a machine that is not overloaded: one job per CPU
+  # beyond the first, at most four.
+  local cpus jobs rc
+  cpus=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
+  jobs=$((cpus - 1))
+  ((jobs < 1)) && jobs=1
+  ((jobs > 4)) && jobs=4
+  log "black-box suite with $jobs jobs on $cpus CPUs"
   (
     cd "$source_dir/test/harness"
     python3 -I -B main.py --rec "$work/rec/hb-rec" --python "$(command -v python3)" \
       --age-dir "$work/age-dir" --fzf-dir "$work/fzf-dir" --port "$program" --jobs "$jobs" \
       --work "$work/harness" --report "$work/harness-report.json"
   ) > "$work/harness.log" 2>&1
-  local rc=$?
-  tail -n 25 "$work/harness.log"
+  rc=$?
+  grep -A 8 '^FAIL' "$work/harness.log" || true
+  tail -n 3 "$work/harness.log"
   return $rc
 }
 if [[ $skip == *" harness "* ]]; then
@@ -100,16 +106,23 @@ fi
 
 # ---------------------------------------------------------------- 3. smoke checklist
 smoke() {
-  local variants=macos
+  # The checklist is pasted into an interactive bash 4 or later (bracketed
+  # paste); macOS's own /bin/bash is 3.2, so HB_SMOKE_BASH may name another.
+  local variants=macos shell=${HB_SMOKE_BASH:-$(command -v bash)} rc
   [[ $target_os == linux ]] && variants=wayland,x11
+  if ! "$shell" -c '((BASH_VERSINFO[0] >= 4))'; then
+    log "the smoke checklist needs bash 4 or later; $shell is $("$shell" -c 'echo $BASH_VERSION')"
+    return 1
+  fi
   (
     cd "$source_dir"
-    python3 -I -B test/smoke/check.py --binary "$program" --shell "bash=$(command -v bash)" \
+    python3 -I -B test/smoke/check.py --binary "$program" --shell "bash=$shell" \
       --variants "$variants" --tools /usr/bin --tools /bin --age-dir "$work/age-dir" --fzf-dir "$work/fzf-dir" \
       --work "$work/smoke"
   ) > "$work/smoke.log" 2>&1
-  local rc=$?
-  tail -n 15 "$work/smoke.log"
+  rc=$?
+  grep -E '^(FAIL|ok) ' "$work/smoke.log" | tail -n 40
+  tail -n 1 "$work/smoke.log"
   return $rc
 }
 if [[ $skip == *" smoke "* ]]; then

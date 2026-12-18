@@ -159,6 +159,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb sway xsel wl-clipboard
+      - name: Install a current bash for the smoke checklist (not shipped)
+        if: matrix.target_os == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install --quiet bash
+          echo "HB_SMOKE_BASH=$(brew --prefix)/bin/bash" >> "$GITHUB_ENV"
       - name: Build, verify and archive
         shell: bash
         run: |
@@ -198,6 +205,16 @@ jobs:
           python3 tooling/.github/scripts/release/checks.py --root "$RUNNER_TEMP/unpacked" \
             --os "$TARGET_OS" --arch "$TARGET_ARCH" --version "${RELEASE_TAG#v}"
           ls -l dist
+      - name: Keep the verification logs (made-up secrets only)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-logs-${{ matrix.target_os }}-${{ matrix.target_arch }}
+          path: |
+            ${{ runner.temp }}/hb-verify-*/*.log
+            ${{ runner.temp }}/hb-verify-*/*.json
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target_os }}-${{ matrix.target_arch }}

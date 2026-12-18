@@ -92,8 +92,9 @@ built=$(cd "$source_dir" && "$cabal" list-bin "${release[@]}")
 cp "$built" "$out_exe"
 chmod 0755 "$out_exe"
 strip "$out_exe"
-if [[ $platform == macos_* ]]; then
-  # strip keeps the linker's ad hoc signature valid; prove it.
+if [[ $platform == macos_arm64 ]]; then
+  # Apple silicon runs signed code only: strip keeps the linker's ad hoc
+  # signature valid; prove it.
   codesign --verify --strict "$out_exe"
 fi
 
@@ -136,6 +137,17 @@ done < "$work/haskell-units.txt"
 cp "$docdir/ghc-$GHC_VERSION/LICENSE" "$hs_lic/ghc-$GHC_VERSION-runtime.LICENSE"
 cp "$source_dir/LICENSE" "$license_dir/himitsu-bako.LICENSE"
 cp "$work/haskell-units.txt" "$license_dir/haskell/LIBRARIES.txt"
+# Where the runtime system carries its own copy of libffi (GHC's Linux
+# distributions: the library Cffi), that copy's licence too.
+rts_libs=$("$ghc_prefix/bin/ghc-pkg-$GHC_VERSION" field rts hs-libraries --simple-output | tr '\n' ' ')
+log "runtime system libraries: $rts_libs"
+case " $rts_libs " in
+  *" Cffi "*)
+    fetch_notices "$GHC_LIBFFI_NOTICES" "$license_dir/libffi-ghc"
+    notice "libffi (in GHC's runtime system)" "$GHC_LIBFFI_VERSION" "MIT" \
+      "GHC $GHC_VERSION's own copy (libffi-tarballs); licence in licenses/libffi-ghc"
+    ;;
+esac
 
 # ---------------------------------------------------------------- unit tests
 log "unit tests (Hackage snapshot $HACKAGE_INDEX_STATE)"

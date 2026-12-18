@@ -201,7 +201,12 @@ done < "$work/traces/system.archives"
 sort -u "$work/traces/origins" > "$work/traces/origins.sorted"
 log "Alpine packages linked in: $(cut -d' ' -f1 "$work/traces/origins.sorted" | tr '\n' ' ')"
 
-aports=https://gitlab.alpinelinux.org/alpine/aports/-/raw
+# A file of aports at a commit, from Alpine's cgit, its GitLab, or the GitHub mirror.
+aports_get() { # dest commit path
+  download "$1" "https://git.alpinelinux.org/aports/plain/$3?id=$2" \
+    "https://gitlab.alpinelinux.org/alpine/aports/-/raw/$2/$3" \
+    "https://raw.githubusercontent.com/alpinelinux/aports/$2/$3"
+}
 distfiles=https://distfiles.alpinelinux.org/distfiles/v$(cut -d. -f1,2 /etc/alpine-release)
 download() { # dest url...: the first URL that answers
   local dest=$1 u
@@ -221,7 +226,7 @@ while read -r origin version commit; do
   mkdir -p "$dir"
   repo=
   for r in main community; do
-    if download "$dir/APKBUILD" "$aports/$commit/$r/$origin/APKBUILD"; then repo=$r; break; fi
+    if aports_get "$dir/APKBUILD" "$commit" "$r/$origin/APKBUILD"; then repo=$r; break; fi
   done
   [[ -n $repo ]] || die "no APKBUILD for $origin at aports $commit"
   # The recipe is a shell fragment; abuild reads it the same way.
@@ -260,7 +265,7 @@ while read -r origin version commit; do
     if [[ $remote == yes ]]; then
       download "$dir/$name" "$distfiles/$name" "$url" || die "$origin: cannot download $name"
     else
-      download "$dir/$name" "$aports/$commit/$repo/$origin/$name" || die "$origin: no $name in aports"
+      aports_get "$dir/$name" "$commit" "$repo/$origin/$name" || die "$origin: no $name in aports"
     fi
     [[ $(sha512sum "$dir/$name" | cut -d' ' -f1) == "$sha512" ]] || die "$origin: checksum mismatch for $name"
     if [[ $url == "$upstream" ]]; then

@@ -49,12 +49,13 @@ LICENSES = {
     "linux": ["NOTICE.md", "COMPONENTS.tsv", "BUILD-INFO.txt", "himitsu-bako.LICENSE", "age/LICENSE",
               "fzf/fzf.LICENSE", "haskell/LIBRARIES.txt", "xclip/COPYING", "wl-clipboard/COPYING",
               "sources/xclip/xclip-0.13.tar.gz", "sources/wl-clipboard/wl-clipboard-2.3.0.tar.gz",
-              "musl/COPYRIGHT", "libgcc/COPYING.RUNTIME", "linked-himitsu-bako.txt"],
+              "musl/COPYRIGHT", "libgcc/COPYING.RUNTIME", "libffi-ghc/LICENSE", "linked-himitsu-bako.txt"],
 }
 COMPONENTS = {
     "macos": ["himitsu-bako", "age", "age-keygen", "fzf", "gmp", "Haskell libraries and GHC runtime"],
     "linux": ["himitsu-bako", "age", "age-keygen", "fzf", "gmp", "Haskell libraries and GHC runtime",
-              "xclip", "wl-clipboard", "musl", "libgcc", "wayland", "libx11", "libxcb", "libXau", "libXt"],
+              "xclip", "wl-clipboard", "musl", "libgcc", "wayland", "libx11", "libxcb", "libXau", "libXt",
+              "libffi (in GHC's runtime system)"],
 }
 
 failures = []

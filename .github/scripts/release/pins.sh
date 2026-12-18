@@ -90,6 +90,13 @@ GHC_GMP_SOURCE_SHA256=5312838fe855512acfea6ea24197b8620643a823fe309dc6faceb3eee2
 GHC_GMP_PATCH_URL=https://gitlab.haskell.org/ghc/gmp-tarballs/-/raw/01149ce3471128e9fe0feca607579981f4b64395/gmpsrc.patch
 GHC_GMP_PATCH_SHA256=f1af6ed279a5d960424083ef02e12d85b6f0943f89dc744526b4b17e64c94873
 
+# libffi 3.4.6 as GHC 9.10.3's Linux distributions link it into the runtime
+# system (libCffi, from libffi-tarballs at the commit GHC 9.10.3 records).
+GHC_LIBFFI_VERSION=3.4.6
+GHC_LIBFFI_NOTICES='
+LICENSE|67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195|https://gitlab.haskell.org/ghc/libffi-tarballs/-/raw/89a9b01c5647c8f0d3899435b99df690f582e9f1/LICENSE
+'
+
 # Linux clipboard tools, built from source as static musl executables.
 WL_CLIPBOARD_VERSION=2.3.0
 WL_CLIPBOARD_GIT=https://github.com/bugaevc/wl-clipboard.git
