@@ -24,7 +24,7 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 - **Toolchain:** GHC · Cabal
 - **Build & packaging:** Nix
 
-## 🧩 Dependencies
+## 🔗 Dependencies
 
 - **`age` and `age-keygen`** — encryption, decryption, and identity creation.
 - **`fzf`** — interactive selection; not needed for exact-name reveal.
@@ -89,6 +89,6 @@ himitsu-bako -d            # delete a secret
 - [Manual smoke checklist](docs/smoke-checklist.md) — real-desktop verification procedure.
 - [Changelog](CHANGELOG.md) — releases, upgrades, and rollback notes.
 
-## License
+## ⚖️ License
 
 `himitsu-bako` is released under the BSD 2-Clause License. See [LICENSE](LICENSE) for the full text.
