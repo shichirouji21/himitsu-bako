@@ -1,3 +1,5 @@
+<div align="center">
+
 # Himitsu Bako
 
 [![Version](https://img.shields.io/badge/version-2.0.0-blue)](CHANGELOG.md)
@@ -6,6 +8,8 @@
 **Encrypted secrets, one clipboard away.**
 
 A small Haskell CLI for macOS and Linux that stores clipboard text encrypted with [`age`](https://age-encryption.org/) and retrieves it when needed.
+
+</div>
 
 ## Why Himitsu Bako?
 
@@ -16,7 +20,9 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 
 ## Tech Stack
 
-**Haskell** · GHC · Cabal · Nix
+- **Language:** Haskell
+- **Toolchain:** GHC · Cabal
+- **Build & packaging:** Nix
 
 ## Dependencies
 
