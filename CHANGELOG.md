@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+* Documentation: the README is now a short overview (what the tool does, its dependencies, installing with mise or Nix, building from source and the everyday commands) that links to focused guides. The details it held before are kept there: `docs/installation.md` (Nix options, development commands, runtime dependencies and clipboard tools), `docs/usage.md` (commands, flags and versioning), `docs/storage-and-encryption.md` (store location, identity and encrypted files) and `docs/security-and-limitations.md` (auto-clear, backups and limitations).
+* Version 2.0.1: `--version` prints `himitsu-bako 2.0.1`; the Cabal file, the Nix package, the README badge and the tests carry the new number.
+* Unchanged: the command line, the messages and the store format are those of 2.0.0. Upgrading or rolling back between 2.0.0 and 2.0.1 is reinstalling the other version.
+
 ## 2.0.0
 
 * Rewritten in Haskell. The command line, the messages and the store format are those of 1.1.0, apart from the differences below.

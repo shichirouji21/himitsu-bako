@@ -94,7 +94,7 @@ def d9_unneeded(label, argv, setup, want):
              tags=("d-row", "D9"))
 
 
-VERSION = {"baseline": b"himitsu-bako 1.1.0\n", "port": b"himitsu-bako 2.0.0\n"}
+VERSION = {"baseline": b"himitsu-bako 1.1.0\n", "port": b"himitsu-bako 2.0.1\n"}
 d9_unneeded("help", [b"-h"], lambda ctx: None, lambda ctx: (("exit", 0), b"", E.usage(ctx.side)))
 d9_unneeded("version", [b"--version"], lambda ctx: None, lambda ctx: (("exit", 0), VERSION[ctx.side], b""))
 d9_unneeded("flag-error", [b"--bogus"], lambda ctx: None,

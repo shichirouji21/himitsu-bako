@@ -415,7 +415,7 @@ errors =
     , testCase "D4 wording" $
         renderError B.empty (IdentityMissingWithSecrets (b "/s/identity.txt"))
           @?= b "Error: identity file \"/s/identity.txt\" is missing but the store contains secrets; restore the identity file, or move the old secret files away to start a new store\n"
-    , testCase "version" $ versionLine @?= b "himitsu-bako 2.0.0\n"
+    , testCase "version" $ versionLine @?= b "himitsu-bako 2.0.1\n"
     , testCase "A5's allow-list of unreadable records" $ do
         map a5Unreadable [NotFound, Denied, LinkLoop, NotRegular] @?= [True, True, True, True]
         a5Unreadable OtherOs @?= False

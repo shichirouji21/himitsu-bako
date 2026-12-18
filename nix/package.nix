@@ -20,7 +20,7 @@ let
      , QuickCheck, tasty, tasty-hunit, tasty-quickcheck }:
       mkDerivation {
         pname = "himitsu-bako";
-        version = "2.0.0";
+        version = "2.0.1";
         inherit src;
         isLibrary = false;
         isExecutable = true;
@@ -40,10 +40,10 @@ let
     [ pkgs.fzf pkgs.age ]
     ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.wl-clipboard pkgs.xclip ];
 in
-pkgs.runCommand "himitsu-bako-2.0.0"
+pkgs.runCommand "himitsu-bako-2.0.1"
   {
     pname = "himitsu-bako";
-    version = "2.0.0";
+    version = "2.0.1";
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     passthru = { inherit unwrapped executable runtimeDeps; exePath = "/bin/himitsu-bako"; };
     meta = {
