@@ -201,20 +201,34 @@ done < "$work/traces/system.archives"
 sort -u "$work/traces/origins" > "$work/traces/origins.sorted"
 log "Alpine packages linked in: $(cut -d' ' -f1 "$work/traces/origins.sorted" | tr '\n' ' ')"
 
-# A file of aports at a commit, from Alpine's cgit, its GitLab, or the GitHub mirror.
-aports_get() { # dest commit path
-  download "$1" "https://git.alpinelinux.org/aports/plain/$3?id=$2" \
-    "https://gitlab.alpinelinux.org/alpine/aports/-/raw/$2/$3" \
-    "https://raw.githubusercontent.com/alpinelinux/aports/$2/$3"
-}
 distfiles=https://distfiles.alpinelinux.org/distfiles/v$(cut -d. -f1,2 /etc/alpine-release)
-download() { # dest url...: the first URL that answers
-  local dest=$1 u
-  shift
-  for u in "$@"; do
-    curl -fsSL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$dest" "$u" 2> /dev/null && return 0
+# download DEST CHECK URL...: the first URL whose content passes CHECK
+# ("recipe": an APKBUILD; otherwise a SHA-512). Some servers answer a robot
+# check with a page instead of the file: such an answer counts as a miss.
+download() {
+  local dest=$1 check=$2 u round
+  shift 2
+  for round in 1 2 3; do
+    for u in "$@"; do
+      rm -f "$dest"
+      curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 30 -o "$dest" "$u" 2> /dev/null || continue
+      if [[ $check == recipe ]]; then
+        grep -q '^pkgname=' "$dest" && ! grep -qi '<html' "$dest" && return 0
+      else
+        [[ $(sha512sum "$dest" | cut -d' ' -f1) == "$check" ]] && return 0
+      fi
+      log "unexpected content from $u (round $round)"
+    done
+    sleep $((round * 10))
   done
+  rm -f "$dest"
   return 1
+}
+# A file of aports at a commit: Alpine's cgit, its GitLab, or the GitHub mirror.
+aports_get() { # dest check commit path
+  download "$1" "$2" "https://git.alpinelinux.org/aports/plain/$4?id=$3" \
+    "https://gitlab.alpinelinux.org/alpine/aports/-/raw/$3/$4" \
+    "https://raw.githubusercontent.com/alpinelinux/aports/$3/$4"
 }
 while read -r origin version commit; do
   if [[ $origin == gcc ]]; then
@@ -226,7 +240,7 @@ while read -r origin version commit; do
   mkdir -p "$dir"
   repo=
   for r in main community; do
-    if aports_get "$dir/APKBUILD" "$commit" "$r/$origin/APKBUILD"; then repo=$r; break; fi
+    if aports_get "$dir/APKBUILD" recipe "$commit" "$r/$origin/APKBUILD"; then repo=$r; break; fi
   done
   [[ -n $repo ]] || die "no APKBUILD for $origin at aports $commit"
   # The recipe is a shell fragment; abuild reads it the same way.
@@ -263,11 +277,10 @@ while read -r origin version commit; do
     sha512=$(awk -v n="$name" '$1 == "SHA512" && $3 == n { print $2 }' "$dir/recipe.txt")
     [[ -n $sha512 ]] || die "$origin: no checksum for $name"
     if [[ $remote == yes ]]; then
-      download "$dir/$name" "$distfiles/$name" "$url" || die "$origin: cannot download $name"
+      download "$dir/$name" "$sha512" "$distfiles/$name" "$url" || die "$origin: no verified download of $name"
     else
-      aports_get "$dir/$name" "$commit" "$repo/$origin/$name" || die "$origin: no $name in aports"
+      aports_get "$dir/$name" "$sha512" "$commit" "$repo/$origin/$name" || die "$origin: no verified $name in aports"
     fi
-    [[ $(sha512sum "$dir/$name" | cut -d' ' -f1) == "$sha512" ]] || die "$origin: checksum mismatch for $name"
     if [[ $url == "$upstream" ]]; then
       rm -rf "$dir/unpacked"
       mkdir -p "$dir/unpacked"

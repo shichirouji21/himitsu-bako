@@ -82,19 +82,22 @@ uniseg-v0.4.7.LICENSE|a59885f5f0f3b3c07cf9444db5fe399b6f0791eac82055f7b85cc65500
 '
 
 # GMP 6.3.0 as GHC 9.10.3's macOS distribution links it in (its in-tree
-# copy, gmp-tarballs at the commit GHC 9.10.3 records): the source and the
-# patch, shipped as the LGPL's corresponding source on macOS. On Linux GMP
-# comes from Alpine and is collected with the other Alpine sources.
-GHC_GMP_SOURCE_URL=https://gitlab.haskell.org/ghc/gmp-tarballs/-/raw/01149ce3471128e9fe0feca607579981f4b64395/gmp-6.3.0-nodoc.tar.xz
-GHC_GMP_SOURCE_SHA256=5312838fe855512acfea6ea24197b8620643a823fe309dc6faceb3eee214f4f0
-GHC_GMP_PATCH_URL=https://gitlab.haskell.org/ghc/gmp-tarballs/-/raw/01149ce3471128e9fe0feca607579981f4b64395/gmpsrc.patch
+# copy: the GMP 6.3.0 release without its documentation, with GHC's
+# gmpsrc.patch, from gmp-tarballs at the commit GHC 9.10.3 records). The
+# release and the patch are shipped as the LGPL's corresponding source on
+# macOS. On Linux GMP comes from Alpine and is collected with the other
+# Alpine sources. Several URLs: the first that gives the checksum is used.
+GHC_GMP_SOURCE_URLS='https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz'
+GHC_GMP_SOURCE_SHA256=a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
+GHC_GMP_PATCH_URLS=https://gitlab.haskell.org/ghc/gmp-tarballs/-/raw/01149ce3471128e9fe0feca607579981f4b64395/gmpsrc.patch
 GHC_GMP_PATCH_SHA256=f1af6ed279a5d960424083ef02e12d85b6f0943f89dc744526b4b17e64c94873
 
 # libffi 3.4.6 as GHC 9.10.3's Linux distributions link it into the runtime
-# system (libCffi, from libffi-tarballs at the commit GHC 9.10.3 records).
+# system (libCffi; libffi-tarballs at the commit GHC 9.10.3 records holds the
+# upstream 3.4.6 release, whose LICENSE this is).
 GHC_LIBFFI_VERSION=3.4.6
 GHC_LIBFFI_NOTICES='
-LICENSE|67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195|https://gitlab.haskell.org/ghc/libffi-tarballs/-/raw/89a9b01c5647c8f0d3899435b99df690f582e9f1/LICENSE
+LICENSE|67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195|https://raw.githubusercontent.com/libffi/libffi/v3.4.6/LICENSE https://gitlab.haskell.org/ghc/libffi-tarballs/-/raw/89a9b01c5647c8f0d3899435b99df690f582e9f1/LICENSE
 '
 
 # Linux clipboard tools, built from source as static musl executables.

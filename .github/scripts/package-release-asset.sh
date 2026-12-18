@@ -82,14 +82,14 @@ case $target_os in
   macos)
     bash "$rel/build-haskell.sh" "$work/source" "$work/haskell" "$platform" "$libexec/himitsu-bako" "$lic"
     # GHC's macOS distribution links its own copy of GMP into every program.
-    fetch "$GHC_GMP_SOURCE_URL" "$GHC_GMP_SOURCE_SHA256" "$work/downloads/gmp-6.3.0-nodoc.tar.xz"
-    fetch "$GHC_GMP_PATCH_URL" "$GHC_GMP_PATCH_SHA256" "$work/downloads/gmpsrc.patch"
+    fetch "$GHC_GMP_SOURCE_URLS" "$GHC_GMP_SOURCE_SHA256" "$work/downloads/gmp-6.3.0.tar.xz"
+    fetch "$GHC_GMP_PATCH_URLS" "$GHC_GMP_PATCH_SHA256" "$work/downloads/gmpsrc.patch"
     mkdir -p "$lic/gmp" "$lic/sources/gmp"
-    cp "$work/downloads/gmp-6.3.0-nodoc.tar.xz" "$work/downloads/gmpsrc.patch" "$lic/sources/gmp/"
-    tar -xJf "$work/downloads/gmp-6.3.0-nodoc.tar.xz" -C "$lic/gmp" --strip-components=1 \
+    cp "$work/downloads/gmp-6.3.0.tar.xz" "$work/downloads/gmpsrc.patch" "$lic/sources/gmp/"
+    tar -xJf "$work/downloads/gmp-6.3.0.tar.xz" -C "$lic/gmp" --strip-components=1 \
       gmp-6.3.0/COPYING gmp-6.3.0/COPYING.LESSERv3 gmp-6.3.0/COPYINGv2 gmp-6.3.0/COPYINGv3
     notice gmp 6.3.0 "LGPL-3.0-or-later OR GPL-2.0-or-later" \
-      "in-tree copy of GHC $GHC_VERSION's macOS distribution; source and patch in licenses/sources/gmp"
+      "in-tree copy of GHC $GHC_VERSION's macOS distribution (the release with GHC's gmpsrc.patch); both in licenses/sources/gmp"
     toolchain="GHC $GHC_VERSION and cabal-install $CABAL_VERSION (official binary distributions), macOS $MACOS_DEPLOYMENT_TARGET or later"
     ;;
   linux)

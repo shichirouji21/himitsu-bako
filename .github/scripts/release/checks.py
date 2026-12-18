@@ -45,7 +45,7 @@ MACOS_MINIMUM = (12, 0)
 LICENSES = {
     "macos": ["NOTICE.md", "COMPONENTS.tsv", "BUILD-INFO.txt", "himitsu-bako.LICENSE", "age/LICENSE",
               "fzf/fzf.LICENSE", "haskell/LIBRARIES.txt", "gmp/COPYING.LESSERv3",
-              "sources/gmp/gmp-6.3.0-nodoc.tar.xz"],
+              "sources/gmp/gmp-6.3.0.tar.xz", "sources/gmp/gmpsrc.patch"],
     "linux": ["NOTICE.md", "COMPONENTS.tsv", "BUILD-INFO.txt", "himitsu-bako.LICENSE", "age/LICENSE",
               "fzf/fzf.LICENSE", "haskell/LIBRARIES.txt", "xclip/COPYING", "wl-clipboard/COPYING",
               "sources/xclip/xclip-0.13.tar.gz", "sources/wl-clipboard/wl-clipboard-2.3.0.tar.gz",

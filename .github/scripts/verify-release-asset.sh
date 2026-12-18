@@ -86,15 +86,13 @@ blackbox() {
   ((jobs < 1)) && jobs=1
   ((jobs > 4)) && jobs=4
   log "black-box suite with $jobs jobs on $cpus CPUs"
-  (
-    cd "$source_dir/test/harness"
-    python3 -I -B main.py --rec "$work/rec/hb-rec" --python "$(command -v python3)" \
-      --age-dir "$work/age-dir" --fzf-dir "$work/fzf-dir" --port "$program" --jobs "$jobs" \
-      --work "$work/harness" --report "$work/harness-report.json"
-  ) > "$work/harness.log" 2>&1
+  python3 -I -B "$here/release/blackbox.py" --harness "$source_dir/test/harness" --work "$work" --jobs "$jobs" \
+    --rec "$work/rec/hb-rec" --python "$(command -v python3)" \
+    --age-dir "$work/age-dir" --fzf-dir "$work/fzf-dir" --port "$program" > "$work/harness.log" 2>&1
   rc=$?
-  grep -A 8 '^FAIL' "$work/harness.log" || true
-  tail -n 3 "$work/harness.log"
+  grep -E -A 8 '^FAIL' "$work/harness.log" || true
+  grep '^blackbox:' "$work/harness.log" || true
+  grep -E 'scenario runs' "$work/harness.log" || true
   return $rc
 }
 if [[ $skip == *" harness "* ]]; then
