@@ -39,26 +39,21 @@ on arm64 or x86-64 (the executables are static and need no C library).
 | `release/build-linux.sh` | Inside the pinned Alpine container: the program (static), libXau and libXt (Alpine has no static copies), xclip and wl-clipboard from their pinned sources, and the licence texts and copyleft sources of every Alpine library that was linked in. |
 | `release/launcher.sh` | `bin/himitsu-bako`. |
 | `release/checks.py` | Layout, modes, architecture, linkage, forbidden paths, versions, relocation, licences. |
-| `release/blackbox.py` | Runs the release's black-box suite; reruns failed signal-timing scenarios alone (below). |
 | `release/e2e.py` | Workflows through the launcher in an environment built from nothing, with decoys for every bundled tool name on PATH; real clipboards (macOS pasteboard; Linux: private Xvfb with xclip, private headless sway with wl-clipboard). |
 
-`verify-release-asset.sh` also runs the release's own black-box suite (`test/harness`, class S, through
-`release/blackbox.py`) and smoke checklist (`test/smoke/check.py`, class S) against the bundled program
+`verify-release-asset.sh` also runs the release's own black-box suite (`test/harness`, class S) and smoke checklist (`test/smoke/check.py`, class S) against the bundled program
 with the bundled age and fzf. The smoke checklist needs bash 4 or later (`HB_SMOKE_BASH`; the macOS
 runners install one for the test).
 
-`release/blackbox.py` runs the whole suite once. A failed scenario of the signal-timing family (tag
-`lifetime`) is run again alone, up to twice, and must then pass; at most three are retried, and any
-other failure fails the run. The reason: such a scenario aims a signal at a moment measured on the
-machine; on a small shared runner the signal can end a harness substitute while it is between fork
-and exec of the real `age`, and that substitute's own child then outlives the program for a moment
-(the program ends its children by process id, as the contract requires; a real `age` has no child).
-The first failure and every rerun are printed.
+The black-box suite runs once, whole, and a failed scenario fails the build; nothing is run again to
+get a pass. It runs with one job per CPU beyond the first, at most four, because some of its scenarios
+aim a signal at a moment measured on the machine, which an overloaded one would distort; the suite
+itself runs those scenarios one at a time.
 
 ## Running it
 
-- Pull requests that touch these files run every build and verification for the latest published
-  release with nothing uploaded.
+- Every pull request to `master` runs every build and verification for its own head commit, as a
+  candidate for the version that commit declares, with nothing uploaded to a release.
 - `gh workflow run release-binaries.yml --ref master -f release_tag=vX.Y.Z` does the same for a chosen
   tag; `-f upload_to_release=true` then attaches the verified archives and `SHA256SUMS` to that
   release (refusing an immutable release or any existing asset name, never overwriting), downloads
@@ -67,11 +62,12 @@ The first failure and every rerun are printed.
 Locally, on a Mac (no Linux build without Docker):
 
 ```bash
-PACKAGE_WORK_DIR=/some/cache bash .github/scripts/package-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
+SOURCE_SHA=$(git -C SRC rev-parse HEAD) PACKAGE_WORK_DIR=/some/cache \
+  bash .github/scripts/package-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
 bash .github/scripts/verify-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
 ```
 
-SRC must be a clean checkout of the tag. Outside CI the end-to-end test keeps the real pasteboard
+SRC must be a clean checkout whose Cabal file declares X.Y.Z. Outside CI the end-to-end test keeps the real pasteboard
 alone and uses a file in its place (`HB_E2E_BACKENDS=macos` uses the real one).
 
 ## Updating an input

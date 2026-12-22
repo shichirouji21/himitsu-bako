@@ -7,20 +7,20 @@
 #   upload_to_release) attaches them and SHA256SUMS to that release without
 #   overwriting anything, downloads them again to compare, and installs the
 #   release with mise on all four platforms.
-# - Pull requests that change this packaging: the same builds and
-#   verifications for the latest published release, with the pull request's
-#   scripts, and nothing uploaded.
+# - Every pull request to master: the same builds and verifications for the
+#   pull request's own head commit, as a candidate for the version its Cabal
+#   file declares. No tag is needed and nothing is uploaded to a release.
 #
-# The application source is always the tag's commit (resolved once, checked
-# in every job); the packaging scripts come from the commit this run started
-# on. The scripts live in .github/scripts (see release/README.md there).
+# The source commit is resolved once and checked in every job; the packaging
+# scripts come from the commit this run started on. The scripts live in
+# .github/scripts (see release/README.md there).
 name: Portable Release Assets
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing release tag (e.g. v2.0.1)"
+        description: "Existing release tag (vMAJOR.MINOR.PATCH)"
         required: true
         type: string
       upload_to_release:
@@ -33,9 +33,6 @@ on:
         default: false
   pull_request:
     branches: [master]
-    paths:
-      - .github/workflows/release-binaries.yml
-      - .github/scripts/**
 
 permissions:
   contents: read
@@ -52,7 +49,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      release_tag: ${{ steps.identity.outputs.release_tag }}
+      is_tag: ${{ steps.resolve.outputs.is_tag }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
       tooling_sha: ${{ steps.resolve.outputs.tooling_sha }}
       upload: ${{ steps.resolve.outputs.upload }}
@@ -64,16 +62,22 @@ jobs:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Resolve the release tag, its commit and the packaging scripts
+      - name: Resolve the source commit and the packaging scripts
         id: resolve
         shell: bash
         run: |
           set -euo pipefail
           if [[ $EVENT_NAME == pull_request ]]; then
-            # Build-only check: the latest published release, this pull request's scripts.
-            tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-            tooling=$PR_HEAD_SHA
-            upload=false
+            # A candidate: the head commit itself, not the merge commit GitHub makes for the run.
+            {
+              echo "tag="
+              echo "is_tag=false"
+              echo "source_sha=$PR_HEAD_SHA"
+              echo "tooling_sha=$PR_HEAD_SHA"
+              echo "upload=false"
+            } >> "$GITHUB_OUTPUT"
+            echo "Candidate: source and scripts at $PR_HEAD_SHA; nothing is uploaded"
+            exit 0
           else
             if [[ $GITHUB_REF != "refs/heads/$DEFAULT_BRANCH" ]]; then
               echo "Dispatch this workflow from $DEFAULT_BRANCH (got $GITHUB_REF)"; exit 1
@@ -94,7 +98,8 @@ jobs:
             echo "Release is immutable"; exit 1
           fi
           {
-            echo "release_tag=$tag"
+            echo "tag=$tag"
+            echo "is_tag=true"
             echo "source_sha=$sha"
             echo "tooling_sha=$tooling"
             echo "upload=$upload"
@@ -112,6 +117,23 @@ jobs:
           for script in package-release-asset verify-release-asset verify-mise-install; do
             test -f "tooling/.github/scripts/$script.sh" || { echo "Missing $script.sh"; exit 1; }
           done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - name: Name the version the source declares
+        id: identity
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version:[[:space:]]*//p' source/himitsu-bako.cabal)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $version"; exit 1; }
+          [[ -z $TAG || $TAG == "v$version" ]] || { echo "The source at $TAG declares $version"; exit 1; }
+          echo "release_tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
 
   build:
     needs: preflight
@@ -132,23 +154,19 @@ jobs:
       TARGET_ARCH: ${{ matrix.target_arch }}
       RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
       SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+      SOURCE_IS_TAG: ${{ needs.preflight.outputs.is_tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.preflight.outputs.tooling_sha }}
           path: tooling
           persist-credentials: false
+      # package-release-asset.sh checks that this is SOURCE_SHA, clean, and of the version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ needs.preflight.outputs.release_tag }}
+          ref: ${{ needs.preflight.outputs.source_sha }}
           path: source
           persist-credentials: false
-      - name: Check the source is the tag's commit
-        shell: bash
-        run: |
-          set -euo pipefail
-          head=$(git -C "$SOURCE_DIR" rev-parse HEAD)
-          [[ $head == "$SOURCE_SHA" ]] || { echo "Source is $head, $RELEASE_TAG was $SOURCE_SHA"; exit 1; }
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"

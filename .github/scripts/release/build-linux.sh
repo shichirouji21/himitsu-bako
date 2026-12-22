@@ -9,7 +9,9 @@
 #   libexec/himitsu-bako/tools/{wl-copy,wl-paste,xclip}
 #   licenses/...                                 (texts, and the sources the
 #                                                 copyleft licences ask for)
-# and hands every file to OWNER (uid:gid of the runner's user).
+# and hands every file in it to OWNER (uid:gid of the runner's user). WORK_DIR
+# is this container's own: what it leaves there belongs to root, so nothing
+# outside the container writes to it.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -206,20 +208,16 @@ distfiles=https://distfiles.alpinelinux.org/distfiles/v$(cut -d. -f1,2 /etc/alpi
 # ("recipe": an APKBUILD; otherwise a SHA-512). Some servers answer a robot
 # check with a page instead of the file: such an answer counts as a miss.
 download() {
-  local dest=$1 check=$2 u round
+  local dest=$1 check=$2 u
   shift 2
-  for round in 1 2 3; do
-    for u in "$@"; do
-      rm -f "$dest"
-      curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 30 -o "$dest" "$u" 2> /dev/null || continue
-      if [[ $check == recipe ]]; then
-        grep -q '^pkgname=' "$dest" && ! grep -qi '<html' "$dest" && return 0
-      else
-        [[ $(sha512sum "$dest" | cut -d' ' -f1) == "$check" ]] && return 0
-      fi
-      log "unexpected content from $u (round $round)"
-    done
-    sleep $((round * 10))
+  for u in "$@"; do
+    http_get "$u" "$dest" || continue
+    if [[ $check == recipe ]]; then
+      grep -q '^pkgname=' "$dest" && ! grep -qi '<html' "$dest" && return 0
+    else
+      [[ $(sha512sum "$dest" | cut -d' ' -f1) == "$check" ]] && return 0
+    fi
+    log "unexpected content from $u"
   done
   rm -f "$dest"
   return 1

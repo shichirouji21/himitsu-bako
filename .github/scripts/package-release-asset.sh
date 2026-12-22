@@ -3,8 +3,11 @@
 #
 #   package-release-asset.sh SOURCE_DIR STAGE_DIR TARGET_OS TARGET_ARCH RELEASE_TAG CLI_NAME
 #
-# SOURCE_DIR is the application source at the release tag; STAGE_DIR must be
-# empty. TARGET_OS/TARGET_ARCH (macos|linux, arm64|x64) must be the machine
+# SOURCE_DIR is a clean checkout of the application source, at the commit named
+# by SOURCE_SHA (environment; required), whose Cabal file declares
+# RELEASE_TAG's version. SOURCE_IS_TAG=true says that RELEASE_TAG is a tag at
+# that commit, which the caller has checked; otherwise the archive is a
+# candidate for that version and says so. STAGE_DIR must be empty. TARGET_OS/TARGET_ARCH (macos|linux, arm64|x64) must be the machine
 # this runs on: every build is native. The result in STAGE_DIR:
 #
 #   bin/himitsu-bako                       launcher (release/launcher.sh)
@@ -47,16 +50,19 @@ platform=${target_os}_${target_arch}
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "release tag $tag is not vMAJOR.MINOR.PATCH"
 version=${tag#v}
 
-# The source must be the tag's, and declare the tag's version.
+# The source is the commit the caller resolved, and declares the version.
 cabal_version=$(sed -n 's/^version:[[:space:]]*//p' "$source_dir/himitsu-bako.cabal")
-[[ $cabal_version == "$version" ]] || die "source declares version $cabal_version, the tag is $tag"
-source_commit=unknown
-if git -C "$source_dir" rev-parse --git-dir > /dev/null 2>&1; then
-  source_commit=$(git -C "$source_dir" rev-parse HEAD)
-  tag_commit=$(git -C "$source_dir" rev-parse --verify --quiet "refs/tags/$tag^{commit}" || true)
-  [[ $tag_commit == "$source_commit" ]] || die "source is at $source_commit, $tag is ${tag_commit:-absent}"
-  [[ -z $(git -C "$source_dir" status --porcelain --untracked-files=all) ]] || die "source tree is not clean"
+[[ $cabal_version == "$version" ]] || die "source declares version $cabal_version, expected $version"
+[[ ${SOURCE_SHA:-} =~ ^[0-9a-f]{40}$ ]] || die "SOURCE_SHA must name the source commit in full"
+source_commit=$(git -C "$source_dir" rev-parse HEAD)
+[[ $source_commit == "$SOURCE_SHA" ]] || die "source is at $source_commit, expected $SOURCE_SHA"
+[[ -z $(git -C "$source_dir" status --porcelain --untracked-files=all) ]] || die "source tree is not clean"
+if [[ ${SOURCE_IS_TAG:-false} == true ]]; then
+  source_name="tag $tag"
+else
+  source_name="candidate for $tag, not a tag"
 fi
+tooling_commit=$(git -C "$here" rev-parse HEAD)
 
 mkdir -p "$stage_arg"
 stage=$(cd "$stage_arg" && pwd)
@@ -65,7 +71,7 @@ work=${PACKAGE_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hb-package-$platform}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
 case $work/ in "$stage"/* | "$source_dir"/*) die "work directory must be outside the stage and the source" ;; esac
-log "himitsu-bako $version for $target_os-$target_arch (source $source_commit), work in $work"
+log "himitsu-bako $version for $target_os-$target_arch (source $source_commit, $source_name), work in $work"
 
 libexec=$stage/libexec/himitsu-bako
 tools=$libexec/tools
@@ -95,8 +101,11 @@ case $target_os in
   linux)
     command -v docker > /dev/null || die "docker is needed for the Linux build"
     log "Linux build in $ALPINE_IMAGE"
+    # The container runs as root and gets a work directory of its own: files it
+    # makes in one that this script also uses could not be written here.
+    mkdir -p "$work/container"
     docker run --rm \
-      -v "$work/source:/hb/source:ro" -v "$here:/hb/tooling:ro" -v "$stage:/hb/stage" -v "$work:/hb/work" \
+      -v "$work/source:/hb/source:ro" -v "$here:/hb/tooling:ro" -v "$stage:/hb/stage" -v "$work/container:/hb/work" \
       "$ALPINE_IMAGE" /bin/sh -euc \
       'apk add --no-cache bash > /dev/null && exec bash /hb/tooling/release/build-linux.sh /hb/source /hb/stage /hb/work "$1" "$2"' \
       build-linux "$platform" "$(id -u):$(id -g)"
@@ -127,7 +136,7 @@ notice fzf "$FZF_VERSION" "MIT (runtime and x/sys, x/term: BSD-3-Clause; modules
 
 # ---------------------------------------------------------------- launcher, notices
 install -m 0755 "$rel/launcher.sh" "$stage/bin/himitsu-bako"
-notice himitsu-bako "$version" "BSD-2-Clause" "https://github.com/shichirouji21/himitsu-bako ($tag, $source_commit)"
+notice himitsu-bako "$version" "BSD-2-Clause" "https://github.com/shichirouji21/himitsu-bako ($source_commit, $source_name)"
 notice "Haskell libraries and GHC runtime" "GHC $GHC_VERSION" "BSD-3-Clause and similar, see licenses/haskell" \
   "$(tr '\n' ',' < "$lic/haskell/LIBRARIES.txt" | sed 's/,$//; s/,/, /g')"
 
@@ -135,7 +144,8 @@ bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
 [[ $target_os == linux ]] && bundled="$bundled, wl-clipboard $WL_CLIPBOARD_VERSION (wl-copy, wl-paste), xclip $XCLIP_VERSION"
 {
   printf 'himitsu-bako %s for %s-%s\n' "$version" "$target_os" "$target_arch"
-  printf 'source: %s, commit %s\n' "$tag" "$source_commit"
+  printf 'source: commit %s (%s)\n' "$source_commit" "$source_name"
+  printf 'packaging scripts: commit %s\n' "$tooling_commit"
   printf 'toolchain: %s\n' "$toolchain"
   printf 'bundled tools: %s\n' "$bundled"
   if [[ -n ${GITHUB_RUN_ID:-} ]]; then
@@ -154,10 +164,10 @@ bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
   printf '\n\n| Component | Version | Licence | Origin |\n| --- | --- | --- | --- |\n'
   sort -f "$NOTICE_FILE" | awk -F'\t' '{ printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 }'
   printf '\nThe himitsu-bako program links GMP statically (LGPL-3.0-or-later). The GMP source used is in\n'
-  printf '`licenses/sources/gmp/`. The source of himitsu-bako itself (BSD-2-Clause) at %s, with the\n' "$tag"
-  printf 'scripts that built this archive (`.github/scripts/`), is at\n'
-  printf 'https://github.com/shichirouji21/himitsu-bako, so the program can be rebuilt and relinked with a\n'
-  printf 'modified GMP. Build details: `licenses/BUILD-INFO.txt`.\n'
+  printf '`licenses/sources/gmp/`. The program can be rebuilt and relinked with a modified GMP: its source\n'
+  printf '(BSD-2-Clause) and the scripts that built this archive (`.github/scripts/`) are in\n'
+  printf 'https://github.com/shichirouji21/himitsu-bako, at the two commits that\n'
+  printf '`licenses/BUILD-INFO.txt` names.\n'
 } > "$lic/NOTICE.md"
 
 # Plain permissions: directories and executables 0755, everything else 0644.

@@ -19,31 +19,38 @@ sha256_of() {
   fi
 }
 
-# get_verified "URL [URL...]" SHA256 DEST [b64]: the first download, from any
-# of the URLs, whose content has the checksum (decoded first with "b64").
-# Some servers answer a robot check with a page instead of the file, so a
-# wrong checksum is retried like a failed download, up to five rounds.
+# http_get URL FILE: one download. curl itself repeats what a server or the
+# network may answer differently a moment later (timeouts, refused connections,
+# HTTP 408, 429 and 5xx). A file that cannot be written is this machine's fault:
+# it ends the build at once, since neither another attempt nor another server
+# changes it.
+http_get() {
+  local rc=0
+  : > "$2" || die "cannot write $2 (owner of the directory: $(ls -ld "$(dirname "$2")"))"
+  curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 --connect-timeout 30 -o "$2" "$1" || rc=$?
+  ((rc != 23)) || die "curl could not write $2 while fetching $1"
+  ((rc == 0)) || log "download failed (curl exit status $rc): $1"
+  return "$rc"
+}
+
+# get_verified "URL [URL...]" SHA256 DEST [b64]: the first download, from the
+# URLs in turn, whose content has the checksum (decoded first with "b64").
+# Some servers answer a robot check with a page instead of the file; such an
+# answer counts as a miss and the next URL is asked.
 get_verified() {
-  local urls=$1 want=$2 dest=$3 enc=${4:-} round url got
+  local urls=$1 want=$2 dest=$3 enc=${4:-} url got
   mkdir -p "$(dirname "$dest")"
-  for round in 1 2 3 4 5; do
-    for url in $urls; do
-      rm -f "$dest.part"
-      if curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 30 -o "$dest.part" "$url"; then
-        if [[ $enc == b64 ]]; then
-          base64 -d < "$dest.part" > "$dest.decoded" 2> /dev/null && mv "$dest.decoded" "$dest.part"
-        fi
-        got=$(sha256_of "$dest.part")
-        if [[ $got == "$want" ]]; then
-          mv "$dest.part" "$dest"
-          return 0
-        fi
-        log "checksum mismatch for $url (round $round): expected $want, got $got"
-      else
-        log "download failed: $url (round $round)"
-      fi
-    done
-    sleep $((round * 10))
+  for url in $urls; do
+    http_get "$url" "$dest.part" || continue
+    if [[ $enc == b64 ]] && base64 -d < "$dest.part" > "$dest.decoded" 2> /dev/null; then
+      mv "$dest.decoded" "$dest.part"
+    fi
+    got=$(sha256_of "$dest.part")
+    if [[ $got == "$want" ]]; then
+      mv "$dest.part" "$dest"
+      return 0
+    fi
+    log "checksum mismatch for $url: expected $want, got $got ($(wc -c < "$dest.part" | tr -d ' ') bytes)"
   done
   rm -f "$dest.part" "$dest.decoded"
   die "no verified download of $dest from: $urls"
