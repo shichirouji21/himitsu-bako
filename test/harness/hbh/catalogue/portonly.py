@@ -461,6 +461,16 @@ def a6_reorder():
 a6_reorder()
 
 
+# Runs the real age and notes when it ended. It has a child, which the scenario may allow itself: it sends
+# no signal, so nothing is ended before that child is.
+AGE_NOTING_ITS_END = """import os, subprocess, sys, time
+status = subprocess.run([%r] + sys.argv[1:]).returncode
+with open(os.path.join(%r, "end.%%d" %% os.getpid()), "w") as f:
+    f.write(repr(time.time()))
+sys.exit(status)
+"""
+
+
 def a6_bound(n=24, bound=8):
     def setup(ctx):
         ctx.make_store(ctx.ident.file_bytes)
@@ -470,8 +480,13 @@ def a6_bound(n=24, bound=8):
     def expect(ctx, obs):
         o = obs[0]
         E.exit_ok(ctx, o)
-        spans = [(c["t_start"], c["t_end"]) for c in o["children"]
-                 if c["tool"] == "age" and c.get("t_start") and c.get("t_end")]
+        # Each child's whole life: from the substitute's start to the end of the tool it became, by process id.
+        ends = {}
+        for e in os.listdir(ctx.path("sub", "holding")):
+            with open(ctx.path("sub", "holding", e)) as f:
+                ends[int(e.removeprefix("end."))] = float(f.read())
+        spans = [(c["t_start"], ends[c["pid"]]) for c in o["children"]
+                 if c["tool"] == "age" and c["t_start"] and c["pid"] in ends]
         if len(spans) != n + 1:
             ctx.fail("%d age children with lifetimes, expected %d" % (len(spans), n + 1))
         events = sorted([(s, 1) for s, _ in spans] + [(e, -1) for _, e in spans])
@@ -485,9 +500,11 @@ def a6_bound(n=24, bound=8):
             ctx.fail("discovery ran one child at a time (peak %d): the bound is not exercised" % peak)
         ctx.notes["peak"] = peak
 
-    scenario("a6-bound-of-live-children", setup=setup,
-             calls=[Call([b"--timeout=0", b"s07"], tools=age(decrypt=every({"do": "delay_pass", "ms": 150})))],
-             expect=expect, sides=PORT, tags=("A6",))
+    def calls(ctx):
+        tool = ctx.script("age-noting-its-end", AGE_NOTING_ITS_END % (ctx.tools.real_age(), ctx.path("sub", "holding")))
+        return [Call([b"--timeout=0", b"s07"], tools=age(decrypt=every({"do": "delay_pass", "ms": 150, "real": tool})))]
+
+    scenario("a6-bound-of-live-children", setup=setup, calls=calls, expect=expect, sides=PORT, tags=("A6",))
 
 
 a6_bound()

@@ -76,6 +76,12 @@ class Ctx:
             f.write(data)
         os.chmod(path, mode)
 
+    def script(self, name: str, body: str) -> str:
+        """An executable Python script beside the substitutes, for an action's "real" tool."""
+        path = self.path("sub", name)
+        self.write(path, ("#!%s -I\n%s" % (self.tools.python, body)).encode(), mode=0o700)
+        return path
+
     def secret(self, name: bytes, value: bytes, token: str, ident: fixtures.Identity | None = None,
                store=None, armor=False, raw_payload: bytes | None = None) -> str:
         """Write secrets/secret.<token>.age holding name LF value (or raw_payload)."""
@@ -242,9 +248,8 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
     if "procsig" in rec:
         view["procsig"] = rec["procsig"]
     if view["tool"] in ("age", "age-keygen"):
-        # Lifetimes of age children (A6's bound); E3 does not compare age children.
-        oc0 = rec.get("outcome", {})
-        view["t_start"], view["t_end"] = oc0.get("t_start"), oc0.get("t_end")
+        # The process id and the start of age children (A6's bound); E3 does not compare age children.
+        view["pid"], view["t_start"] = rec["pid"], rec.get("outcome", {}).get("t_start")
     oc = rec.get("outcome", {})
     for k in ("role", "in_len", "in_sha256", "out_len", "out_sha256", "exit", "lines_hex", "chosen_hex", "call", "step"):
         if k in oc:

@@ -134,6 +134,48 @@ for label, argv, stdin, tool, prefix in HELD:
                  calls=calls, expect=expect, sides=PORT, tags=("C2", "A7", "lifetime"))
 
 
+# ------------------------------------------------------------ a signal while the real tool runs behind its substitute
+
+# The process the program started must be the tool itself, not a parent of it: the program ends its
+# children by process id, and a tool that was a grandchild would outlive it. The tool is held alive (a
+# script takes its place, which ends by itself after 20 s), so that nothing depends on the machine's speed.
+HELD_TOOL = """import os, signal, time
+%s
+open(os.path.join(%r, "real.%%d" %% os.getpid()), "w").close()
+time.sleep(20)
+"""
+
+
+def real_age_held(label, prelude):
+    def calls(ctx):
+        holding = ctx.path("sub", "holding")
+        tool = ctx.script("held-age", HELD_TOOL % (prelude, holding))
+
+        def all_held(pid):
+            return len([n for n in os.listdir(holding) if n.startswith("real.")]) == 2
+
+        def parents(pid):
+            held = [int(n[5:]) for n in os.listdir(holding) if n.startswith("real.")]
+            ctx.notes["held"] = sorted(held)
+            ctx.notes["children"] = sorted(procs.children(pid))
+
+        return [Call([b"--timeout=0", b"alpha"], tools=age_held(real=tool),
+                     steps=[Step("until", all_held, timeout=20), Step("call_pid", parents), Step("signal", int(signal.SIGTERM))])]
+
+    def expect(ctx, obs):
+        clean_end(ctx, obs[0], signal.SIGTERM)
+        E.unchanged(ctx, obs[0])
+        if not ctx.notes.get("held") or ctx.notes["held"] != ctx.notes["children"]:
+            ctx.fail("the tools at work %r are not the program's children %r" % (ctx.notes.get("held"), ctx.notes.get("children")))
+
+    scenario("lt-signal-real-age-held-%s" % label, setup=lambda ctx: ctx.standard_store(), calls=calls, expect=expect,
+             sides=PORT, tags=("C2", "A7", "lifetime"))
+
+
+real_age_held("ends-on-sigterm", "")
+real_age_held("needs-sigkill", "signal.signal(signal.SIGTERM, signal.SIG_IGN)")
+
+
 # ------------------------------------------------------------ a signal at the very start
 
 # D18: a SIGINT while GHC's runtime is still

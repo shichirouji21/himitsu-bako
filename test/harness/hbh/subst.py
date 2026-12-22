@@ -4,15 +4,21 @@ Invocation: python -I -B subst.py <record path> <script path> <args...>
 
 The substitute's directory layout is <sub>/bin/<tool>; its configuration is
 <sub>/config.json; the substitute clipboard is <sub>/clipboard. A substitute
-that receives a secret or a key records a digest and a length, never the bytes;
+that reads a secret or a key records a digest and a length, never the bytes;
 only the substitute clipboard holds a value. Outcomes go to <record>.out.
+
+A substitute has no child, with the exception of the background processes that
+some clipboard actions start on purpose. In particular the substitute of age
+becomes the real tool by exec: the process that the program started, and that
+the program ends by its id, is then the tool itself, as it is for a user. A
+substitute that started the tool as a child and was ended by a signal would
+leave that child behind, and the accounting would count it against the program.
 """
 
 import hashlib
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 
@@ -31,9 +37,9 @@ def main():
     out = {"tool": tool}
 
     inherited = read_record(record)
-    # Python changed SIGINT and SIGPIPE at start-up: give them back what was inherited,
-    # so that the substitute dies of these signals the way a real tool would.
-    for signum in (signal.SIGINT, signal.SIGPIPE):
+    # Python changed these at start-up: give them back what was inherited, so that the
+    # substitute, or the real tool it becomes, meets these signals the way a real tool would.
+    for signum in (signal.SIGINT, signal.SIGPIPE, signal.SIGXFSZ):
         signal.signal(signum, signal.SIG_IGN if inherited["sig"].get(int(signum)) == "ign" else signal.SIG_DFL)
 
     config = load_json(os.path.join(sub, "config.json"), {})
@@ -89,7 +95,7 @@ def main():
     if tool == "hb-stub":
         finish(0)
     if tool in ("age", "age-keygen"):
-        run_age(config, tool, args, action, inherited, finish)
+        run_age(config, tool, step, args, action, inherited, finish, lambda **extra: write_out(record, dict(out, **extra)))
     if tool == "fzf":
         run_fzf(action, finish)
     role = clipboard_role(tool, args)
@@ -183,11 +189,20 @@ def run_fzf(action, finish):
     finish(0, chosen_hex=chosen.hex(), **info)
 
 
-def run_age(config, tool, args, action, inherited, finish):
-    real = config.get("real_" + tool.replace("-", "_"))
-    data = sys.stdin.buffer.read()
-    info = {"in_len": len(data), "in_sha256": sha(data)}
+def run_age(config, tool, step, args, action, inherited, finish, note):
+    """Answer as configured, or become the real tool (see the module's text).
+
+    The outcome is noted before the exec, since nothing of the substitute is left
+    afterwards: when it started, when it handed over (t_exec), and for a key the digest
+    of what it read. The tool's end, status and output are the program's to observe. A
+    payload to encrypt is left on stdin, unread, for the tool. An action's "real" names
+    another program to become (a scenario that holds the tool, or notes its end)."""
     kind = action.get("do", "pass")
+    alter = kind == "exit0_other_payload" and step == "encrypt"
+    info, data = {}, None
+    if kind in ("exit", "exit0_garbage") or alter or step in ("decrypt", "verify", "recipient"):
+        data = sys.stdin.buffer.read()
+        info = {"in_len": len(data), "in_sha256": sha(data)}
     if kind == "exit":
         finish(action["code"], **info)
     if kind == "exit0_garbage":
@@ -195,24 +210,32 @@ def run_age(config, tool, args, action, inherited, finish):
         finish(0, **info)
     if kind == "delay_pass":
         time.sleep(action["ms"] / 1000.0)
-    if kind == "exit0_other_payload" and b"-e" in args and data:
+    if alter and data:
         data = data[:-1]
         info["altered"] = True
+    real = action.get("real") or config.get("real_" + tool.replace("-", "_"))
     if not real:
         finish(127, error="no real tool configured", **info)
     env = dict(item.split(b"=", 1) for item in inherited["env"] if b"=" in item)
-    proc = subprocess.run([real] + args, input=data, stdout=subprocess.PIPE, env=env)
-    sys.stdout.buffer.write(proc.stdout)
-    sys.stdout.flush()
-    if proc.returncode < 0:
-        write_out(record_path_of(), dict(info, passthrough_signal=-proc.returncode))
-        signal.signal(-proc.returncode, signal.SIG_DFL)
-        os.kill(os.getpid(), -proc.returncode)
-    finish(proc.returncode, out_len=len(proc.stdout), out_sha256=sha(proc.stdout), **info)
+    try:
+        if data is not None:
+            give_back(data)
+        note(t_start=T_START, t_exec=time.time(), **info)
+        os.execve(real, [real] + args, env)
+    except OSError as e:
+        finish(127, error="cannot become the real tool: %s" % e, **info)
 
 
-def record_path_of():
-    return sys.argv[1]
+def give_back(data):
+    """Make `data` the standard input again, through a pipe that takes it whole: nobody
+    reads it before the exec. A key line fits by far; what does not fit is refused."""
+    r, w = os.pipe()
+    os.set_blocking(w, False)
+    if os.write(w, data) != len(data):
+        raise OSError("%d bytes do not fit in a pipe" % len(data))
+    os.close(w)
+    os.dup2(r, 0)
+    os.close(r)
 
 
 def do_hold(sub, label, call, out, record):
