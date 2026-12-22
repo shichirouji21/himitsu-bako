@@ -136,8 +136,9 @@ def main():
     sweeps = {r.scenario: r.observations[0]["exit_sweep"] for r in results
               if r.observations and "exit_sweep" in r.observations[0]}
     for name, c in sorted(sweeps.items()):
-        print("exit sweep %-26s by the signal %3d, at the exit %3d, after the end %3d; still caught when sent %3d (machine %s)"
-              % (name, c["by-signal"], c["at-exit"], c["ended-before"], c["caught-at-send"], MACHINE))
+        exiting = sum(1 for _, action in c["at_exit_cases"] if action == "exiting")
+        print("exit sweep %-26s by the signal %3d, at the exit %3d (%d default, %d exiting), after the end %3d; still caught when sent %3d (machine %s)"
+              % (name, c["by-signal"], c["at-exit"], c["at-exit"] - exiting, exiting, c["ended-before"], c["caught-at-send"], MACHINE))
     for r in results:
         if r.observations and "startup_outcomes" in r.observations[0]:
             c = r.observations[0]["startup_outcomes"]
@@ -175,8 +176,8 @@ def l4_spread(outcomes) -> int:
     for name, stage, aim in sorted(rows):
         print("series %-16s %-18s %s" % (name, stage, aim))
     print("series spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
-    at_exit = sorted(r.scenario for r in outcomes for o in r.observations if o.get("at_exit"))
-    print(("series: %d signals met the instant of the exit (alive, default action, status 0) %s" % (len(at_exit), " ".join(at_exit))).rstrip())
+    at_exit = sorted("%s:%s" % (r.scenario, o["at_exit"]) for r in outcomes for o in r.observations if o.get("at_exit"))
+    print(("series: %d signals met the instant of the exit (alive, default action or exiting, status 0) %s" % (len(at_exit), " ".join(at_exit))).rstrip())
     by_second = sorted(r.scenario for r in outcomes for o in r.observations if o.get("by_second"))
     print(("series: %d commands ended by the second of two signals, the first still pending %s" % (len(by_second), " ".join(by_second))).rstrip())
     whole = len({r.scenario for r in outcomes if r.scenario.startswith("lt-random-")}) == lifetime.CASES

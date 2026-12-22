@@ -10,7 +10,6 @@ kind of child is held; a seeded random series of saves and reveals over 24
 records with one or two signals at random delays."""
 
 import json
-import json
 import os
 import random
 import re
@@ -279,9 +278,9 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
     still alive and what it had been told to do with the signal. Each run is
     "by-signal" (alive, ended by the signal), "ended-before" (already ended,
     status 0) or "at-exit": alive, the signal at its default action, yet
-    status 0, which only a process that is already exiting can do. SIGKILL,
-    which nothing can catch, is swept beside the three and shows how often
-    that instant is met. Any other signal that a live command survives was
+    status 0, which only a process that is already exiting can do (macOS
+    says "exiting" itself). SIGKILL, which nothing can catch, is swept beside
+    the three and shows how often that instant is met. Any other signal that a live command survives was
     dropped, and fails the sweep. The delay is only aimed (a busy machine
     adds milliseconds), so nothing is judged by it."""
     def release_then_signal(ctx, k):
@@ -317,9 +316,9 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
             elif alive is not None and o["status"] == ["exit", 0] and o["stderr"] == b"":
                 if not alive:
                     counts["ended-before"] += 1
-                elif action == "default":
+                elif action in ("default", "exiting"):
                     counts["at-exit"] += 1
-                    at_exit.append(round(k * step_s * 1000, 2))
+                    at_exit.append([round(k * step_s * 1000, 2), action])
                 else:
                     lost.append("%s, aimed at %.2f ms" % (action or "state not readable", k * step_s * 1000))
             else:
@@ -330,7 +329,7 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
             ctx.fail("the sweep did not reach both sides of the exit: %r" % counts)
         if lost:
             ctx.fail("signals lost before the exit: %d, each with the signal's state when it was sent: %s" % (len(lost), "; ".join(lost[:12])))
-        obs[0]["exit_sweep"] = dict(counts, at_exit_ms=at_exit)
+        obs[0]["exit_sweep"] = dict(counts, at_exit_cases=at_exit)
 
     scenario("lt-exit-sweep-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(), calls=calls,
              expect=expect, sides=PORT, tags=("C2", "lifetime", "serial"))
@@ -363,6 +362,13 @@ def disposition_reading():
         finally:
             signal.signal(sig, old)
         seen.append((None, procs.disposition(1 << 23, int(sig))))  # above every system's highest process id
+        if procs.IS_DARWIN:
+            ended = subprocess.Popen([ctx.tools.python, "-I", "-c", ""])  # ended, not yet collected
+            limit = time.monotonic() + 30
+            while procs.alive(ended.pid) and time.monotonic() < limit:
+                time.sleep(0.005)
+            seen.append(("exiting", procs.disposition(ended.pid, int(sig))))
+            ended.wait(timeout=30)
         child = subprocess.Popen([ctx.tools.python, "-I", "-c", blocks], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             child.stdout.readline()
@@ -493,13 +499,13 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     # (docs/maintainer.md), and the kernel ends any process by such a signal unless it is already
     # exiting. A SIGKILL, which nothing can catch, is lost in that instant as often (the exit sweeps).
     # Only a reading that says "default" counts, and it stays true until the signal is sent: the
-    # command gives the signals back once and never installs a handler again. A signal that was still
-    # caught, was ignored or blocked, or whose state could not be read, and that did not end the
-    # command, is a lost one.
+    # command gives the signals back once and never installs a handler again. On macOS the kernel can
+    # also say outright that the process is "exiting". A signal that was still caught, was ignored or
+    # blocked, or whose state could not be read, and that did not end the command, is a lost one.
     if ctx.notes.get("alive_at_send") and o["status"] == ["exit", 0]:
         printed_all = o["stderr"] == normal or (warning_ok and NOT_STARTED_LINE.fullmatch(o["stderr"]) is not None)
-        if ctx.notes.get("disposition_at_send") == "default" and printed_all:
-            o["at_exit"] = True
+        if ctx.notes.get("disposition_at_send") in ("default", "exiting") and printed_all:
+            o["at_exit"] = ctx.notes["disposition_at_send"]
         else:
             ctx.fail("the process was alive when the signal was sent, yet it ended with status 0 (a swallowed signal; "
                      "%s when it was sent, output %s)" % (ctx.notes.get("disposition_at_send") or "its state could not be read",
@@ -507,16 +513,18 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     if ctx.notes.get("alive_at_send") is False and o["status"] != ["exit", 0]:
         ctx.fail("the process had already ended when the signal was sent, yet its status is %r" % o["status"])
     E.stdout(ctx, o, b"")
-    # Two different signals within one wait for the disk (C2): the kernel holds the first until the wait is
-    # over and hands both over together, so the command can end by the second. Counted apart, and only
-    # when the kernel still listed the first as pending when the second was sent.
-    # Whatever else holds the first signal back, or no reading (macOS has none), leaves this a failure.
+    # Two different signals pending at the same time (C2): the kernel hands both over together, and the
+    # command can end by the second. Counted apart, and only when the command caught the first signal when
+    # it was sent and the kernel still listed it as pending when the second was sent. A first signal that
+    # was blocked or ignored, or any missing reading (macOS tells nothing pending), leaves this a failure.
     second = ctx.notes.get("second")
-    if second != ctx.notes["first"] and o["status"] == ["signal", second] and ctx.notes.get("first_pending_at_second") is True:
+    if (second != ctx.notes["first"] and o["status"] == ["signal", second]
+            and ctx.notes.get("disposition_at_send") == "caught" and ctx.notes.get("first_pending_at_second") is True):
         o["by_second"] = True
     elif o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
-        ctx.fail("status %r: neither a normal end nor the first signal %s (still pending when the second was sent: %s)"
-                 % (o["status"], ctx.notes["first"], ctx.notes.get("first_pending_at_second", "no reading")))
+        ctx.fail("status %r: neither a normal end nor the first signal %s (%s when it was sent; still pending when the second was sent: %s)"
+                 % (o["status"], ctx.notes["first"], ctx.notes.get("disposition_at_send") or "state not read",
+                    ctx.notes.get("first_pending_at_second", "no reading")))
     if not normal.startswith(o["stderr"]) and not (warning_ok and o["stderr"].startswith(NOT_SCHEDULED)):
         ctx.fail("stderr %r is not a prefix of the normal output %r" % (o["stderr"], normal))
     got = recovered_set(o)

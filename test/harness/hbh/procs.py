@@ -237,17 +237,21 @@ def alive(pid: int) -> bool:
 
 def disposition(pid: int, signum: int) -> str | None:
     """What the kernel does with this signal for the process now: "default" (its default action),
-    "caught", "ignored" or, where it can be read (Linux), "blocked" by the main thread. None when it
-    cannot be read. The scenario lt-disposition-reading shows it right on known states."""
+    "caught", "ignored" or, where it can be read (Linux), "blocked" by the main thread. On macOS
+    "exiting" when the kernel is already ending the process: it says so with a flag, and then marks
+    every signal ignored, which must not be taken for the program's doing. None when the state cannot
+    be read. The scenario lt-disposition-reading shows the answers right on known states."""
     bit = 1 << (signum - 1)
     if IS_DARWIN:
-        # struct kinfo_proc begins with extern_proc: p_pid at 40, p_sigignore at 232, p_sigcatch at 236.
+        # struct kinfo_proc begins with extern_proc: p_flag at 32, p_pid at 40, p_sigignore at 232, p_sigcatch at 236.
         buf = ctypes.create_string_buffer(648)
         size = ctypes.c_size_t(648)
         mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
         if _darwin_libc().sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value != 648 \
                 or struct.unpack_from("i", buf.raw, 40)[0] != pid:
             return None
+        if struct.unpack_from("I", buf.raw, 32)[0] & 0x2000:  # P_WEXIT
+            return "exiting"
         ignored, caught = struct.unpack_from("II", buf.raw, 232)
         blocked = 0
     else:
