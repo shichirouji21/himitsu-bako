@@ -28,13 +28,14 @@ lands, files left after SIGKILL, and the others there).
   status 0. SIGINT, SIGTERM or SIGHUP ends the command by that same signal with no further output. The
   exceptions: D17 and D18; while the command waits for the disk to confirm a write (the synchronisation of W1 and
   W2, so in a save and in a rename), a signal is handed over only when that wait ends, and when two different
-  signals arrive within one such wait the command ends by a signal it was sent, not necessarily the first (measured
-  for a save on Linux; `docs/maintainer.md`, known limitations); and at the command's own end, after its final text, a signal caught but not handed to
-  its handler within the final 5 ms wait is lost, and during that wait a later, different signal can end the
-  process before the first one's handler does, so that the process ends by a signal it was sent but not
-  necessarily the first (`docs/maintainer.md`, the command's own end). A signal caught while the command is
-  already ending and still stopping a child can be followed by the one line the command had decided to print; the
-  process still ends by the signal (a matter of timing: 1.1.0 too can print its text and then end by a signal).
+  signals arrive within one such wait the command ends by a signal it was sent, not necessarily the first
+  (measured for a save on Linux; `docs/maintainer.md`, known limitations); and at the command's own end, after its
+  final text, a signal caught but not handed to its handler within the final 5 ms wait is lost, and during that
+  wait a later, different signal can end the process before the first one's handler does, so that the process ends
+  by a signal it was sent but not necessarily the first (`docs/maintainer.md`, the command's own end). A signal
+  caught while the command is already ending and still stopping a child can be followed by the one line the
+  command had decided to print; the process still ends by the signal (a matter of timing: 1.1.0 too can print its
+  text and then end by a signal).
 - **C3** Messages are reproduced byte for byte: every text authored in the baseline's own source, prompts
   without a newline included; the Go `flag` package's error lines followed by the usage and the `Error:` line;
   `exit status N` for a failed clipboard tool; `open <path>: no such file or directory` or `permission denied`
