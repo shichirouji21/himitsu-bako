@@ -1,76 +1,95 @@
 # Portable release archives
 
-`.github/workflows/release-binaries.yml` builds, for an existing release tag, four archives that
-mise's github backend installs without anything else (`mise use -g github:shichirouji21/himitsu-bako`):
+`.github/workflows/release-binaries.yml` builds one archive per platform that runs without anything else
+being installed:
 
 | Archive | Runner | Program | Bundled tools |
 | --- | --- | --- | --- |
-| `himitsu-bako-vX.Y.Z-macos-arm64.tar.gz` | `macos-15` | GHC build, system libraries only | age, age-keygen, fzf |
-| `himitsu-bako-vX.Y.Z-macos-x64.tar.gz` | `macos-15-intel` | GHC build, system libraries only | age, age-keygen, fzf |
+| `himitsu-bako-vX.Y.Z-macos-arm64.tar.gz` | `macos-15` | links libraries of macOS only | age, age-keygen, fzf |
+| `himitsu-bako-vX.Y.Z-macos-x64.tar.gz` | `macos-15-intel` | links libraries of macOS only | age, age-keygen, fzf |
 | `himitsu-bako-vX.Y.Z-linux-arm64.tar.gz` | `ubuntu-24.04-arm` | static (musl) | age, age-keygen, fzf, wl-copy, wl-paste, xclip |
 | `himitsu-bako-vX.Y.Z-linux-x64.tar.gz` | `ubuntu-24.04` | static (musl) | age, age-keygen, fzf, wl-copy, wl-paste, xclip |
 
-plus `SHA256SUMS` over the four. Each archive unpacks to:
+`SHA256SUMS` covers the four. Each archive unpacks to:
 
 ```text
 bin/himitsu-bako                      launcher: puts tools/ ahead of PATH, runs the program
 libexec/himitsu-bako/himitsu-bako     the program
 libexec/himitsu-bako/tools/           the bundled tools
-licenses/                             NOTICE.md, COMPONENTS.tsv, BUILD-INFO.txt, licence texts, sources
+licenses/                             NOTICE.md, BUILD-INFO.txt, OBSERVED.tsv, COMPONENTS.tsv, licence texts, sources/
 ```
 
-The launcher does what the Nix package's wrapper does: the program finds its tools on PATH, so the
-bundled ones come first, and the clipboard cleaner, which is the program started again, inherits that
-PATH. macOS supplies `pbcopy` and `pbpaste`; on Linux the bundled `wl-copy` runs the system's `cat`,
-as it does everywhere. A display server (X11 or Wayland) is the user's, as always.
+## How they are built, and why this way
 
-Supported systems: macOS 12 or later (age 1.3.1's own minimum), on Apple silicon or Intel; any Linux
-on arm64 or x86-64 (the executables are static and need no C library).
+- **The same compiler everywhere.** GHC and cabal-install are the official binary distributions, by checksum. The
+  program needs only libraries that come with GHC, so it is built before any package index exists.
+- **Linux is static.** The program, xclip and wl-clipboard are linked against musl in an Alpine container named by
+  digest. One archive per architecture then serves glibc and musl systems, and nothing of the build machine can
+  get in. Shared libraries in the archive would need one archive per C library, which the four names do not
+  allow. A bundled loader does not work here: the clipboard cleaner is the program started again by the path that
+  the system reports for it, and that would be the loader's. A static build from Nix leaves `/nix/store` paths in
+  the X11 libraries.
+- **age and fzf are the upstream executables**, by checksum.
+- **A launcher sets PATH.** The program looks its tools up on PATH, as with the Nix package, whose wrapper does the
+  same. The cleaner inherits it. PATH cannot express a directory with `:` in its name, so the launcher refuses to
+  run from one. macOS brings `pbcopy` and `pbpaste`; on Linux the bundled `wl-copy` runs the system's `cat`.
+- **Notices are observed, not listed.** `components.py` reads what is inside each executable from the linker's map or,
+  for an upstream executable, from the record its compiler wrote into it. The build fails when a component has no
+  notice, when a notice names something that is not inside, and when a library in one of the GPL tools has no source
+  in the archive. GMP's source is there too (LGPL). The compiler's runtime library is covered by its exception. The
+  texts and sources of Alpine's libraries come from Alpine's own recipes at the commit of the installed package.
+  This is an engineering reading of the licences, not legal advice.
 
-## Scripts
+The macOS executables are built for macOS 12, which is age's own minimum, and that minimum is checked in each file;
+they are run on macOS 15. They are signed ad hoc and not notarized. The Linux archives are run on Ubuntu 24.04 and,
+without a clipboard, in the containers that `pins.sh` lists.
+
+## How they are verified
+
+Each platform's job packs the archive first and verifies what it unpacks from it, so the file that was checked is the
+file whose checksum is published:
+
+1. `verify-installed.sh`: layout, modes, architecture, linkage, components, forbidden paths, versions, relocation
+   (`checks.py`), and the everyday workflows through the launcher (`e2e.py`) in an environment built from nothing, with
+   decoys for every bundled tool on PATH and a real clipboard: the pasteboard on macOS, a private Xvfb with xclip and a
+   private headless sway with wl-clipboard on Linux.
+2. On Linux, `other-linux.sh` in each of the containers.
+3. The source's black-box suite and its smoke checklist, with the bundled tools (`blackbox.sh`,
+   `test/smoke/check.py`). On Linux the suite is told that the program is linked against musl, whose words for some
+   system errors differ.
+
+The suite runs once, whole, and nothing that fails is run again to get a pass. What remains of timing control: the
+suite runs with one job per CPU beyond the first, at most four, because some scenarios aim a signal at a moment
+measured on the machine and an overloaded machine would distort it; those scenarios run one at a time; and the
+end-to-end test waits for what it expects to see, up to a limit, not for a fixed time.
+
+The checks are checked too: `selftest.py` plants faults that need no archive and runs first in every run;
+`controls.sh` plants faults in copies of each platform's real archive, and every check must name its fault.
+
+## Files
 
 | File | Role |
 | --- | --- |
-| `package-release-asset.sh` | Template adapter: builds one archive tree natively. |
-| `verify-release-asset.sh` | Template adapter: verifies a staged tree before it is archived. |
-| `verify-mise-install.sh` | Template adapter: verifies a real mise installation after upload. |
-| `release/pins.sh` | Every external input: versions, URLs, SHA-256 or Git commits. |
-| `release/build-haskell.sh` | GHC and cabal-install from their official binary distributions; builds the program from the tag's source with only the libraries that come with GHC, runs the unit tests, collects the Haskell licences. |
-| `release/build-linux.sh` | Inside the pinned Alpine container: the program (static), libXau and libXt (Alpine has no static copies), xclip and wl-clipboard from their pinned sources, and the licence texts and copyleft sources of every Alpine library that was linked in. |
-| `release/launcher.sh` | `bin/himitsu-bako`. |
-| `release/checks.py` | Layout, modes, architecture, linkage, forbidden paths, versions, relocation, licences. |
-| `release/e2e.py` | Workflows through the launcher in an environment built from nothing, with decoys for every bundled tool name on PATH; real clipboards (macOS pasteboard; Linux: private Xvfb with xclip, private headless sway with wl-clipboard). |
+| `../package-release-asset.sh` | Builds one archive tree natively. |
+| `../verify-release-asset.sh` | Verifies an unpacked archive with its source at hand. |
+| `../verify-mise-install.sh` | Verifies what mise installed. |
+| `pins.sh` | Every external input: versions, URLs, checksums, commits. |
+| `build-haskell.sh`, `build-linux.sh` | The program; everything that is compiled for Linux, and its notices. |
+| `launcher.sh` | `bin/himitsu-bako`. |
+| `archive.sh` | Packs a tree, unpacks an archive after checking it. |
+| `components.py`, `checks.py`, `e2e.py`, `verify-installed.sh`, `other-linux.sh`, `blackbox.sh`, `selftest.py`, `controls.sh` | The checks above. |
+| `release.py` | Finds the draft release, attaches the files, compares them after a new download. |
+| `lib.sh` | Downloads, notices. |
 
-`verify-release-asset.sh` also runs the release's own black-box suite (`test/harness`, class S) and smoke checklist (`test/smoke/check.py`, class S) against the bundled program
-with the bundled age and fzf. The smoke checklist needs bash 4 or later (`HB_SMOKE_BASH`; the macOS
-runners install one for the test).
+To change an input, change its lines in `pins.sh` and let the pull request build. The versions follow the pinned
+nixpkgs where the Nix package has the same component.
 
-The black-box suite runs once, whole, and a failed scenario fails the build; nothing is run again to
-get a pass. It runs with one job per CPU beyond the first, at most four, because some of its scenarios
-aim a signal at a moment measured on the machine, which an overloaded one would distort; the suite
-itself runs those scenarios one at a time.
-
-## Running it
-
-- Every pull request to `master` runs every build and verification for its own head commit, as a
-  candidate for the version that commit declares, with nothing uploaded to a release.
-- `gh workflow run release-binaries.yml --ref master -f release_tag=vX.Y.Z` does the same for a chosen
-  tag; `-f upload_to_release=true` then attaches the verified archives and `SHA256SUMS` to that
-  release (refusing an immutable release or any existing asset name, never overwriting), downloads
-  them again to compare, and installs the release with mise on all four platforms.
-
-Locally, on a Mac (no Linux build without Docker):
+Locally, on a Mac:
 
 ```bash
-SOURCE_SHA=$(git -C SRC rev-parse HEAD) PACKAGE_WORK_DIR=/some/cache \
-  bash .github/scripts/package-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
+SOURCE_SHA=$(git -C SRC rev-parse HEAD) bash .github/scripts/package-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
 bash .github/scripts/verify-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
 ```
 
-SRC must be a clean checkout whose Cabal file declares X.Y.Z. Outside CI the end-to-end test keeps the real pasteboard
-alone and uses a file in its place (`HB_E2E_BACKENDS=macos` uses the real one).
-
-## Updating an input
-
-Change its lines in `release/pins.sh` (version, URL and checksum together) and let the pull request's
-builds run. The versions follow the pinned nixpkgs where the Nix package has the same component.
+SRC is a clean checkout that declares X.Y.Z. Outside CI the end-to-end test leaves the real pasteboard alone and uses a
+file in its place. The Linux build needs Docker and a Linux machine.

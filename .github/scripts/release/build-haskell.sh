@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds the himitsu-bako executable from a source tree with the pinned
-# official GHC and cabal-install distributions, runs the unit tests, and
-# collects the licences of the Haskell libraries linked into it.
+# official GHC and cabal-install distributions and runs the unit tests.
 #
-#   build-haskell.sh SOURCE_DIR WORK_DIR PLATFORM OUT_EXE LICENSE_DIR
+#   build-haskell.sh SOURCE_DIR WORK_DIR PLATFORM OUT_EXE LINK_MAP
+#
+# LINK_MAP is written by the linker: everything that went into the executable.
+# WORK_DIR/owners.tsv says what GHC's files in it belong to (components.py).
 #
 # PLATFORM is macos_arm64, macos_x64, linux_arm64 or linux_x64 and must be
 # the machine this runs on (Linux: inside the Alpine build container). On
@@ -22,17 +24,20 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib.sh
 . "$here/lib.sh"
 
-[[ $# -eq 5 ]] || die "usage: build-haskell.sh SOURCE_DIR WORK_DIR PLATFORM OUT_EXE LICENSE_DIR"
+[[ $# -eq 5 ]] || die "usage: build-haskell.sh SOURCE_DIR WORK_DIR PLATFORM OUT_EXE LINK_MAP"
 source_dir=$(cd "$1" && pwd)
 work=$2
 platform=$3
 out_exe=$4
-license_dir=$5
+link_map=$5
 
 host=$(host_platform)
 [[ $host == "$platform" ]] || die "build-haskell: asked for $platform on a $host machine (native builds only)"
-mkdir -p "$work" "$license_dir" "$(dirname "$out_exe")"
-work=$(cd "$work" && pwd)
+mkdir -p "$work" "$(dirname "$out_exe")" "$(dirname "$link_map")"
+work=$(cd "$work" && pwd -P)
+# The compiler links one object of its own from here.
+export TMPDIR=$work/tmp
+mkdir -p "$TMPDIR"
 
 ghc_asset=$(pin GHC_ASSET "$platform")
 ghc_sha=$(pin GHC_SHA256 "$platform")
@@ -80,15 +85,20 @@ common=(--with-compiler="$ghc" --disable-benchmarks "${installed[@]}")
 
 # ---------------------------------------------------------------- executable
 release=(exe:himitsu-bako --offline --disable-tests "${common[@]}" --builddir="$work/dist-release")
-linkage="system libraries only"
 if [[ $platform == linux_* ]]; then
-  release+=(--enable-executable-static)
   linkage=static
+  # GNU ld names the map after what it links when it is given a directory.
+  release+=(--enable-executable-static "--ghc-options=-optl-Wl,-Map=$(dirname "$link_map")/")
+else
+  linkage="system libraries only"
+  release+=("--ghc-options=-optl-Wl,-map,$link_map")
 fi
+# From nothing each time: a build that finds its work done does not link, and leaves no map.
+rm -rf "$work/dist-release" "$link_map"
 log "building the executable (GHC $GHC_VERSION, cabal-install $CABAL_VERSION, $linkage)"
 (cd "$source_dir" && "$cabal" build "${release[@]}")
 built=$(cd "$source_dir" && "$cabal" list-bin "${release[@]}")
-[[ -x $built ]] || die "no executable at $built"
+[[ -x $built && -s $link_map ]] || die "no executable at $built, or no linker map at $link_map"
 cp "$built" "$out_exe"
 chmod 0755 "$out_exe"
 strip "$out_exe"
@@ -98,56 +108,15 @@ if [[ $platform == macos_arm64 ]]; then
   codesign --verify --strict "$out_exe"
 fi
 
-# Every library unit the executable's plan uses, with its version.
-python3 - "$work/dist-release/cache/plan.json" > "$work/haskell-units.txt" <<'EOF'
-import json, sys
-plan = json.load(open(sys.argv[1]))
-units = {u["id"]: u for u in plan["install-plan"]}
-seen, todo = set(), [u["id"] for u in plan["install-plan"] if u.get("component-name") == "exe:himitsu-bako"]
-while todo:
-    i = todo.pop()
-    if i in seen:
-        continue
-    seen.add(i)
-    u = units[i]
-    deps = list(u.get("depends", []))
-    for c in u.get("components", {}).values():
-        deps += c.get("depends", [])
-    todo += [d for d in deps if d in units]
-for i in sorted(seen):
-    u = units[i]
-    if u["type"] == "pre-existing":
-        print(u["pkg-name"], u["pkg-version"])
-EOF
-[[ -s $work/haskell-units.txt ]] || die "no library units found in the build plan"
-log "Haskell libraries linked: $(tr '\n' ' ' < "$work/haskell-units.txt")"
-
-# ---------------------------------------------------------------- licences
-docdir=$(find "$ghc_prefix/share/doc" -maxdepth 1 -type d -name "*-ghc-$GHC_VERSION" | head -n 1)
-[[ -n $docdir ]] || die "no library documentation directory in $ghc_prefix/share/doc"
-hs_lic=$license_dir/haskell
-mkdir -p "$hs_lic"
-while read -r name version; do
-  [[ $name == rts ]] && continue
-  f=$docdir/$name-$version/LICENSE
-  [[ -f $f ]] || die "no licence file for $name-$version at $f"
-  cp "$f" "$hs_lic/$name-$version.LICENSE"
-done < "$work/haskell-units.txt"
-# The compiler's licence covers its runtime system, linked into every program.
-cp "$docdir/ghc-$GHC_VERSION/LICENSE" "$hs_lic/ghc-$GHC_VERSION-runtime.LICENSE"
-cp "$source_dir/LICENSE" "$license_dir/himitsu-bako.LICENSE"
-cp "$work/haskell-units.txt" "$license_dir/haskell/LIBRARIES.txt"
-# Where the runtime system carries its own copy of libffi (GHC's Linux
-# distributions: the library Cffi), that copy's licence too.
-rts_libs=$("$ghc_prefix/bin/ghc-pkg-$GHC_VERSION" field rts hs-libraries --simple-output | tr '\n' ' ')
-log "runtime system libraries: $rts_libs"
-case " $rts_libs " in
-  *" Cffi "*)
-    fetch_notices "$GHC_LIBFFI_NOTICES" "$license_dir/libffi-ghc"
-    notice "libffi (in GHC's runtime system)" "$GHC_LIBFFI_VERSION" "MIT" \
-      "GHC $GHC_VERSION's own copy (libffi-tarballs); licence in licenses/libffi-ghc"
-    ;;
-esac
+# What the files that a link may have taken belong to, for components.py: GHC's libraries, by the names
+# of their archives (libHSNAME-VERSION...a), and the libffi that the runtime system of GHC's Linux
+# distributions brings along (Cffi). "-" is the program's own code.
+{
+  printf '%s\t-\t-\n' "$source_dir/" "$work/dist-release/" "$TMPDIR/"
+  find "$ghc_prefix/lib" -name 'libHS*.a' \
+    | sed -nE 's|^(.*/libHS([A-Za-z][A-Za-z0-9-]*)-([0-9]+(\.[0-9]+)*)[^/]*\.a)$|\1#\2#\3|p' | tr '#' '\t'
+  find "$ghc_prefix/lib" -name 'libCffi*.a' -exec printf '%s\tlibffi-ghc\t%s\n' {} "$GHC_LIBFFI_VERSION" \;
+} > "$work/owners.tsv"
 
 # ---------------------------------------------------------------- unit tests
 log "unit tests (Hackage snapshot $HACKAGE_INDEX_STATE)"

@@ -37,40 +37,25 @@ apk add --no-cache \
   libx11-dev libx11-static libxcb-dev libxcb-static libxdmcp-dev \
   libxmu-dev libxext-dev libxext-static libsm-dev libice-dev libice-static \
   libbsd-dev libbsd-static libmd-dev util-linux-dev util-linux-static \
-  meson wayland-dev wayland-static wayland-protocols \
+  meson wayland-dev wayland-static wayland-protocols abuild \
   > "$work/apk-add.log" 2>&1 || { tail -n 40 "$work/apk-add.log" >&2; die "apk add failed"; }
 
 libexec=$stage/libexec/himitsu-bako
 tools=$libexec/tools
 lic=$stage/licenses
-mkdir -p "$tools" "$lic/sources" "$work/build" "$work/traces"
-export NOTICE_FILE=$lic/COMPONENTS.tsv
+maps=$work/maps
+# Objects that the compiler makes for itself lie in the build directory, like the others.
+export TMPDIR=$work/build/tmp
+mkdir -p "$tools" "$lic/sources" "$TMPDIR" "$maps"
+export LICENCE_DIR=$lic
 
 # A writable copy of the source tree (the mount is read-only).
 rm -rf "$work/linux-source"
 cp -a "$source_in" "$work/linux-source"
 
 # ---------------------------------------------------------------- the program
-bash "$here/build-haskell.sh" "$work/linux-source" "$work/haskell" "$platform" "$libexec/himitsu-bako" "$lic"
-
-# The C libraries the program links: what GHC's packages (the runtime system
-# among them) name as extra libraries, found where the linker finds them.
-ghc_pkg=$work/haskell/ghc/bin/ghc-pkg-$GHC_VERSION
-: > "$work/traces/himitsu-bako.archives"
-for name in rts $(cut -d' ' -f1 "$work/haskell/haskell-units.txt"); do
-  libdirs=$("$ghc_pkg" field "$name" library-dirs --simple-output 2> /dev/null || true)
-  for l in $("$ghc_pkg" field "$name" extra-libraries --simple-output 2> /dev/null || true); do
-    for d in $libdirs /usr/lib /lib; do
-      if [[ -f $d/lib$l.a ]]; then echo "$d/lib$l.a" >> "$work/traces/himitsu-bako.archives"; break; fi
-    done
-  done
-done
-echo /usr/lib/libc.a >> "$work/traces/himitsu-bako.archives"
-gcc_dir=$(dirname "$(gcc -print-libgcc-file-name)")
-echo "$gcc_dir/libgcc.a" >> "$work/traces/himitsu-bako.archives"
-[[ -f $gcc_dir/libgcc_eh.a ]] && echo "$gcc_dir/libgcc_eh.a" >> "$work/traces/himitsu-bako.archives"
-log "runtime system: $("$ghc_pkg" field rts extra-libraries,hs-libraries --simple-output | tr '\n' ' ')"
-log "C archives of the program: $(sort -u "$work/traces/himitsu-bako.archives" | tr '\n' ' ')"
+# Every link below writes a map of what went into the executable to $maps.
+bash "$here/build-haskell.sh" "$work/linux-source" "$work/haskell" "$platform" "$libexec/himitsu-bako" "$maps/himitsu-bako.map"
 
 # ---------------------------------------------------------------- X11 libraries
 xprefix=$work/xprefix
@@ -91,7 +76,9 @@ build_xlib() { # name version url sha256 [configure args]
   )
   mkdir -p "$lic/$name"
   cp "$work/build/$name-$version/COPYING" "$lic/$name/COPYING"
-  notice "$name" "$version" "MIT" "$url"
+  mkdir -p "$lic/sources/$name"
+  cp "$work/downloads/$name-$version.tar.xz" "$lic/sources/$name/"
+  notice "$name" "$version" "MIT" "$url" "$name"
 }
 build_xlib libXau "$LIBXAU_VERSION" "$LIBXAU_URL" "$LIBXAU_SHA256"
 # libXt's compiled-in data paths are the usual system ones (as in Alpine's own
@@ -123,12 +110,11 @@ log "building xclip $XCLIP_VERSION (static)"
   ./configure CPPFLAGS="-I$xprefix/include" LDFLAGS="-L$xprefix/lib" > configure.log 2>&1 \
     || { tail -n 40 configure.log >&2; exit 1; }
   xlibs=$(pkg-config --static --libs xmu xt x11)
-  make xclip LDFLAGS="-static -L$xprefix/lib -Wl,--trace $xlibs" > make.log 2>&1 \
+  make xclip LDFLAGS="-static -L$xprefix/lib -Wl,-Map=$maps/xclip.map $xlibs" > make.log 2>&1 \
     || { tail -n 60 make.log >&2; exit 1; }
 )
-grep -oE '/[^ ()]+\.a' "$work/build/xclip/make.log" | sort -u > "$work/traces/xclip.archives"
 install -m 0755 "$work/build/xclip/xclip" "$tools/xclip"
-notice xclip "$XCLIP_VERSION" "GPL-2.0-or-later" "$XCLIP_GIT ($XCLIP_TAG, $XCLIP_COMMIT); source in licenses/sources/xclip"
+notice xclip "$XCLIP_VERSION" "GPL-2.0-or-later" "$XCLIP_GIT ($XCLIP_TAG, $XCLIP_COMMIT); source in licenses/sources/xclip" xclip
 
 # ---------------------------------------------------------------- wl-clipboard
 git_source "$work/build/wl-clipboard" "$WL_CLIPBOARD_GIT" "$WL_CLIPBOARD_TAG" "$WL_CLIPBOARD_COMMIT"
@@ -140,174 +126,115 @@ log "building wl-clipboard $WL_CLIPBOARD_VERSION (static)"
 (
   cd "$work/build/wl-clipboard"
   meson setup build --buildtype=release --prefer-static -Ddefault_library=static \
-    -Dc_link_args="-static -Wl,--trace" -Dzshcompletiondir=no -Dfishcompletiondir=no \
+    -Dc_link_args="-static -Wl,-Map=$maps/" -Dzshcompletiondir=no -Dfishcompletiondir=no \
     > meson-setup.log 2>&1 || { tail -n 60 meson-setup.log >&2; exit 1; }
   meson compile -C build -v > meson-compile.log 2>&1 || { tail -n 60 meson-compile.log >&2; exit 1; }
 )
-grep -oE '/[^ ()]+\.a' "$work/build/wl-clipboard/meson-compile.log" | sort -u > "$work/traces/wl-clipboard.archives"
 install -m 0755 "$work/build/wl-clipboard/build/src/wl-copy" "$tools/wl-copy"
 install -m 0755 "$work/build/wl-clipboard/build/src/wl-paste" "$tools/wl-paste"
-notice wl-clipboard "$WL_CLIPBOARD_VERSION" "GPL-3.0-or-later" "$WL_CLIPBOARD_GIT ($WL_CLIPBOARD_TAG, $WL_CLIPBOARD_COMMIT); source in licenses/sources/wl-clipboard"
+notice wl-clipboard "$WL_CLIPBOARD_VERSION" "GPL-3.0-or-later" "$WL_CLIPBOARD_GIT ($WL_CLIPBOARD_TAG, $WL_CLIPBOARD_COMMIT); source in licenses/sources/wl-clipboard" wl-clipboard
 
 strip "$tools/xclip" "$tools/wl-copy" "$tools/wl-paste"
 for f in "$libexec/himitsu-bako" "$tools/xclip" "$tools/wl-copy" "$tools/wl-paste"; do
-  if readelf -lW "$f" | grep -q 'INTERP' || readelf -dW "$f" | grep -q 'NEEDED'; then
+  if readelf -lW "$f" | grep 'INTERP' || readelf -dW "$f" | grep 'NEEDED'; then
     die "$f is not a static executable"
   fi
   log "static: $(file -b "$f")"
 done
 
-
-# ---------------------------------------------------------------- Alpine libraries
-# Each static archive that went into an executable belongs to an Alpine
-# package. Its licence texts come from that package's upstream source as the
-# package's build recipe names and checksums it (the APKBUILD at the aports
-# commit the installed package was built from); for copyleft packages the
-# source and Alpine's patches are shipped as well.
-archives_of() { # trace-file: the static archives it names, as real paths
-  local a
-  for a in $(sort -u "$1"); do
-    [[ -f $a ]] || continue
-    a=$(realpath "$a")
-    case $a in
-      "$xprefix"/* | /usr/* | /lib/*) echo "$a" ;;
-      "$work"/linux-source/* | "$work"/build/*) ;; # the tools' own objects
-      *) die "a linked archive no licence is collected for: $a" ;;
-    esac
-  done | sort -u
-}
-for t in "$work"/traces/*.archives; do
-  archives_of "$t" > "${t%.archives}.linked"
+# ---------------------------------------------------------------- what is inside, and its notices
+# Who owns each file a link may have taken: this build, GHC, or an Alpine package, named by the
+# package it was built from (its origin). gcc's part of an executable is its runtime library.
+apk_files=$work/apk-files.tsv # path, origin, version, aports commit, licence
+awk -F: -v OFS='\t' '
+  { value = substr($0, 3) }
+  $1 == "P" { dir = "" } $1 == "V" { version = value } $1 == "L" { licence = value }
+  $1 == "o" { origin = value } $1 == "c" { commit = value } $1 == "F" { dir = value }
+  $1 == "R" && value ~ /\.(a|o|xml)$/ { print "/" dir "/" value, origin, version, commit, licence }
+' /lib/apk/db/installed > "$apk_files"
+{
+  printf '%s\t-\t-\n' "$work/build/"
+  printf '%s\tlibXau\t%s\n' "$xprefix/lib/libXau.a" "$LIBXAU_VERSION"
+  printf '%s\tlibXt\t%s\n' "$xprefix/lib/libXt.a" "$LIBXT_VERSION"
+  cat "$work/haskell/owners.tsv"
+  awk -F'\t' -v OFS='\t' '{ print $1, ($2 == "gcc" ? "libgcc" : $2), $3 }' "$apk_files"
+} > "$work/owners.tsv"
+for exe in himitsu-bako xclip wl-copy wl-paste; do
+  python3 "$here/components.py" observe-map --executable "$exe" --map "$maps/$exe.map" --owners "$work/owners.tsv" \
+    >> "$lic/OBSERVED.tsv" || die "cannot tell what is inside $exe"
 done
-cat "$work"/traces/*.linked | grep -v "^$xprefix/" | sort -u > "$work/traces/system.archives" || true
-[[ -s $work/traces/system.archives ]] || die "no system archives found in the link traces"
-: > "$work/traces/origins"
-while read -r archive; do
-  pkg=$(apk info --who-owns "$archive" 2>/dev/null | sed -n 's/.* is owned by \(.*\)$/\1/p')
-  [[ -n $pkg ]] || die "no Alpine package owns $archive"
-  python3 - "$pkg" >> "$work/traces/origins" <<'EOF'
-import sys
-want = sys.argv[1]
-for block in open("/lib/apk/db/installed").read().split("\n\n"):
-    f = {}
-    for line in block.splitlines():
-        if len(line) > 2 and line[1] == ":":
-            f.setdefault(line[0], line[2:])
-    if f.get("P") and want == "%s-%s" % (f["P"], f["V"]):
-        print("%s %s %s" % (f["o"], f["V"], f["c"]))
-        break
-else:
-    sys.exit("not installed: " + want)
-EOF
-done < "$work/traces/system.archives"
-sort -u "$work/traces/origins" > "$work/traces/origins.sorted"
-log "Alpine packages linked in: $(cut -d' ' -f1 "$work/traces/origins.sorted" | tr '\n' ' ')"
+# wl-clipboard also has code inside that its build generates from protocol descriptions of the system.
+# The linker does not see where that came from; the build's log names each description.
+descriptions=$(grep -oE '/usr/share/[^ "]+\.xml' "$work/build/wl-clipboard/meson-compile.log" | sort -u)
+while read -r description; do
+  awk -F'\t' -v OFS='\t' -v f="$description" '$1 == f { print "wl-copy", $2, $3; print "wl-paste", $2, $3; found = 1 }
+    END { exit !found }' "$work/owners.tsv" >> "$lic/OBSERVED.tsv" || die "nothing owns $description"
+done <<< "$descriptions"
+printf 'xclip\txclip\t%s\nwl-copy\twl-clipboard\t%s\nwl-paste\twl-clipboard\t%s\n' \
+  "$XCLIP_VERSION" "$WL_CLIPBOARD_VERSION" "$WL_CLIPBOARD_VERSION" >> "$lic/OBSERVED.tsv"
 
-distfiles=https://distfiles.alpinelinux.org/distfiles/v$(cut -d. -f1,2 /etc/alpine-release)
-# download DEST CHECK URL...: the first URL whose content passes CHECK
-# ("recipe": an APKBUILD; otherwise a SHA-512). Some servers answer a robot
-# check with a page instead of the file: such an answer counts as a miss.
-download() {
-  local dest=$1 check=$2 u
-  shift 2
-  for u in "$@"; do
-    http_get "$u" "$dest" || continue
-    if [[ $check == recipe ]]; then
-      grep -q '^pkgname=' "$dest" && ! grep -qi '<html' "$dest" && return 0
-    else
-      [[ $(sha512sum "$dest" | cut -d' ' -f1) == "$check" ]] && return 0
-    fi
-    log "unexpected content from $u"
+haskell_notices "$work/haskell/ghc"
+ghc_carried "$work/haskell/downloads" "$work/ghc-carried"
+mkdir -p "$lic/libffi-ghc"
+cp "$work/ghc-carried/libffi-tarballs/LICENSE" "$lic/libffi-ghc/"
+notice libffi-ghc "$GHC_LIBFFI_VERSION" "MIT" "libffi as GHC $GHC_VERSION's runtime system brings it along" libffi-ghc
+
+# The recipe of an Alpine package is read from Alpine's own repository at the commit the package
+# was built from; git checks every object against that commit. abuild, Alpine's build tool, then
+# fetches the sources the recipe names and checks them against the recipe's checksums.
+# Alpine keeps a copy of every source file; abuild asks there first and the original server second.
+printf 'DISTFILES_MIRROR=https://distfiles.alpinelinux.org/distfiles/v%s\n' "$(cut -d. -f1,2 /etc/alpine-release)" >> /etc/abuild.conf
+aports=$work/aports.git
+git init --quiet --bare "$aports"
+git -C "$aports" remote add mirror https://github.com/alpinelinux/aports.git
+git -C "$aports" remote add alpine https://gitlab.alpinelinux.org/alpine/aports.git
+collect_alpine() { # origin version commit licence
+  local origin=$1 version=$2 commit=$3 licence=$4 remote section dir=$work/recipes/$1 packages top f where
+  for remote in mirror alpine; do
+    git -C "$aports" fetch --quiet --depth 1 --filter=tree:0 "$remote" "$commit" && break
   done
-  rm -f "$dest"
-  return 1
-}
-# A file of aports at a commit: Alpine's cgit, its GitLab, or the GitHub mirror.
-aports_get() { # dest check commit path
-  download "$1" "$2" "https://git.alpinelinux.org/aports/plain/$4?id=$3" \
-    "https://gitlab.alpinelinux.org/alpine/aports/-/raw/$3/$4" \
-    "https://raw.githubusercontent.com/alpinelinux/aports/$3/$4"
-}
-while read -r origin version commit; do
-  if [[ $origin == gcc ]]; then
-    fetch_notices "$GCC_RUNTIME_NOTICES" "$lic/libgcc"
-    notice libgcc "$version" "GPL-3.0-or-later WITH GCC-exception-3.1" "Alpine gcc $version"
-    continue
-  fi
-  dir=$work/aports/$origin
-  mkdir -p "$dir"
-  repo=
-  for r in main community; do
-    if aports_get "$dir/APKBUILD" recipe "$commit" "$r/$origin/APKBUILD"; then repo=$r; break; fi
+  for section in main community; do
+    git -C "$aports" cat-file -e "$commit:$section/$origin/APKBUILD" 2> /dev/null && break
   done
-  [[ -n $repo ]] || die "no APKBUILD for $origin at aports $commit"
-  # The recipe is a shell fragment; abuild reads it the same way.
-  # shellcheck disable=SC2034,SC2154,SC1090
-  (
-    set +eu
-    CARCH=$(apk --print-arch) CBUILD=$(uname -m)-alpine-linux-musl CHOST=$(uname -m)-alpine-linux-musl
-    CTARGET=$CHOST srcdir=/nonexistent startdir=/nonexistent
-    . "$dir/APKBUILD" > /dev/null 2>&1
-    printf 'VERSION %s-r%s\n' "$pkgver" "$pkgrel"
-    printf 'LICENSE %s\n' "$license"
-    for s in $source; do printf 'SOURCE %s\n' "$s"; done
-    printf '%s\n' "$sha512sums" | sed -n 's/^\([0-9a-f]\{128\}\)  *\(.*\)$/SHA512 \1 \2/p'
-  ) > "$dir/recipe.txt"
-  got_version=$(sed -n 's/^VERSION //p' "$dir/recipe.txt")
-  [[ $got_version == "$version" ]] || die "$origin: APKBUILD at $commit is $got_version, installed $version"
-  spdx=$(sed -n 's/^LICENSE //p' "$dir/recipe.txt")
-  copyleft=no
-  case $spdx in *GPL*) copyleft=yes ;; esac
-  upstream=
-  while read -r kind entry; do
-    [[ $kind == SOURCE ]] || continue
-    name=${entry%%::*}
-    url=${entry#*::}
-    [[ $entry == *::* ]] || name=${entry##*/}
-    remote=no
-    case $url in *://*) remote=yes ;; esac
-    # The upstream tarball always (licence texts); the rest only for copyleft.
-    if [[ $remote == yes && -z $upstream ]]; then
-      upstream=$url
-    elif [[ $copyleft == no ]]; then
-      continue
-    fi
-    sha512=$(awk -v n="$name" '$1 == "SHA512" && $3 == n { print $2 }' "$dir/recipe.txt")
-    [[ -n $sha512 ]] || die "$origin: no checksum for $name"
-    if [[ $remote == yes ]]; then
-      download "$dir/$name" "$sha512" "$distfiles/$name" "$url" || die "$origin: no verified download of $name"
-    else
-      aports_get "$dir/$name" "$sha512" "$commit" "$repo/$origin/$name" || die "$origin: no verified $name in aports"
-    fi
-    if [[ $url == "$upstream" ]]; then
-      rm -rf "$dir/unpacked"
-      mkdir -p "$dir/unpacked"
-      tar -xf "$dir/$name" -C "$dir/unpacked"
-      top=$(find "$dir/unpacked" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-      [[ -n $top ]] || die "$origin: $name has no top directory"
-      found=$(cd "$top" && find . -maxdepth 3 -type f \( -name 'COPYING*' -o -name 'LICENSE*' \
-        -o -name 'LICENCE*' -o -name 'COPYRIGHT*' -o -name 'README.licensing' \) | sed 's|^\./||' | sort)
-      [[ -n $found ]] || die "$origin: no licence file in $name"
-      while read -r f; do
-        mkdir -p "$lic/$origin/$(dirname "$f")"
-        cp "$top/$f" "$lic/$origin/$f"
-      done <<< "$found"
-    fi
-    if [[ $copyleft == yes ]]; then
-      mkdir -p "$lic/sources/$origin"
-      cp "$dir/$name" "$lic/sources/$origin/$name"
-    fi
-  done < "$dir/recipe.txt"
-  [[ -n $upstream ]] || die "$origin: no upstream source in its APKBUILD"
+  mkdir -p "$dir" "$work/distfiles/$origin"
+  git -C "$aports" archive "$commit:$section/$origin" | tar -x -C "$dir"
+  (cd "$dir" && SRCDEST=$work/distfiles/$origin abuild -F unpack) > "$dir.log" 2>&1 \
+    || { tail -n 40 "$dir.log" >&2; die "$origin: abuild could not fetch and check its sources"; }
+  packages=$(cd "$dir" && abuild -F listpkg 2> /dev/null)
+  grep -qx "$origin-$version.apk" <<< "$packages" || die "$origin: the recipe at $commit is not that of $version"
+  top=$(find "$dir/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+  while read -r f; do
+    mkdir -p "$lic/$origin/$(dirname "$f")"
+    cp "$top/$f" "$lic/$origin/$f"
+  done < <(cd "$top" && find . -maxdepth 3 -type f \( -name 'COPYING*' -o -name 'LICENSE*' -o -name 'LICENCE*' \
+    -o -name 'COPYRIGHT*' -o -name 'README.licensing' \) | sed 's|^\./||' | sort)
   where="Alpine $origin $version (aports $commit)"
-  [[ $copyleft == yes ]] && where="$where; source and Alpine's patches in licenses/sources/$origin"
-  notice "$origin" "$version" "$spdx" "$where"
-done < "$work/traces/origins.sorted"
+  if source_owed "$origin"; then
+    mkdir -p "$lic/sources/$origin/aports"
+    cp "$work/distfiles/$origin"/* "$lic/sources/$origin/"
+    git -C "$aports" archive "$commit:$section/$origin" | tar -x -C "$lic/sources/$origin/aports"
+    where="$where; source, Alpine's patches and recipe in licenses/sources/$origin"
+  fi
+  notice "$origin" "$version" "$licence" "$where" "$origin"
+}
+# Source goes with every library inside a GPL tool, and with GMP (LGPL).
+source_owed() {
+  [[ $1 == gmp ]] || awk -F'\t' -v c="$1" '$1 != "himitsu-bako" && $2 == c { found = 1 } END { exit !found }' "$lic/OBSERVED.tsv"
+}
+while IFS=$'\t' read -r -u 3 origin version commit licence; do
+  if [[ $origin == gcc ]]; then
+    [[ $version == "$GCC_RUNTIME_VERSION"-r* ]] || die "the pinned licence texts are gcc $GCC_RUNTIME_VERSION's, installed is $version"
+    fetch_notices "$GCC_RUNTIME_NOTICES" "$lic/libgcc"
+    notice libgcc "$version" "GPL-3.0-or-later WITH GCC-exception-3.1" "Alpine gcc $version" libgcc
+  else
+    collect_alpine "$origin" "$version" "$commit" "$licence"
+  fi
+done 3< <(awk -F'\t' -v OFS='\t' 'NR == FNR { inside[$2] = 1; next }
+  (($2 == "gcc" ? "libgcc" : $2) in inside) { print $2, $3, $4, $5 }' "$lic/OBSERVED.tsv" "$apk_files" | sort -u)
 
-# Which archives went into which executable, and the build container's packages.
-for t in "$work"/traces/*.linked; do
-  sed "s|^$xprefix/|(built here) |" "$t" > "$lic/linked-$(basename "$t" .linked).txt"
-done
+# The scripts that built the GPL tools belong to their source.
+mkdir -p "$lic/sources/build-scripts"
+cp "$here"/{build-linux.sh,build-haskell.sh,components.py,lib.sh,pins.sh} "$lic/sources/build-scripts/"
 apk info -v 2> /dev/null | sort > "$lic/build-container-packages.txt"
 chown -R "$owner" "$stage"
 log "Linux build done"

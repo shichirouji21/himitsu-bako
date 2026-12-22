@@ -1,0 +1,168 @@
+"""Negative controls of the release scripts that need no build: each plants one fault and requires the
+check to name it, beside the faultless case that must pass.
+
+  python3 -I -B selftest.py
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import components as C  # noqa: E402
+import documented as D  # noqa: E402
+import release as R  # noqa: E402
+
+failed = []
+
+
+def control(name, holds, detail=""):
+    print("%-4s %s%s" % ("ok" if holds else "FAIL", name, (": " + detail) if detail else ""))
+    if not holds:
+        failed.append(name)
+
+
+def refuses(name, call, words):
+    try:
+        got = call()
+    except (ValueError, R.Refused) as e:
+        control(name, words in str(e), str(e).replace("\n", " ")[:140])
+    else:
+        control(name, False, "accepted: %r" % (got,))
+
+
+# ---------------------------------------------------------------- notices and sources
+
+EXES = ("himitsu-bako", "xclip")
+OBSERVED = [("himitsu-bako", "himitsu-bako", "1"), ("himitsu-bako", "gmp", "6"), ("himitsu-bako", "musl", "2"),
+            ("xclip", "xclip", "3"), ("xclip", "libx11", "4"), ("xclip", "musl", "2"), ("xclip", "libgcc", "5")]
+NOTICES = [(c, v, "licence", "origin", c) for c, v in sorted({row[1:] for row in OBSERVED})]
+TEXTS = {n[4] for n in NOTICES}
+SOURCES = {"gmp", "xclip", "libx11", "musl"}
+
+
+def found(executables=EXES, observed=OBSERVED, notices=NOTICES, texts=TEXTS, sources=SOURCES):
+    return C.problems(executables, observed, notices, texts, sources)
+
+
+def notices_control(name, words, **change):
+    got = found(**change)
+    control(name, len(got) == 1 and words in got[0], "; ".join(got) or "nothing found")
+
+
+control("a complete archive has no problem", not found(), "; ".join(found()))
+notices_control("a linked library without a notice", "libx11 4 is inside xclip and has no notice",
+                notices=[n for n in NOTICES if n[0] != "libx11"])
+notices_control("a notice for something that is not inside", "a notice for zlib 9, which is in no executable",
+                notices=NOTICES + [("zlib", "9", "licence", "origin", "xclip")])
+notices_control("a notice without its text", "no licence text for musl 2", texts=TEXTS - {"musl"})
+notices_control("a library in a GPL executable without its source", "libx11 needs its source", sources=SOURCES - {"libx11"})
+notices_control("GMP without its source", "gmp needs its source", sources=SOURCES - {"gmp"})
+notices_control("an executable with nothing observed inside", "nothing was observed inside fzf", executables=EXES + ("fzf",))
+control("a notice of another version", len(found(notices=[(c, "7" if c == "musl" else v, a, b, d) for c, v, a, b, d in NOTICES])) == 2)
+
+# ---------------------------------------------------------------- linker maps
+
+GNU = """Archive member included to satisfy reference by file (symbol)
+
+/usr/lib/libX11.a(Sync.o)     xclip.o (XSync)
+/usr/lib/libc.a(printf.lo)
+                              xclip.o (printf)
+Discarded input sections
+
+Memory Configuration
+Linker script and memory map
+
+LOAD /usr/lib/crt1.o
+LOAD xclip.o
+LOAD /usr/lib/libunused.a
+"""
+APPLE = """# Path: /b/himitsu-bako
+# Arch: arm64
+# Object files:
+[  0] linker synthesized
+[  1] /ghc/libHSbase-4.20.2.0-a.a[3](Base.o)
+[  2] /b/Main.o
+[  3] /SDK/usr/lib/libSystem.tbd
+# Sections:
+[ 9] /not/an/object.o
+"""
+control("GNU ld's map: members and objects, not an archive nothing was taken from",
+        C.linked_files(GNU, "xclip") == ["/usr/lib/crt1.o", "/usr/lib/libX11.a", "/usr/lib/libc.a"], repr(C.linked_files(GNU, "xclip")))
+control("Apple's map: archives and objects, not the system's shared libraries",
+        C.linked_files(APPLE, "himitsu-bako") == ["/b/Main.o", "/ghc/libHSbase-4.20.2.0-a.a"])
+refuses("an Apple map of something else", lambda: C.linked_files(APPLE, "xclip"), "not the linker map of xclip")
+refuses("an empty map", lambda: C.linked_files("", "xclip"), "not a linker map")
+refuses("a map that names no file", lambda: C.linked_files("Linker script and memory map\n", "xclip"), "names no file")
+OWNERS = [("/usr/lib/", "all", "1"), ("/usr/lib/libX11.a", "libx11", "4"), ("/b/", "-", "-")]
+control("the most specific owner counts", C.owner_of("/usr/lib/libX11.a", OWNERS) == ("libx11", "4"))
+refuses("a linked file that nothing owns", lambda: C.owner_of("/opt/libz.a", OWNERS), "nothing owns the linked file /opt/libz.a")
+
+# ---------------------------------------------------------------- upstream executables
+
+
+def upstream(toolchain="go1.2.3", deps=("example.org/x/sys\tv0.1.0\th1:a", "example.org/hpke\tv0.2.0\th1:b")):
+    """An executable's record, as its format lays it down (versions stored inline)."""
+    def field(text):
+        size, out = len(text), bytearray()
+        while size >= 0x80:
+            out.append(size & 0x7F | 0x80)
+            size >>= 7
+        return bytes(out + bytes([size])) + text
+    record = "path\texample.org/cmd\nmod\texample.org\tv1\t\n" + "".join("dep\t%s\n" % d for d in deps)
+    magic = bytes.fromhex("ff20476f206275696c64696e663a")
+    return b"\0" * 32 + magic + bytes([8, 2]) + b"\0" * 16 + field(toolchain.encode()) + field(b"s" * 16 + record.encode() + b"e" * 16)
+
+
+control("an upstream executable's modules and runtime",
+        C.embedded_modules(upstream()) == [("hpke", "v0.2.0"), ("x/sys", "v0.1.0"), ("runtime", "1.2.3")])
+refuses("an executable without the record", lambda: C.embedded_modules(b"\x7fELF" + b"\0" * 64), "no embedded build information")
+refuses("a record without modules", lambda: C.embedded_modules(upstream(deps=())), "unreadable build information")
+refuses("two modules with the same name on different hosts", lambda: C.embedded_modules(upstream(
+    deps=("example.org/x/sys\tv0.1.0\th1:a", "elsewhere.org/x/sys\tv0.3.0\th1:b"))), "not distinct without their hosts")
+refuses("a module that is named like the runtime", lambda: C.embedded_modules(upstream(
+    deps=("example.org/runtime\tv0.1.0\th1:a",))), "not distinct without their hosts")
+observed = [("fzf", c, v) for c, v in C.embedded_modules(upstream())]
+listed = [(c, v, "licence", "origin", "t") for _, c, v in observed if c != "hpke"]
+control("a module list that lacks one embedded module",
+        C.problems(("fzf",), observed, listed, {"t"}, set()) == ["hpke v0.2.0 is inside fzf and has no notice"])
+
+# ---------------------------------------------------------------- the release that is filled
+
+TAG = "v1.2.3"
+NAMES = R.expected_names(TAG)
+
+
+def asset(name, state="uploaded", digest="sha256:aa"):
+    return {"name": name, "size": 1, "state": state, "digest": digest}
+
+
+def release(draft=True, immutable=False, assets=(), tag=TAG):
+    return {"id": 7, "tag_name": tag, "draft": draft, "immutable": immutable, "assets": list(assets)}
+
+
+control("the five names of a release", NAMES == ["himitsu-bako-v1.2.3-%s.tar.gz" % p for p in
+        ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64")] + ["SHA256SUMS"])
+control("an empty draft may be filled", R.require_fillable(release(), TAG)["id"] == 7)
+control("a draft with an unrelated file may be filled", R.require_fillable(release(assets=[asset("notes.txt")]), TAG)["id"] == 7)
+refuses("a published release", lambda: R.require_fillable(release(draft=False), TAG), "is published")
+refuses("an immutable release", lambda: R.require_fillable(release(immutable=True), TAG), "is immutable")
+refuses("a draft that has one of the files", lambda: R.require_fillable(release(assets=[asset(NAMES[0])]), TAG), "already has " + NAMES[0])
+refuses("a draft with a half uploaded file", lambda: R.require_fillable(release(assets=[asset("SHA256SUMS", "starter")]), TAG), "starter")
+refuses("a release of another tag", lambda: R.require_fillable(release(tag="v1.2.4"), TAG), "is for v1.2.4")
+refuses("no release for the tag", lambda: R.only_release([release(tag="v1.2.4")], TAG), "0 releases for v1.2.3")
+refuses("two releases for the tag", lambda: R.only_release([release(), release()], TAG), "2 releases for v1.2.3")
+refuses("something that is not a release tag", lambda: R.expected_names("v1.2"), "not a release tag")
+whole = release(assets=[asset(n) for n in NAMES])
+control("a filled draft equals its bundle", R.differences(whole, TAG, dict.fromkeys(NAMES, "aa")) == [])
+control("a missing, a foreign and a differing file are each named", len(R.differences(
+    release(assets=[asset(n) for n in NAMES[1:]] + [asset("x")]), TAG, dict(dict.fromkeys(NAMES, "aa"), SHA256SUMS="bb"))) == 3)
+
+# ---------------------------------------------------------------- the documented commands
+
+DOC = "# T\n## A\n```bash\none\n```\ntext\n### Sub\n```bash\n# two\n## three\n```\n```nix\nno\n```\n## B\n```bash\nfour\n```\n## C\n"
+control("a section's bash blocks, sub-sections included", D.commands(DOC, "## A") == ["one\n", "# two\n## three\n"], repr(D.commands(DOC, "## A")))
+refuses("a heading that is not there", lambda: D.commands(DOC, "## D"), "0 headings")
+refuses("a section without commands", lambda: D.commands(DOC, "## C"), "no commands")
+
+print("selftest: %d failed" % len(failed))
+sys.exit(1 if failed else 0)

@@ -1,19 +1,22 @@
-# Portable release archives of himitsu-bako for mise's github backend
-# (`mise use -g github:shichirouji21/himitsu-bako`), adapted from the shared
-# release-binaries template.
+# Portable release archives of himitsu-bako: built, verified, attached to a
+# draft release, and verified again as published. How the archives are made and
+# how a release is done: .github/scripts/release/README.md.
 #
-# - Manual dispatch from the default branch for an existing release tag:
-#   builds and verifies the four archives natively, then (only with
-#   upload_to_release) attaches them and SHA256SUMS to that release without
-#   overwriting anything, downloads them again to compare, and installs the
-#   release with mise on all four platforms.
-# - Every pull request to master: the same builds and verifications for the
-#   pull request's own head commit, as a candidate for the version its Cabal
-#   file declares. No tag is needed and nothing is uploaded to a release.
+# Three uses:
+# - Candidate: every pull request to master builds and verifies its own head
+#   commit. No tag is needed and nothing is uploaded to a release.
+# - Release: dispatched by hand from the default branch for an existing tag.
+#   Builds and verifies the tag's commit and, with "build-and-attach", attaches
+#   the four archives and SHA256SUMS to the tag's draft release. The workflow
+#   never replaces or removes a file of a release and never publishes one.
+# - Verification: dispatched by hand with "verify-published" for a published
+#   release. Downloads its files as anybody would, checks and runs them on the
+#   four platforms, by hand and through mise. Nothing is built.
 #
 # The source commit is resolved once and checked in every job; the packaging
-# scripts come from the commit this run started on. The scripts live in
-# .github/scripts (see release/README.md there).
+# scripts come from the commit this run started on, so they can be newer than
+# the tag. Only the two jobs that read or fill a draft can write, and they run
+# nothing from the tag's checkout or from a pull request.
 name: Portable Release Assets
 
 on:
@@ -23,14 +26,15 @@ on:
         description: "Existing release tag (vMAJOR.MINOR.PATCH)"
         required: true
         type: string
-      upload_to_release:
-        description: "Upload to the existing GitHub Release"
-        type: boolean
-        default: false
-      publish_draft_release:
-        description: "Publish a draft after uploading"
-        type: boolean
-        default: false
+      action:
+        description: "What to do for this tag"
+        required: true
+        type: choice
+        default: build
+        options:
+          - build
+          - build-and-attach
+          - verify-published
   pull_request:
     branches: [master]
 
@@ -41,6 +45,10 @@ concurrency:
   group: release-assets-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.release_tag }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+defaults:
+  run:
+    shell: bash
+
 env:
   CLI_NAME: himitsu-bako
 
@@ -49,74 +57,42 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      action: ${{ steps.resolve.outputs.action }}
       release_tag: ${{ steps.identity.outputs.release_tag }}
       is_tag: ${{ steps.resolve.outputs.is_tag }}
       source_sha: ${{ steps.resolve.outputs.source_sha }}
-      tooling_sha: ${{ steps.resolve.outputs.tooling_sha }}
-      upload: ${{ steps.resolve.outputs.upload }}
+      tooling_sha: ${{ steps.tooling.outputs.sha }}
     env:
       GH_TOKEN: ${{ github.token }}
-      EVENT_NAME: ${{ github.event_name }}
-      INPUT_TAG: ${{ inputs.release_tag }}
-      INPUT_UPLOAD: ${{ inputs.upload_to_release }}
-      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      TOOLING_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
-      - name: Resolve the source commit and the packaging scripts
-        id: resolve
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ $EVENT_NAME == pull_request ]]; then
-            # A candidate: the head commit itself, not the merge commit GitHub makes for the run.
-            {
-              echo "tag="
-              echo "is_tag=false"
-              echo "source_sha=$PR_HEAD_SHA"
-              echo "tooling_sha=$PR_HEAD_SHA"
-              echo "upload=false"
-            } >> "$GITHUB_OUTPUT"
-            echo "Candidate: source and scripts at $PR_HEAD_SHA; nothing is uploaded"
-            exit 0
-          else
-            if [[ $GITHUB_REF != "refs/heads/$DEFAULT_BRANCH" ]]; then
-              echo "Dispatch this workflow from $DEFAULT_BRANCH (got $GITHUB_REF)"; exit 1
-            fi
-            tag=$INPUT_TAG
-            tooling=$GITHUB_SHA
-            upload=$INPUT_UPLOAD
-          fi
-          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a release tag: $tag"; exit 1; }
-          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")
-          sha=$(jq -r .object.sha <<< "$ref")
-          if [[ $(jq -r .object.type <<< "$ref") == tag ]]; then
-            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > release.json
-          jq '{tag_name, draft, prerelease, immutable, assets: [.assets[].name]}' release.json
-          if [[ $upload == true ]] && jq -e '.immutable == true' release.json > /dev/null; then
-            echo "Release is immutable"; exit 1
-          fi
-          {
-            echo "tag=$tag"
-            echo "is_tag=true"
-            echo "source_sha=$sha"
-            echo "tooling_sha=$tooling"
-            echo "upload=$upload"
-          } >> "$GITHUB_OUTPUT"
-          echo "Release $tag at $sha; scripts at $tooling; upload: $upload"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.resolve.outputs.tooling_sha }}
+          ref: ${{ env.TOOLING_SHA }}
           path: tooling
           persist-credentials: false
-      - name: Check the adapters
-        shell: bash
+      - name: Check the scripts themselves
+        id: tooling
         run: |
-          set -euo pipefail
-          for script in package-release-asset verify-release-asset verify-mise-install; do
-            test -f "tooling/.github/scripts/$script.sh" || { echo "Missing $script.sh"; exit 1; }
-          done
+          [[ $(git -C tooling rev-parse HEAD) == "$TOOLING_SHA" ]]
+          echo "sha=$TOOLING_SHA" >> "$GITHUB_OUTPUT"
+          python3 -I -B tooling/.github/scripts/release/selftest.py
+      - name: Resolve what is built
+        id: resolve
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ inputs.release_tag }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            # The head commit itself, not the merge commit GitHub makes for the run.
+            source=$TOOLING_SHA is_tag=false ACTION=build
+          else
+            [[ $GITHUB_REF == "refs/heads/$DEFAULT_BRANCH" ]] || { echo "Dispatch this from $DEFAULT_BRANCH, not $GITHUB_REF"; exit 1; }
+            source=$(python3 tooling/.github/scripts/release/release.py commit --repo "$GITHUB_REPOSITORY" --tag "$TAG")
+            is_tag=true
+          fi
+          printf '%s\n' "action=$ACTION" "is_tag=$is_tag" "source_sha=$source" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.resolve.outputs.source_sha }}
@@ -124,19 +100,41 @@ jobs:
           persist-credentials: false
       - name: Name the version the source declares
         id: identity
-        shell: bash
         env:
-          TAG: ${{ steps.resolve.outputs.tag }}
+          TAG: ${{ inputs.release_tag }}
         run: |
-          set -euo pipefail
           version=$(sed -n 's/^version:[[:space:]]*//p' source/himitsu-bako.cabal)
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $version"; exit 1; }
           [[ -z $TAG || $TAG == "v$version" ]] || { echo "The source at $TAG declares $version"; exit 1; }
-          echo "release_tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "Version $version"
+          echo "release_tag=v$version" | tee -a "$GITHUB_OUTPUT"
+
+  draft:
+    needs: preflight
+    if: needs.preflight.outputs.action == 'build-and-attach'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # drafts are listed only for a token that may write
+    outputs:
+      release_id: ${{ steps.find.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: Find the draft release before anything is built for it
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+        run: |
+          id=$(python3 tooling/.github/scripts/release/release.py draft --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG")
+          echo "release_id=$id" | tee -a "$GITHUB_OUTPUT"
 
   build:
-    needs: preflight
+    needs: [preflight, draft]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.action != 'verify-published' && needs.draft.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -148,13 +146,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     env:
-      SOURCE_DIR: ${{ github.workspace }}/source
-      STAGE_DIR: ${{ github.workspace }}/stage
       TARGET_OS: ${{ matrix.target_os }}
       TARGET_ARCH: ${{ matrix.target_arch }}
       RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
       SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
       SOURCE_IS_TAG: ${{ needs.preflight.outputs.is_tag }}
+      ARCHIVE: dist/himitsu-bako-${{ needs.preflight.outputs.release_tag }}-${{ matrix.target_os }}-${{ matrix.target_arch }}.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,57 +169,26 @@ jobs:
           python-version: "3.12"
       - name: Install display servers and clipboard tools for the tests (not shipped)
         if: matrix.target_os == 'linux'
-        shell: bash
         run: |
-          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb sway xsel wl-clipboard
       - name: Install a current bash for the smoke checklist (not shipped)
         if: matrix.target_os == 'macos'
-        shell: bash
         run: |
-          set -euo pipefail
           brew install --quiet bash
           echo "HB_SMOKE_BASH=$(brew --prefix)/bin/bash" >> "$GITHUB_ENV"
-      - name: Build, verify and archive
-        shell: bash
+      - name: Build and archive
         run: |
-          set -euo pipefail
-          mkdir -p "$STAGE_DIR" dist
-          bash tooling/.github/scripts/package-release-asset.sh \
-            "$SOURCE_DIR" "$STAGE_DIR" "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
-          test -x "$STAGE_DIR/bin/$CLI_NAME"
-          test -d "$STAGE_DIR/licenses"
-          test -n "$(find "$STAGE_DIR/licenses" -type f -print -quit)"
-          if [[ -n "$(find "$STAGE_DIR" -type l -print -quit)" ]]; then
-            echo "Symlink in archive; prove safety before relaxing this guard"; exit 1
-          fi
-          if grep -R -a -q '/nix/store/' "$STAGE_DIR"; then
-            echo "Staged runtime still references /nix/store"; exit 1
-          fi
-          bash tooling/.github/scripts/verify-release-asset.sh \
-            "$SOURCE_DIR" "$STAGE_DIR" "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
-          name="${GITHUB_REPOSITORY#*/}-$RELEASE_TAG-$TARGET_OS-$TARGET_ARCH.tar.gz"
-          if [[ $TARGET_OS == macos ]]; then
-            COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --numeric-owner \
-              -czf "dist/$name" -C "$STAGE_DIR" .
-          else
-            tar --owner=0 --group=0 --numeric-owner --sort=name -czf "dist/$name" -C "$STAGE_DIR" .
-          fi
-          test -s "dist/$name"
-          tar -tzf "dist/$name" | grep -Fx "./bin/$CLI_NAME" > /dev/null
-          if tar -tzf "dist/$name" | grep -v '^\./' | grep -q .; then
-            echo "Archive entry outside ./"; exit 1
-          fi
-          if tar -tzf "dist/$name" | grep -q '/\._'; then
-            echo "Archive holds AppleDouble files"; exit 1
-          fi
-          # The archive itself, unpacked elsewhere, passes the structure checks again.
-          mkdir "$RUNNER_TEMP/unpacked"
-          tar -xzf "dist/$name" -C "$RUNNER_TEMP/unpacked"
-          python3 tooling/.github/scripts/release/checks.py --root "$RUNNER_TEMP/unpacked" \
-            --os "$TARGET_OS" --arch "$TARGET_ARCH" --version "${RELEASE_TAG#v}"
-          ls -l dist
+          bash tooling/.github/scripts/package-release-asset.sh source stage "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
+          bash tooling/.github/scripts/release/archive.sh pack stage "$ARCHIVE"
+          rm -rf stage
+      - name: Verify what the archive holds
+        run: |
+          bash tooling/.github/scripts/release/archive.sh unpack "$ARCHIVE" "$RUNNER_TEMP/unpacked"
+          bash tooling/.github/scripts/verify-release-asset.sh source "$RUNNER_TEMP/unpacked" "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
+      - name: Show that the checks catch what they are for
+        run: |
+          bash tooling/.github/scripts/release/controls.sh source "$RUNNER_TEMP/unpacked" "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$RUNNER_TEMP/controls"
       - name: Keep the verification logs (made-up secrets only)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -232,16 +198,21 @@ jobs:
             ${{ runner.temp }}/hb-verify-*/*.log
             ${{ runner.temp }}/hb-verify-*/*.json
           if-no-files-found: ignore
-          retention-days: 7
+          overwrite: true
+          retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target_os }}-${{ matrix.target_arch }}
-          path: dist/*.tar.gz
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.ARCHIVE }}.sha256
           if-no-files-found: error
-          retention-days: 7
+          overwrite: true
+          retention-days: 14
 
   collect:
     needs: [preflight, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -252,112 +223,62 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Check the four archives and create SHA256SUMS
-        shell: bash
+      - name: Check the four archives and write SHA256SUMS
+        working-directory: dist
         run: |
-          set -euo pipefail
-          project="${GITHUB_REPOSITORY#*/}"
-          version="${RELEASE_TAG#v}"
-          for platform in macos-arm64 macos-x64 linux-arm64 linux-x64; do
-            file="dist/$project-$RELEASE_TAG-$platform.tar.gz"
-            test -s "$file"
-            gzip -t "$file"
-            info=$(tar -xzOf "$file" ./licenses/BUILD-INFO.txt | head -n 1)
-            [[ $info == "$CLI_NAME $version for $platform" ]] || { echo "$file says: $info"; exit 1; }
-            echo "$file: $(wc -c < "$file") bytes, $info"
+          archives=()
+          for platform in linux-arm64 linux-x64 macos-arm64 macos-x64; do
+            archives+=("himitsu-bako-$RELEASE_TAG-$platform.tar.gz")
           done
-          count="$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')"
-          [[ "$count" == "4" ]]
-          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS && sha256sum -c SHA256SUMS)
-          cat dist/SHA256SUMS
+          # What each platform's job verified, by checksum, and nothing else.
+          cat "${archives[@]/%/.sha256}" > SHA256SUMS
+          rm -- *.sha256
+          sha256sum --strict -c SHA256SUMS
+          [[ $(ls) == "$(printf '%s\n' SHA256SUMS "${archives[@]}" | sort)" ]] || { ls; echo "Not exactly the four archives"; exit 1; }
+          for platform in linux-arm64 linux-x64 macos-arm64 macos-x64; do
+            info=$(tar -xzOf "himitsu-bako-$RELEASE_TAG-$platform.tar.gz" ./licenses/BUILD-INFO.txt)
+            [[ ${info%%$'\n'*} == "$CLI_NAME ${RELEASE_TAG#v} for $platform" ]] || { echo "$platform says: $info"; exit 1; }
+          done
+          ls -l; cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-bundle
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          overwrite: true
+          retention-days: 14
 
   attach:
-    needs: [preflight, collect]
-    if: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.upload == 'true' }}
+    needs: [preflight, draft, collect]
+    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.collect.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
-    outputs:
-      is_public: ${{ steps.visibility.outputs.is_public }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
-      SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
-      PUBLISH_DRAFT: ${{ inputs.publish_draft_release }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.tooling_sha }}
+          path: tooling
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-bundle
           path: dist
-      - name: Re-check the bundle and the tag
-        shell: bash
+      - name: Attach the bundle to the draft, download it again and compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
         run: |
-          set -euo pipefail
-          (cd dist && sha256sum -c SHA256SUMS)
-          [[ "$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')" == 5 ]]
-          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")
-          sha=$(jq -r .object.sha <<< "$ref")
-          if [[ $(jq -r .object.type <<< "$ref") == tag ]]; then
-            sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha)
-          fi
-          [[ $sha == "$SOURCE_SHA" ]] || { echo "$RELEASE_TAG moved from $SOURCE_SHA to $sha"; exit 1; }
-      - name: Reject collisions and attach without clobber
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > release.json
-          if jq -e '.immutable == true' release.json > /dev/null; then
-            echo "Immutable release: upload refused"; exit 1
-          fi
-          for file in dist/*; do
-            name="${file##*/}"
-            if jq -e --arg name "$name" '.assets | any(.name == $name)' release.json > /dev/null; then
-              echo "Asset exists: $name"; exit 1
-            fi
-          done
-          if ! gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/SHA256SUMS -R "$GITHUB_REPOSITORY"; then
-            echo "Upload failed; the release now holds:"
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.assets[] | "\(.name) \(.size) \(.state)"'
-            exit 1
-          fi
-      - name: Re-download and validate checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir published
-          project="${GITHUB_REPOSITORY#*/}"
-          gh release download "$RELEASE_TAG" --pattern "$project-$RELEASE_TAG-*.tar.gz" --dir published -R "$GITHUB_REPOSITORY"
-          gh release download "$RELEASE_TAG" --pattern SHA256SUMS --dir published -R "$GITHUB_REPOSITORY"
-          cmp published/SHA256SUMS dist/SHA256SUMS
-          (cd published && sha256sum -c SHA256SUMS)
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq '.assets[] | "\(.name) \(.size) \(.digest)"'
-      - name: Optionally publish and report visibility
-        id: visibility
-        shell: bash
-        run: |
-          set -euo pipefail
-          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)"
-          if [[ "$draft" == true && "$PUBLISH_DRAFT" == true ]]; then
-            gh release edit "$RELEASE_TAG" --draft=false -R "$GITHUB_REPOSITORY"
-          fi
-          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .draft)"
-          if [[ "$draft" == false ]]; then
-            echo "is_public=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_public=false" >> "$GITHUB_OUTPUT"
-            echo "Draft releases are invisible to mise"
-          fi
+          (cd dist && sha256sum --strict -c SHA256SUMS)
+          python3 tooling/.github/scripts/release/release.py attach --repo "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" --id "$RELEASE_ID" --commit "$SOURCE_SHA" --bundle dist
 
-  verify_mise:
-    needs: [preflight, attach]
-    if: ${{ needs.attach.outputs.is_public == 'true' }}
+  verify:
+    needs: preflight
+    if: needs.preflight.outputs.action == 'verify-published'
     strategy:
       fail-fast: false
       matrix:
@@ -367,7 +288,7 @@ jobs:
           - { runner: ubuntu-24.04, target_os: linux, target_arch: x64 }
           - { runner: ubuntu-24.04-arm, target_os: linux, target_arch: arm64 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       TARGET_OS: ${{ matrix.target_os }}
       TARGET_ARCH: ${{ matrix.target_arch }}
@@ -383,35 +304,44 @@ jobs:
           python-version: "3.12"
       - name: Install display servers and clipboard tools for the tests (not shipped)
         if: matrix.target_os == 'linux'
-        shell: bash
         run: |
-          set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb sway xsel wl-clipboard
+      - name: Install by hand with the guide's own commands, without credentials, and verify
+        run: |
+          version=${RELEASE_TAG#v} home=$RUNNER_TEMP/by-hand
+          python3 tooling/.github/scripts/release/documented.py tooling/docs/installation.md "### Release archive (by hand)" \
+            --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/by-hand.sh"
+          cat "$RUNNER_TEMP/by-hand.sh"
+          grep -qx "version=$version" "$RUNNER_TEMP/by-hand.sh" || { echo "The guide at this commit is not for $version"; exit 1; }
+          mkdir -p "$home/downloads" && cd "$home/downloads"
+          env -i HOME="$home" PATH=/usr/bin:/bin bash -eo pipefail "$RUNNER_TEMP/by-hand.sh"
+          cat SHA256SUMS
+          [[ $("$home/.local/bin/himitsu-bako" --version) == "himitsu-bako $version" ]]
+          bash "$GITHUB_WORKSPACE/tooling/.github/scripts/release/verify-installed.sh" "$home/.local/opt/himitsu-bako-$version" \
+            "$TARGET_OS" "$TARGET_ARCH" "$version" "$RUNNER_TEMP/verify-by-hand"
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install: false
           cache: false
-      - name: Install release via mise and verify runtime behavior
-        shell: bash
+      - name: Install with mise by the documented commands, with a version and without, and verify
         env:
-          MISE_DATA_DIR: ${{ runner.temp }}/mise-release-test
-          MISE_CONFIG_DIR: ${{ runner.temp }}/mise-release-config
+          # mise asks GitHub's API, which allows few requests without a token. The files are public.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          tool="github:$GITHUB_REPOSITORY@$version"
-          mise install "$tool"
-          installation="$(mise where "$tool")"
-          test -x "$installation/bin/$CLI_NAME"
-          mise exec "$tool" -- "$CLI_NAME" --version
-          mkdir -p "$RUNNER_TEMP/mise-project"
-          cd "$RUNNER_TEMP/mise-project"
-          mise use "$tool"
-          bash "$GITHUB_WORKSPACE/tooling/.github/scripts/verify-mise-install.sh" \
-            "$installation" "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
-
-# Manual dispatch only for anything that writes; upload is opt-in. No version
-# bump, tag creation, or release clobbering. The adapter scripts carry
-# meaningful clean-environment checks (release/README.md).
+          mise --version
+          documented() { python3 tooling/.github/scripts/release/documented.py "tooling/$1" "$2" --repo "$GITHUB_REPOSITORY"; }
+          { documented README.md "### Imperative (mise)"; documented docs/installation.md "### mise (imperative)"; } | sort -u > "$RUNNER_TEMP/mise-commands"
+          cat "$RUNNER_TEMP/mise-commands"
+          grep -q "@${RELEASE_TAG#v}\$" "$RUNNER_TEMP/mise-commands" || { echo "The guide at this commit is not for $RELEASE_TAG"; exit 1; }
+          while read -r -u 3 command; do
+            [[ $command == "mise use -g github:"* ]] || { echo "Not a command to try here: $command"; exit 1; }
+            echo "== $command"
+            MISE_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/mise-data.XXXXXX")
+            MISE_CONFIG_DIR=$(mktemp -d "$RUNNER_TEMP/mise-config.XXXXXX")
+            export MISE_DATA_DIR MISE_CONFIG_DIR
+            bash -c "$command"
+            mise ls
+            VERIFY_WORK_DIR=$MISE_DATA_DIR-verify bash tooling/.github/scripts/verify-mise-install.sh "$(mise where "${command##* }")" \
+              "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
+          done 3< "$RUNNER_TEMP/mise-commands"

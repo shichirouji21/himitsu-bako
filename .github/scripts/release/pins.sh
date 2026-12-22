@@ -41,6 +41,14 @@ MACOS_DEPLOYMENT_TARGET=12.0
 # Linux builds run in this Alpine image (musl, static linking), by digest.
 ALPINE_IMAGE=docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
+# Systems the unpacked Linux archive is run on besides the build machine: a current musl one and two old
+# glibc ones (2.28 and 2.23), by digest.
+OTHER_LINUX_IMAGES='
+docker.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+docker.io/library/debian:10@sha256:58ce6f1271ae1c8a2006ff7d3e54e9874d839f573d8009c20154ad0f2fb0a225
+docker.io/library/ubuntu:16.04@sha256:1f1a2d56de1d604801a9671f301190704c25d604a416f59e03c04f5c6ffee0d6
+'
+
 # age and age-keygen: the upstream release archives.
 AGE_VERSION=1.3.1
 AGE_URL_BASE=https://github.com/FiloSottile/age/releases/download/v1.3.1
@@ -65,40 +73,39 @@ FZF_SHA256_linux_arm64=a0a5b50730f568c5f08b8dbba1e6e598db253e1856d371290086786b8
 FZF_ASSET_linux_x64=fzf-0.72.0-linux_amd64.tar.gz
 FZF_SHA256_linux_x64=0e58e4bd0b3c5d68c56b54c460a6863d0de79633ed18d388575a960ab447b006
 
-# Licence texts for what the fzf binary links in: fzf itself, its language
-# runtime and standard library (toolchain 1.23.12, per the binary's build
-# information), and its modules. age's archive ships its own complete
-# LICENSE (age and its runtime), which is copied as it is.
-# Each line: file name | SHA-256 | URL [| b64 when the server returns base64].
-FZF_NOTICES='
-fzf.LICENSE|a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b|https://raw.githubusercontent.com/junegunn/fzf/v0.72.0/LICENSE
-runtime-1.23.12.LICENSE|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://go.googlesource.com/go/+/refs/tags/go1.23.12/LICENSE?format=TEXT|b64
-x-sys-v0.35.0.LICENSE|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.35.0/LICENSE?format=TEXT|b64
-x-term-v0.34.0.LICENSE|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.34.0/LICENSE?format=TEXT|b64
-fastwalk-v1.0.14.LICENSE|2433a04efb9330946ad8c198790cf595af15ac04c7a5e58f3b951ee3f253dba0|https://raw.githubusercontent.com/charlievieth/fastwalk/v1.0.14/LICENSE
-shellwords-2aa3b3277741.LICENSE|dce57e2906b8ebfc7a0978105aac3082ddceb8a1f673bec71b9c8dc5df51c5d7|https://raw.githubusercontent.com/junegunn/go-shellwords/2aa3b3277741/LICENSE
-isatty-v0.0.20.LICENSE|08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1|https://raw.githubusercontent.com/mattn/go-isatty/v0.0.20/LICENSE
-uniseg-v0.4.7.LICENSE|a59885f5f0f3b3c07cf9444db5fe399b6f0791eac82055f7b85cc65500551039|https://raw.githubusercontent.com/rivo/uniseg/v0.4.7/LICENSE.txt
+# Licence texts of what the upstream executables have inside, besides age's own, which its archive
+# carries. The compiler writes the list of modules and its own version into each executable;
+# components.py reads it, and the build fails when this table and that list differ in either
+# direction. "runtime" is the language runtime and standard library. The checksums are those of the
+# licence files in the module archives whose hashes the executables record.
+# Each line: tool | component | version | licence | SHA-256 | URL [| b64 when the server returns base64].
+UPSTREAM_NOTICES='
+age|edwards25519|v1.1.0|BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://raw.githubusercontent.com/FiloSottile/edwards25519/v1.1.0/LICENSE
+age|hpke|v0.4.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://raw.githubusercontent.com/FiloSottile/hpke/v0.4.0/LICENSE
+age|nistec|v0.0.4|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://raw.githubusercontent.com/FiloSottile/nistec/v0.0.4/LICENSE
+age|x/crypto|v0.45.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/crypto/+/refs/tags/v0.45.0/LICENSE?format=TEXT|b64
+age|x/sys|v0.38.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.38.0/LICENSE?format=TEXT|b64
+age|x/term|v0.37.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.37.0/LICENSE?format=TEXT|b64
+age|runtime|1.25.5|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/go/+/refs/tags/go1.25.5/LICENSE?format=TEXT|b64
+fzf|fzf|0.72.0|MIT|a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b|https://raw.githubusercontent.com/junegunn/fzf/v0.72.0/LICENSE
+fzf|charlievieth/fastwalk|v1.0.14|MIT and BSD-3-Clause|2433a04efb9330946ad8c198790cf595af15ac04c7a5e58f3b951ee3f253dba0|https://raw.githubusercontent.com/charlievieth/fastwalk/v1.0.14/LICENSE
+fzf|charlievieth/fastwalk|v1.0.14|MIT and BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://raw.githubusercontent.com/charlievieth/fastwalk/v1.0.14/go.LICENSE
+fzf|junegunn/go-shellwords|v0.0.0-20250127100254-2aa3b3277741|MIT|dce57e2906b8ebfc7a0978105aac3082ddceb8a1f673bec71b9c8dc5df51c5d7|https://raw.githubusercontent.com/junegunn/go-shellwords/2aa3b3277741/LICENSE
+fzf|mattn/go-isatty|v0.0.20|MIT|08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1|https://raw.githubusercontent.com/mattn/go-isatty/v0.0.20/LICENSE
+fzf|rivo/uniseg|v0.4.7|MIT|a59885f5f0f3b3c07cf9444db5fe399b6f0791eac82055f7b85cc65500551039|https://raw.githubusercontent.com/rivo/uniseg/v0.4.7/LICENSE.txt
+fzf|x/sys|v0.35.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.35.0/LICENSE?format=TEXT|b64
+fzf|x/term|v0.34.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.34.0/LICENSE?format=TEXT|b64
+fzf|runtime|1.23.12|BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://go.googlesource.com/go/+/refs/tags/go1.23.12/LICENSE?format=TEXT|b64
 '
 
-# GMP 6.3.0 as GHC 9.10.3's macOS distribution links it in (its in-tree
-# copy: the GMP 6.3.0 release without its documentation, with GHC's
-# gmpsrc.patch, from gmp-tarballs at the commit GHC 9.10.3 records). The
-# release and the patch are shipped as the LGPL's corresponding source on
-# macOS. On Linux GMP comes from Alpine and is collected with the other
-# Alpine sources. Several URLs: the first that gives the checksum is used.
-GHC_GMP_SOURCE_URLS='https://gmplib.org/download/gmp/gmp-6.3.0.tar.xz https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.xz'
-GHC_GMP_SOURCE_SHA256=a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898
-GHC_GMP_PATCH_URLS=https://gitlab.haskell.org/ghc/gmp-tarballs/-/raw/01149ce3471128e9fe0feca607579981f4b64395/gmpsrc.patch
-GHC_GMP_PATCH_SHA256=f1af6ed279a5d960424083ef02e12d85b6f0943f89dc744526b4b17e64c94873
-
-# libffi 3.4.6 as GHC 9.10.3's Linux distributions link it into the runtime
-# system (libCffi; libffi-tarballs at the commit GHC 9.10.3 records holds the
-# upstream 3.4.6 release, whose LICENSE this is).
+# GHC's source release. It carries the libraries that GHC's binary distributions bring along, as GHC
+# built them: GMP (its release without the documentation, and GHC's patch), which the macOS
+# distributions link into every program and whose licence asks for this source; and libffi, which the
+# Linux distributions link into the runtime system. (On Linux GMP is Alpine's.)
+GHC_SOURCE_ASSET=ghc-9.10.3-src.tar.xz
+GHC_SOURCE_SHA256=d266864b9e0b7b741abe8c9d6a790d7c01c21cf43a1419839119255878ebc59a
+GHC_GMP_VERSION=6.3.0
 GHC_LIBFFI_VERSION=3.4.6
-GHC_LIBFFI_NOTICES='
-LICENSE|67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195|https://raw.githubusercontent.com/libffi/libffi/v3.4.6/LICENSE https://gitlab.haskell.org/ghc/libffi-tarballs/-/raw/89a9b01c5647c8f0d3899435b99df690f582e9f1/LICENSE
-'
 
 # Linux clipboard tools, built from source as static musl executables.
 WL_CLIPBOARD_VERSION=2.3.0
@@ -119,7 +126,9 @@ LIBXT_URL=https://www.x.org/releases/individual/lib/libXt-1.3.1.tar.xz
 LIBXT_SHA256=e0a774b33324f4d4c05b199ea45050f87206586d81655f8bef4dba434d931288
 
 # The C compiler's runtime library (libgcc), linked into the static Linux
-# executables, is under the GPL with the GCC Runtime Library Exception.
+# executables, is under the GPL with the GCC Runtime Library Exception. The texts are of this
+# version; the build fails when Alpine's compiler is another.
+GCC_RUNTIME_VERSION=15.2.0
 GCC_RUNTIME_NOTICES='
 COPYING.RUNTIME|9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74|https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING.RUNTIME
 COPYING3|8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903|https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3

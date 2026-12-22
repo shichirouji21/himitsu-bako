@@ -62,13 +62,6 @@ if [[ -n $extra ]]; then
   log "FAIL: unexpected entries in the installation: $extra"
   failed=1
 fi
-python3 "$rel/checks.py" --root "$install_dir" --os "$target_os" --arch "$target_arch" --version "$version" \
-  --ignore-top-dotfiles || failed=1
-
-if [[ $target_os == macos ]]; then backends=macos; else backends="x11 wayland"; fi
-for b in $backends; do
-  python3 "$rel/e2e.py" --launcher "$install_dir/bin/himitsu-bako" --os "$target_os" --backend "$b" \
-    --version "$version" --work "$work/e2e-$b" || failed=1
-done
+bash "$rel/verify-installed.sh" "$install_dir" "$target_os" "$target_arch" "$version" "$work" --ignore-top-dotfiles || failed=1
 ((failed == 0)) || die "verification of the mise installation failed"
 log "mise installation verified"

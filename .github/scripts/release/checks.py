@@ -4,7 +4,7 @@
 
 Checked, each reported on its own line, any failure making the exit status 1:
 - the layout: the launcher alone in bin/, the program and exactly the expected tools in libexec/,
-  the notices and licence texts in licenses/; only regular files and directories (no symbolic
+  the notices, licence texts and sources in licenses/; only regular files and directories (no symbolic
   links, devices or pipes); no set-id or group/world-writable modes; the executable bit on the
   executables only;
 - every executable is built for the target: Mach-O or ELF, 64-bit, the target's CPU, a single
@@ -13,7 +13,9 @@ Checked, each reported on its own line, any failure making the exit status 1:
   run-path entries, a minimum macOS no later than the one the archives promise, and a valid
   signature where Apple silicon requires one; on Linux fully static executables (no interpreter,
   no shared library needed);
-- no /nix/store path and no --forbid text (build directories) in any file;
+- components: everything inside an executable has its notice and, where needed, its source, and
+  nothing else has a notice (components.py);
+- no /nix/store path and no --forbid text (build directories) in any file outside licenses/sources;
 - versions: the program, through the launcher and directly, and each bundled tool;
 - relocation: the tree copied to a path with spaces runs, through the launcher, a chain of
   symbolic links to it and a relative path, with an empty environment; an installation directory
@@ -22,6 +24,7 @@ Checked, each reported on its own line, any failure making the exit status 1:
 
 import argparse
 import os
+import re
 import shutil
 import stat
 import struct
@@ -29,34 +32,24 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+import components  # noqa: E402
+
 TOOLS = {
     "macos": ["age", "age-keygen", "fzf"],
     "linux": ["age", "age-keygen", "fzf", "wl-copy", "wl-paste", "xclip"],
 }
-TOOL_VERSIONS = {
-    "age": (["--version"], "v1.3.1"),
-    "age-keygen": (["--version"], "v1.3.1"),
-    "fzf": (["--version"], "0.72.0"),
-    "wl-copy": (["--version"], "2.3.0"),
-    "wl-paste": (["--version"], "2.3.0"),
-    "xclip": (["-version"], "0.13"),
+# How each tool prints its version, and the component whose notice names it.
+VERSION_OPTION = {
+    "age": ("--version", "age"),
+    "age-keygen": ("--version", "age"),
+    "fzf": ("--version", "fzf"),
+    "wl-copy": ("--version", "wl-clipboard"),
+    "wl-paste": ("--version", "wl-clipboard"),
+    "xclip": ("-version", "xclip"),
 }
 MACOS_MINIMUM = (12, 0)
-LICENSES = {
-    "macos": ["NOTICE.md", "COMPONENTS.tsv", "BUILD-INFO.txt", "himitsu-bako.LICENSE", "age/LICENSE",
-              "fzf/fzf.LICENSE", "haskell/LIBRARIES.txt", "gmp/COPYING.LESSERv3",
-              "sources/gmp/gmp-6.3.0.tar.xz", "sources/gmp/gmpsrc.patch"],
-    "linux": ["NOTICE.md", "COMPONENTS.tsv", "BUILD-INFO.txt", "himitsu-bako.LICENSE", "age/LICENSE",
-              "fzf/fzf.LICENSE", "haskell/LIBRARIES.txt", "xclip/COPYING", "wl-clipboard/COPYING",
-              "sources/xclip/xclip-0.13.tar.gz", "sources/wl-clipboard/wl-clipboard-2.3.0.tar.gz",
-              "musl/COPYRIGHT", "libgcc/COPYING.RUNTIME", "libffi-ghc/LICENSE", "linked-himitsu-bako.txt"],
-}
-COMPONENTS = {
-    "macos": ["himitsu-bako", "age", "age-keygen", "fzf", "gmp", "Haskell libraries and GHC runtime"],
-    "linux": ["himitsu-bako", "age", "age-keygen", "fzf", "gmp", "Haskell libraries and GHC runtime",
-              "xclip", "wl-clipboard", "musl", "libgcc", "wayland", "libx11", "libxcb", "libXau", "libXt",
-              "libffi (in GHC's runtime system)"],
-}
 
 failures = []
 
@@ -178,24 +171,32 @@ def check_layout(root, target_os, ignore_dotfiles=False):
     return sorted(executables - {os.path.join("bin", "himitsu-bako")})
 
 
-def check_licenses(root, target_os):
-    lic = os.path.join(root, "licenses")
-    missing = [f for f in LICENSES[target_os] if not os.path.isfile(os.path.join(lic, f))
-               or os.path.getsize(os.path.join(lic, f)) == 0]
-    check(not missing, "licence texts and sources present", " ".join(missing))
+def check_components(root, target_os):
+    """Every component inside an executable has its notice and, where needed, its source; no other
+    has. Returns the version of each component noticed."""
     try:
-        with open(os.path.join(lic, "COMPONENTS.tsv"), encoding="utf-8") as f:
-            rows = [ln.split("\t") for ln in f.read().splitlines() if ln]
-    except OSError:
-        rows = []
-    names = {r[0] for r in rows}
-    absent = [c for c in COMPONENTS[target_os] if c not in names]
-    check(not absent, "every bundled component listed in COMPONENTS.tsv (%d rows)" % len(rows), " ".join(absent))
-    empty = [r[0] for r in rows if len(r) != 4 or not all(x.strip() for x in r)]
-    check(not empty, "every component has a version, a licence and an origin", " ".join(empty))
-    dirs = [d for d in os.listdir(lic) if os.path.isdir(os.path.join(lic, d))]
-    bare = [d for d in dirs if not any(files for _, _, files in os.walk(os.path.join(lic, d)))]
-    check(not bare, "no empty licence directory", " ".join(bare))
+        observed, notices, texts, sources = components.read_archive(root)
+    except (OSError, ValueError) as e:
+        check(False, "the notices are readable", str(e))
+        return {}
+    found = components.problems(components.EXECUTABLES[target_os], observed, notices, texts, sources)
+    # What an upstream executable says about itself is read again here, from the archive's own copy.
+    tools = os.path.join(root, "libexec", "himitsu-bako", "tools")
+    for exe in ("age", "age-keygen", "fzf"):
+        listed = {(c, v) for e, c, v in observed if e == exe}
+        try:
+            with open(os.path.join(tools, exe), "rb") as f:
+                unlisted = set(components.embedded_modules(f.read())) - listed
+        except (OSError, ValueError) as e:
+            found.append("%s: %s" % (exe, e))
+            continue
+        if unlisted:
+            found.append("%s has %s inside, which OBSERVED.tsv does not list" % (exe, sorted(unlisted)))
+    check(not found, "%d components inside %d executables, each with its notice and the source it needs"
+          % (len(notices), len(components.EXECUTABLES[target_os])), "; ".join(found))
+    for name in ("NOTICE.md", "BUILD-INFO.txt"):
+        check(components.holds_text(os.path.join(root, "licenses", name)), "licenses/%s present" % name)
+    return {n[0]: n[1] for n in notices}
 
 
 def check_binaries(root, target_os, target_arch, executables):
@@ -225,9 +226,12 @@ def check_binaries(root, target_os, target_arch, executables):
 
 
 def check_strings(root, forbid):
+    """The sources the archive carries are others' texts and the packaging scripts; they are not run."""
+    sources = os.path.join(root, "licenses", "sources")
     needles = [b"/nix/store/"] + [t.encode() for t in forbid if t]
     hits = []
-    for dirpath, _, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if os.path.join(dirpath, d) != sources]
         for name in filenames:
             full = os.path.join(dirpath, name)
             with open(full, "rb") as f:
@@ -238,7 +242,7 @@ def check_strings(root, forbid):
     check(not hits, "no /nix/store or build directory path in any file", "; ".join(hits[:20]))
 
 
-def check_versions(root, target_os, version):
+def check_versions(root, target_os, version, noticed):
     want = "himitsu-bako %s" % version
     exe = os.path.join(root, "libexec", "himitsu-bako", "himitsu-bako")
     rc, out, err = run([exe, "--version"])
@@ -250,10 +254,12 @@ def check_versions(root, target_os, version):
     check(rc == 0 and err.startswith("Usage: himitsu-bako "), "launcher --help", repr((rc, err[:80])))
     tools = os.path.join(root, "libexec", "himitsu-bako", "tools")
     for t in TOOLS[target_os]:
-        args, expect = TOOL_VERSIONS[t]
-        rc, out, err = run([os.path.join(tools, t)] + args, env={"PATH": "/usr/bin:/bin"})
+        option, component = VERSION_OPTION[t]
+        expect = noticed.get(component)
+        rc, out, err = run([os.path.join(tools, t), option], env={"PATH": "/usr/bin:/bin"})
         text = (out + err).strip()
-        check(rc == 0 and expect in text, "%s %s reports %s" % (t, " ".join(args), expect), text[:120])
+        check(rc == 0 and expect is not None and re.search(r"(?<![\d.])" + re.escape(expect) + r"(?![\d.])", text),
+              "%s %s reports the version of its notice, %s" % (t, option, expect), text[:120])
 
 
 def check_relocation(root, version):
@@ -290,22 +296,20 @@ def main():
     ap.add_argument("--arch", required=True, choices=("arm64", "x64"))
     ap.add_argument("--version", required=True)
     ap.add_argument("--forbid", action="append", default=[])
-    ap.add_argument("--skip-licenses", action="store_true")
     ap.add_argument("--ignore-top-dotfiles", action="store_true",
                     help="an installation: the installer's own dot files at the top are not the archive's")
     a = ap.parse_args()
     root = os.path.abspath(a.root)
     print("== layout")
     executables = check_layout(root, a.os, a.ignore_top_dotfiles)
-    if not a.skip_licenses:
-        print("== licences")
-        check_licenses(root, a.os)
+    print("== components")
+    noticed = check_components(root, a.os)
     print("== binaries")
     check_binaries(root, a.os, a.arch, executables)
     print("== strings")
     check_strings(root, a.forbid)
     print("== versions")
-    check_versions(root, a.os, a.version)
+    check_versions(root, a.os, a.version, noticed)
     print("== relocation")
     check_relocation(root, a.version)
     print("checks: %d failed" % len(failures))

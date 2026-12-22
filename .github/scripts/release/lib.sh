@@ -77,10 +77,52 @@ fetch_notices() {
   done <<< "$list"
 }
 
-# notice COMPONENT VERSION LICENSE SOURCE: one line of licenses/COMPONENTS.tsv.
+# What an executable has inside is in LICENCE_DIR/OBSERVED.tsv (executable, component, version), and
+# the notices are in LICENCE_DIR/COMPONENTS.tsv; components.py compares the two.
+# notice COMPONENT VERSION LICENCE ORIGIN TEXT: one notice. TEXT is the file or directory in LICENCE_DIR
+# that holds the licence text.
 notice() {
-  [[ -n ${NOTICE_FILE:-} ]] || die "NOTICE_FILE is not set"
-  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$NOTICE_FILE"
+  [[ $# -eq 5 ]] || die "notice $1: five arguments expected"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$@" >> "$LICENCE_DIR/COMPONENTS.tsv"
+}
+
+# upstream_notices TOOL: the texts and notices of UPSTREAM_NOTICES (pins.sh) for one bundled tool.
+upstream_notices() {
+  local tool component version licence sha url enc place
+  while IFS='|' read -r -u 3 tool component version licence sha url enc; do
+    [[ $tool == "$1" ]] || continue
+    place=$tool/${component//\//-}-$version
+    get_verified "$url" "$sha" "$LICENCE_DIR/$place/$(basename "${url%%\?*}")" "$enc"
+    notice "$component" "$version" "$licence" "inside $tool (upstream executable)" "$place"
+  done 3<<< "$UPSTREAM_NOTICES"
+}
+
+# haskell_notices GHC_PREFIX: the texts and notices of GHC's libraries inside the program, as
+# observed (OBSERVED.tsv), from the documentation that GHC's distribution carries.
+haskell_notices() {
+  local docs exe component version text place
+  docs=$(find "$1/share/doc" -maxdepth 1 -type d -name "*-ghc-$GHC_VERSION" | head -n 1)
+  while IFS=$'\t' read -r -u 3 exe component version; do
+    place=haskell/$component-$version
+    text=$docs/$component-$version/LICENSE
+    # The compiler's licence covers its runtime system.
+    [[ $component != rts ]] || text=$docs/ghc-$GHC_VERSION/LICENSE
+    [[ $exe == himitsu-bako && -f $text ]] || continue
+    mkdir -p "$LICENCE_DIR/$place"
+    cp "$text" "$LICENCE_DIR/$place/LICENSE"
+    notice "$component" "$version" "BSD-3-Clause" "comes with GHC $GHC_VERSION" "$place"
+  done 3< "$LICENCE_DIR/OBSERVED.tsv"
+}
+
+# ghc_carried DOWNLOAD_DIR DEST: GHC's own copies of GMP and libffi from its source release, in
+# DEST/gmp-tarballs and DEST/libffi-tarballs.
+ghc_carried() {
+  local top=${GHC_SOURCE_ASSET%-src.tar.xz}
+  fetch "$GHC_URL_BASE/$GHC_SOURCE_ASSET" "$GHC_SOURCE_SHA256" "$1/$GHC_SOURCE_ASSET"
+  rm -rf "$2" && mkdir -p "$2"
+  tar -xJf "$1/$GHC_SOURCE_ASSET" -C "$2" "$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$top/libffi-tarballs"
+  mv "$2/$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$2/$top/libffi-tarballs" "$2/"
+  rm -rf "${2:?}/$top"
 }
 
 # The machine this runs on, in the archives' terms (macos_arm64, linux_x64, ...).
