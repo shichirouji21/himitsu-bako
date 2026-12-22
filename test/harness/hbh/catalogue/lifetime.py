@@ -388,6 +388,7 @@ TIMELINE = {
 }
 NOTICE2 = b"Clipboard will be cleared in 2s.\n"
 NOT_SCHEDULED = b"Warning: could not schedule clipboard clear: "
+NOT_STARTED_LINE = re.compile(re.escape(NOT_SCHEDULED) + rb"fork/exec [^\n]*\n")  # the whole line after a failed start
 
 
 def send_at(ctx, delay, sigs, gap):
@@ -460,7 +461,7 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     # caught, was ignored or blocked, or whose state could not be read, and that did not end the
     # command, is a lost one.
     if ctx.notes.get("alive_at_send") and o["status"] == ["exit", 0]:
-        printed_all = o["stderr"] == normal or (warning_ok and o["stderr"].startswith(NOT_SCHEDULED))
+        printed_all = o["stderr"] == normal or (warning_ok and NOT_STARTED_LINE.fullmatch(o["stderr"]) is not None)
         if ctx.notes.get("disposition_at_send") == "default" and printed_all:
             o["at_exit"] = True
         else:
@@ -555,8 +556,6 @@ def certain_case(i, stage, sig, offset):
     run; a child that was faster than that is seen by the classification, and the case fails."""
     timeout, normal = (2, NOTICE2) if stage == "t1-start-failed" else (0, b"")
     argv = [b"--timeout=%d" % timeout, b"s17"]
-    warning = rb"Warning: could not schedule clipboard clear: fork/exec [^\n]*\n"
-
     def signal_now(ctx, after_end=False):
         def fn(pid):
             # The runner reaps the process between steps; within this one an ended process stays a zombie.
@@ -577,7 +576,7 @@ def certain_case(i, stage, sig, offset):
             "after-last-child": (held_writer, [Step("wait_hold", "held", timeout=20), Step("sleep", offset)]),
             "normal-end": ({}, []),
             "t1-start-failed": (held_writer, [Step("wait_hold", "held", timeout=20), Step("call", unexecutable(ctx)),
-                                              Step("release", "held"), Step("wait_stderr", warning)]),
+                                              Step("release", "held"), Step("wait_stderr", NOT_STARTED_LINE)]),
         }[stage]
         yield Call(argv, tools=tools, deadline=60, settle=3 if timeout else 0,
                    steps=steps + [Step("call_pid", signal_now(ctx, after_end=stage == "normal-end"), timeout=40,
@@ -590,7 +589,7 @@ def certain_case(i, stage, sig, offset):
         common_checks(ctx, o, normal, before, before, warning_ok=(stage == "t1-start-failed"))
         E.no_pending(ctx, o)
         if stage == "t1-start-failed":
-            o["l4_stage"] = stage if re.fullmatch(warning, o["stderr"]) else "unclassified"
+            o["l4_stage"] = stage if NOT_STARTED_LINE.fullmatch(o["stderr"]) else "unclassified"
         else:
             o["l4_stage"] = classify(ctx, o, ref)
         if o["l4_stage"] != stage:
