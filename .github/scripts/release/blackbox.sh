@@ -41,5 +41,5 @@ rc=0
     --work "$work/harness" --report "$work/harness-report.json"
 ) > "$work/harness.log" 2>&1 || rc=$?
 grep -E -A 8 '^FAIL' "$work/harness.log" || true
-grep -E '^series spread|scenario runs' "$work/harness.log" || tail -n 20 "$work/harness.log"
+grep -E '^series(:| .*certain: | spread)|scenario runs' "$work/harness.log" || tail -n 20 "$work/harness.log"
 exit "$rc"

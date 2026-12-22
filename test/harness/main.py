@@ -175,6 +175,8 @@ def l4_spread(outcomes) -> int:
     for name, stage, aim in sorted(rows):
         print("series %-16s %-18s %s" % (name, stage, aim))
     print("series spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
+    at_exit = sorted(r.scenario for r in outcomes for o in r.observations if o.get("at_exit"))
+    print(("series: %d signals met the instant of the exit (alive, default action, status 0) %s" % (len(at_exit), " ".join(at_exit))).rstrip())
     whole = len({r.scenario for r in outcomes if r.scenario.startswith("lt-random-")}) == lifetime.CASES
     missing = [s for s in lifetime.STAGES if counts[s] == 0]
     if whole and (missing or counts.get("unclassified")):

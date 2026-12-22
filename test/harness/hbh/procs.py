@@ -235,6 +235,36 @@ def alive(pid: int) -> bool:
     return struct.unpack_from("I", bsd.raw, 4)[0] != 5  # pbi_status SZOMB: ended
 
 
+def disposition(pid: int, signum: int) -> str | None:
+    """What the kernel does with this signal for the process now: "default" (its default action),
+    "caught", "ignored" or, where it can be read (Linux), "blocked" by the main thread. None when it
+    cannot be read. The scenario lt-disposition-reading shows it right on known states."""
+    bit = 1 << (signum - 1)
+    if IS_DARWIN:
+        # struct kinfo_proc begins with extern_proc: p_pid at 40, p_sigignore at 232, p_sigcatch at 236.
+        buf = ctypes.create_string_buffer(648)
+        size = ctypes.c_size_t(648)
+        mib = (ctypes.c_int * 4)(1, 14, 1, pid)  # CTL_KERN, KERN_PROC, KERN_PROC_PID
+        if _darwin_libc().sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value != 648 \
+                or struct.unpack_from("i", buf.raw, 40)[0] != pid:
+            return None
+        ignored, caught = struct.unpack_from("II", buf.raw, 232)
+        blocked = 0
+    else:
+        masks = {}
+        try:
+            with open("/proc/%d/status" % pid, "rb") as f:
+                for line in f:
+                    if line.startswith((b"SigBlk:", b"SigIgn:", b"SigCgt:")):
+                        masks[line[:6]] = int(line.split()[1], 16)
+        except (OSError, ValueError):
+            return None
+        if len(masks) != 3:
+            return None
+        blocked, ignored, caught = masks[b"SigBlk"], masks[b"SigIgn"], masks[b"SigCgt"]
+    return "caught" if caught & bit else "ignored" if ignored & bit else "blocked" if blocked & bit else "default"
+
+
 def children(pid: int) -> list[int]:
     """The process ids whose parent is `pid`, read without scanning every
     process (fast enough to poll in a tight loop)."""

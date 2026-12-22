@@ -12,6 +12,7 @@ records with one or two signals at random delays."""
 import json
 import os
 import random
+import re
 import signal
 import time
 
@@ -321,6 +322,35 @@ for sig in SIGS + (signal.SIGKILL,):
     exit_sweep(sig)
 
 
+# ------------------------------------------------------------ reading a signal's disposition
+
+def disposition_reading():
+    """procs.disposition against this process's own known states, on the machine that relies on it."""
+    def expect(ctx, obs):
+        sig, seen = signal.SIGUSR2, []
+        states = [("default", signal.SIG_DFL), ("caught", lambda *a: None), ("ignored", signal.SIG_IGN), ("default", signal.SIG_DFL)]
+        old = signal.getsignal(sig)
+        try:
+            for want, how in states:
+                signal.signal(sig, how)
+                seen.append((want, procs.disposition(os.getpid(), int(sig))))
+            if not procs.IS_DARWIN:  # macOS does not tell a thread's mask
+                signal.pthread_sigmask(signal.SIG_BLOCK, [sig])
+                seen.append(("blocked", procs.disposition(os.getpid(), int(sig))))
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, [sig])
+        finally:
+            signal.signal(sig, old)
+        seen.append((None, procs.disposition(1 << 23, int(sig))))  # above every system's highest process id
+        if any(want != got for want, got in seen):
+            ctx.fail("signal states read wrong (known, read): %r" % seen)
+
+    # Serial: it changes this process's own handlers, which only the main thread may.
+    scenario("lt-disposition-reading", calls=[], expect=expect, sides=PORT, tags=("C2", "lifetime", "serial"))
+
+
+disposition_reading()
+
+
 # ------------------------------------------------------------ the seeded random series
 #
 # Delays are drawn against this machine's own timing: a "timeline" case first
@@ -335,9 +365,14 @@ for sig in SIGS + (signal.SIGKILL,):
 # the moment the signal was sent), not from the window aimed at; the run's
 # summary prints the spread per stage, and a full series in which a stage was
 # never hit fails.
+# Every case aimed at a window can miss it: the machine's timing moves between the
+# reference and the aimed run, and a SIGINT before the first child can take D18's
+# outcome. So each stage also has a case that reaches it from a fact, not from a
+# clock (certain_case; t2 and t4 have only such cases), and that fails by itself when
+# it is classified elsewhere.
 
 SEED = 20261216
-CASES = 36
+CASES = 41
 STAGES = ("before-children", "children", "after-last-child", "normal-end",
           "t1-start-failed", "t2-handoff", "t4-after-detach")
 TIMELINE = {
@@ -352,6 +387,7 @@ TIMELINE = {
                        b"Clipboard will be cleared in 2s.\n", None, 2),
 }
 NOTICE2 = b"Clipboard will be cleared in 2s.\n"
+NOT_SCHEDULED = b"Warning: could not schedule clipboard clear: "
 
 
 def send_at(ctx, delay, sigs, gap):
@@ -362,27 +398,32 @@ def send_at(ctx, delay, sigs, gap):
         ctx.notes["t_launch"] = time.monotonic()
         ctx.notes["launch_wall"] = time.time()
         t_end = ctx.notes["t_launch"] + delay
-        if t_end - time.monotonic() > 0.002:
-            time.sleep(t_end - time.monotonic() - 0.002)
+        nap = t_end - time.monotonic() - 0.002  # read once: a second reading can already be later
+        if nap > 0:
+            time.sleep(nap)
         while time.monotonic() < t_end:
             pass
         ctx.notes["sig_wall"] = time.time()
         # Whether the process had already ended (the runner has not reaped it
         # yet, so an ended one is a zombie) when the first signal was sent.
-        ctx.notes["alive_at_send"] = procs.alive(pid)
-        os.kill(pid, int(sigs[0]))
+        send_noted(ctx, pid, sigs[0])
         if len(sigs) > 1:
             time.sleep(gap)
             os.kill(pid, int(sigs[1]))
     return fn
 
 
+def send_noted(ctx, pid, sig):
+    """Send the signal, noting just before whether the process was alive and what the kernel had
+    been told to do with that signal."""
+    ctx.notes["alive_at_send"] = procs.alive(pid)
+    ctx.notes["disposition_at_send"] = procs.disposition(pid, int(sig))
+    os.kill(pid, int(sig))
+
+
 def mark_and_signal(ctx, sig):
-    """A step: note whether the process is alive, then signal it."""
-    def fn(pid):
-        ctx.notes["alive_at_send"] = procs.alive(pid)
-        os.kill(pid, int(sig))
-    return fn
+    """A step: note the state of the process, then signal it."""
+    return lambda pid: send_noted(ctx, pid, sig)
 
 
 def own_children(o):
@@ -410,15 +451,28 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     if ctx.notes["first"] == int(signal.SIGINT) and core.d18_outcome(o):
         o["d18"] = True  # the runtime's start-up window (D18): nothing happened
         return
-    # A process still alive when signalled must end by that signal.
+    # A process still alive when signalled must end by that signal, with one exception, the instant of
+    # its exit: the command has printed everything and given the signal back its default action
+    # (docs/maintainer.md), and the kernel ends any process by such a signal unless it is already
+    # exiting. A SIGKILL, which nothing can catch, is lost in that instant as often (the exit sweeps).
+    # Only a reading that says "default" counts, and it stays true until the signal is sent: the
+    # command gives the signals back once and never installs a handler again. A signal that was still
+    # caught, was ignored or blocked, or whose state could not be read, and that did not end the
+    # command, is a lost one.
     if ctx.notes.get("alive_at_send") and o["status"] == ["exit", 0]:
-        ctx.fail("the process was alive when the signal was sent, yet it ended with status 0 (a swallowed signal)")
+        printed_all = o["stderr"] == normal or (warning_ok and o["stderr"].startswith(NOT_SCHEDULED))
+        if ctx.notes.get("disposition_at_send") == "default" and printed_all:
+            o["at_exit"] = True
+        else:
+            ctx.fail("the process was alive when the signal was sent, yet it ended with status 0 (a swallowed signal; "
+                     "%s when it was sent, output %s)" % (ctx.notes.get("disposition_at_send") or "its state could not be read",
+                                                          "complete" if printed_all else "incomplete"))
     if ctx.notes.get("alive_at_send") is False and o["status"] != ["exit", 0]:
         ctx.fail("the process had already ended when the signal was sent, yet its status is %r" % o["status"])
     E.stdout(ctx, o, b"")
     if o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
         ctx.fail("status %r: neither a normal end nor the first signal %s" % (o["status"], ctx.notes["first"]))
-    if not normal.startswith(o["stderr"]) and not (warning_ok and o["stderr"].startswith(b"Warning: could not schedule clipboard clear: ")):
+    if not normal.startswith(o["stderr"]) and not (warning_ok and o["stderr"].startswith(NOT_SCHEDULED)):
         ctx.fail("stderr %r is not a prefix of the normal output %r" % (o["stderr"], normal))
     got = recovered_set(o)
     if got not in (expected_set(before), expected_set(after)):
@@ -493,6 +547,72 @@ def big24(ctx):
     return (ctx.canary * ((16 << 20) // len(ctx.canary) + 1))[:16 << 20]
 
 
+def certain_case(i, stage, sig, offset):
+    """One stage, reached from a fact: a child that is held, an event that was seen, or the end of
+    the process; the signal follows it at a random offset where that cannot change the stage. The
+    one clock left is before the first child, where nothing can be held: a SIGTERM (D18 is about
+    SIGINT only) at once after the launch, milliseconds before the first child of the reference
+    run; a child that was faster than that is seen by the classification, and the case fails."""
+    timeout, normal = (2, NOTICE2) if stage == "t1-start-failed" else (0, b"")
+    argv = [b"--timeout=%d" % timeout, b"s17"]
+    warning = rb"Warning: could not schedule clipboard clear: fork/exec [^\n]*\n"
+
+    def signal_now(ctx, after_end=False):
+        def fn(pid):
+            # The runner reaps the process between steps; within this one an ended process stays a zombie.
+            limit = time.monotonic() + 30
+            while after_end and procs.alive(pid) and time.monotonic() < limit:
+                time.sleep(0.001)
+            ctx.notes["sig_wall"] = time.time()
+            send_noted(ctx, pid, sig)
+        return fn
+
+    def calls(ctx):
+        ctx.notes["first"] = int(sig)
+        yield Call(argv, deadline=60, settle=timeout + 12 if timeout else 0)
+        held_writer = {"pbcopy": {"default": {"hold": "held"}}}
+        tools, steps = {
+            "before-children": ({}, []),
+            "children": (age_held(hold="held"), [Step("wait_hold", "held", timeout=20), Step("sleep", offset)]),
+            "after-last-child": (held_writer, [Step("wait_hold", "held", timeout=20), Step("sleep", offset)]),
+            "normal-end": ({}, []),
+            "t1-start-failed": (held_writer, [Step("wait_hold", "held", timeout=20), Step("call", unexecutable(ctx)),
+                                              Step("release", "held"), Step("wait_stderr", warning)]),
+        }[stage]
+        yield Call(argv, tools=tools, deadline=60, settle=3 if timeout else 0,
+                   steps=steps + [Step("call_pid", signal_now(ctx, after_end=stage == "normal-end"), timeout=40,
+                                      optional=stage == "t1-start-failed")])
+
+    def expect(ctx, obs):
+        ref, o = obs
+        E.exit_ok(ctx, ref)
+        before = {n: ctx.value(n) for n in NAMES}
+        common_checks(ctx, o, normal, before, before, warning_ok=(stage == "t1-start-failed"))
+        E.no_pending(ctx, o)
+        if stage == "t1-start-failed":
+            o["l4_stage"] = stage if re.fullmatch(warning, o["stderr"]) else "unclassified"
+        else:
+            o["l4_stage"] = classify(ctx, o, ref)
+        if o["l4_stage"] != stage:
+            ctx.fail("this case reaches the stage %s for certain, but it was classified %s (status %r, children %r, stderr %r)"
+                     % (stage, o["l4_stage"], o["status"], [t for _, t in own_children(o)], o["stderr"]))
+        sent = ctx.notes.get("sig_wall", 0) - o["started_wall"]
+        o["l4_aim"] = "certain: %s at +%.4f s; the reference's first child at +%.4f s" % (sig.name, sent, own_children(ref)[0][0])
+
+    # Serial like the rest of the series.
+    scenario("lt-random-%03d" % i, setup=store24, calls=calls, expect=expect, sides=PORT,
+             tags=("C2", "A7", "lifetime", "random", "serial"), note="%s for certain, %s" % (stage, sig.name))
+
+
+def unexecutable(ctx):
+    """A step: the staged program can no longer be started, so that a cleaner's start fails."""
+    def fn():
+        for n in os.listdir(ctx.path("sub", "exe")):
+            if os.path.isfile(ctx.path("sub", "exe", n)):
+                os.chmod(ctx.path("sub", "exe", n), 0o400)
+    return fn
+
+
 def cleaner_case(i, kind, sig, offset):
     """t1, t2 and t4 from their hold points, with a random offset."""
     def calls(ctx):
@@ -508,12 +628,8 @@ def cleaner_case(i, kind, sig, offset):
                          steps=[Step("until", cleaner_started(ctx), timeout=30), Step("sleep", 0.3 + offset),
                                 Step("call_pid", mark_and_signal(ctx, sig))])]
 
-        def unexecutable():
-            for n in os.listdir(ctx.path("sub", "exe")):
-                if os.path.isfile(ctx.path("sub", "exe", n)):
-                    os.chmod(ctx.path("sub", "exe", n), 0o400)
         return [Call([b"--timeout=2", b"s17"], deadline=60, settle=3, tools={"pbcopy": {"default": {"hold": "held"}}},
-                     steps=[Step("wait_hold", "held"), Step("call", unexecutable), Step("release", "held"),
+                     steps=[Step("wait_hold", "held"), Step("call", unexecutable(ctx)), Step("release", "held"),
                             Step("sleep", offset), Step("signal", int(sig), optional=True)])]
 
     def expect(ctx, obs):
@@ -567,6 +683,10 @@ for _kind, _n, _span in (("t1-start-failed", 4, 0.02), ("t2-handoff", 4, 0.3), (
     for _ in range(_n):
         cleaner_case(_i, _kind, _rng.choice(SIGS), round(_rng.uniform(0.0, _span), 4))
         _i += 1
+for _stage, _sig in (("before-children", signal.SIGTERM), ("children", signal.SIGINT), ("after-last-child", signal.SIGHUP),
+                     ("normal-end", signal.SIGINT), ("t1-start-failed", signal.SIGTERM)):
+    certain_case(_i, _stage, _sig, round(_rng.uniform(0.0, 0.2), 4))
+    _i += 1
 
 
 # ------------------------------------------------------------ D17: SIGINT or SIGHUP ignored on entry
