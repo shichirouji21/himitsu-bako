@@ -139,6 +139,11 @@ def main():
         exiting = sum(1 for _, action in c["at_exit_cases"] if action == "exiting")
         print("exit sweep %-26s by the signal %3d, at the exit %3d (%d default, %d exiting), after the end %3d; still caught when sent %3d (machine %s)"
               % (name, c["by-signal"], c["at-exit"], c["at-exit"] - exiting, exiting, c["ended-before"], c["caught-at-send"], MACHINE))
+    needed = {r.scenario: r.observations[0]["handoff_reveals"] for r in results
+              if r.observations and "handoff_reveals" in r.observations[0]}
+    if needed:
+        print("handoff met: %d cases, %d at the first reveal%s (machine %s)" % (len(needed), sum(n == 1 for n in needed.values()),
+              "".join("; %s needed %s" % x for x in sorted(needed.items()) if x[1] != 1), MACHINE))
     for r in results:
         if r.observations and "startup_outcomes" in r.observations[0]:
             c = r.observations[0]["startup_outcomes"]

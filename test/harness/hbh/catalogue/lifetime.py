@@ -669,9 +669,8 @@ def cleaner_case(i, kind, sig, offset):
     def calls(ctx):
         ctx.notes["first"] = int(sig)
         if kind == "t2-handoff":
-            from .cleaner import resume_cleaner, stop_cleaner
-            return [Call([b"--timeout=30", b"big"], deadline=90, settle=4, after_exit=resume_cleaner(ctx),
-                         steps=[Step("call_pid", stop_cleaner(ctx)), Step("sleep", offset), Step("signal", int(sig))])]
+            from .cleaner import handoff_reveals
+            return handoff_reveals(ctx, lambda: [Step("sleep", offset, optional=True), Step("signal", int(sig), optional=True)])
         if kind == "t4-after-detach":
             # The notice blocks in a full stderr pipe, so the parent stays alive, detached.
             from .cleaner import cleaner_started
@@ -684,16 +683,21 @@ def cleaner_case(i, kind, sig, offset):
                             Step("sleep", offset), Step("signal", int(sig), optional=True)])]
 
     def expect(ctx, obs):
-        o = obs[0]
+        if kind != "t2-handoff":
+            return judge(ctx, obs[0])
+        from .cleaner import judge_handoff
+        judge_handoff(ctx, obs, big24(ctx), lambda o: judge(ctx, o))
+        if not ctx.notes["stopped"]:
+            obs[0].update(l4_stage="unclassified", l4_aim="%s, never met" % kind)
+
+    def judge(ctx, o):
         before = {n: ctx.value(n) for n in NAMES}
         if kind == "t2-handoff":
             before[b"big"] = big24(ctx)
-        normal = NOTICE2 if kind != "t2-handoff" else b"Clipboard will be cleared in 30s.\n"
+        normal = NOTICE2
         common_checks(ctx, o, normal, before, before, warning_ok=(kind == "t1-start-failed"))
         stage = None
         if kind == "t2-handoff":
-            if not ctx.notes.get("stopped"):
-                ctx.fail("the cleaner was never seen")
             E.status(ctx, o, "signal", int(sig))
             E.stderr(ctx, o, b"")
             if o["leftovers"]:

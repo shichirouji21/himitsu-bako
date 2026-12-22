@@ -64,10 +64,12 @@ def main():
             ran += 1
             msgs = r.failures + ([r.error] if r.error else [])
             hit = [m for m in msgs if re.search(e["failure"], m)]
+            first = r.observations[0] if r.observations else {}
+            reveal = " [failed on reveal %s of %s]" % (first["handoff_failed_on"], first["handoff_reveals"]) if "handoff_reveals" in first else ""
             red = bool(hit)
             green += not red
             print("%-4s %-28s %-48s %s" % ("red" if red else "FAIL", name, sc.name,
-                                          (hit[0] if hit else ("stayed green" if not msgs else "other failure: %r" % msgs[:2]))[:160]))
+                                          (hit[0] if hit else ("stayed green" if not msgs else "other failure: %r" % msgs[:2]))[:160]) + reveal)
     print("%d red-control runs, %d did not turn red, machine %s" % (ran, green, core.MACHINE))
     return 1 if green or not ran else 0
 

@@ -472,27 +472,85 @@ def big_value(ctx):
     return (ctx.canary * (BIG // len(ctx.canary) + 1))[:BIG]
 
 
-def stop_cleaner(ctx, timeout=30.0):
-    """A step: poll the binary's children in a tight loop until its cleaner
-    has exec'd, then stop it (SIGSTOP), before it can read the handoff."""
+# The handoff can only be met by looking for it: the cleaner is the program itself, so nothing can stand
+# in for it, and it must be found and stopped in the milliseconds that the handoff takes. A harness that
+# is not scheduled then misses it. So a case reveals up to this many times, until it has met the handoff.
+HANDOFF_REVEALS = 5
+NOTICE = b"Clipboard will be cleared in 2s.\n"
+
+
+def stop_cleaner(ctx, timeout=30.0, proof=1.0):
+    """A step, with the clipboard writer held: release the writer, whose end starts the cleaner, and
+    poll the binary's children in a tight loop until the cleaner has exec'd; then stop it (SIGSTOP).
+    The handoff is met when the binary cannot end after that: it is blocked writing to a cleaner that
+    does not read. A binary that had finished the handoff ends within milliseconds, so one that ends
+    in the `proof` seconds was met too late, or not at all; its cleaner is continued afterwards."""
     def fn(binary_pid):
+        with open(ctx.path("sub", "release", "held"), "wb"):
+            pass
         end = time.monotonic() + timeout
-        while time.monotonic() < end:
+        while ctx.notes["found"] is None and time.monotonic() < end:
             for c in procs.children(binary_pid):
                 p = procs.info(c)
                 if p is not None and p.argv[1:] == [ARG]:
                     os.kill(c, signal.SIGSTOP)
-                    ctx.notes["stopped"] = c
+                    ctx.notes["found"] = c
+                    break
+            else:
+                if not procs.alive(binary_pid):
                     return
-        ctx.notes["stopped"] = None
+        end = time.monotonic() + proof
+        while time.monotonic() < end:
+            if not procs.alive(binary_pid):
+                return
+            time.sleep(0.005)
+        ctx.notes["stopped"] = ctx.notes["found"]
     return fn
+
+
+def handoff_reveals(ctx, action):
+    """The calls of a case that needs the cleaner stopped during the handoff: reveals of the big secret,
+    until one in which that was met. `action`: the steps after that; the others end without them."""
+    for n in range(HANDOFF_REVEALS):
+        ctx.notes.update(found=None, stopped=None, reveals=n + 1)
+        yield Call([b"--timeout=2", b"big"], tools={"pbcopy": {"default": {"hold": "held"}}},
+                   steps=[Step("wait_hold", "held", timeout=30), Step("call_pid", stop_cleaner(ctx), timeout=40)] + action(),
+                   after_exit=resume_cleaner(ctx), settle=14, deadline=90)
+        if ctx.notes["stopped"]:
+            return
+
+
+def judge_handoff(ctx, obs, value, judge):
+    """`judge` for the reveal in which the handoff was met, the last one. Every other reveal was an
+    ordinary one and is judged as that, completely; a wrong one fails the case. Notes how many reveals
+    there were, and on which the first failure was."""
+    met, failed_on = bool(ctx.notes.get("stopped")), None
+    for n, o in enumerate(obs):
+        before = len(ctx.failures)
+        if met and n == len(obs) - 1:
+            judge(o)
+        else:
+            E.exit_ok(ctx, o, n)
+            E.stdout(ctx, o, b"", n)
+            E.stderr(ctx, o, NOTICE, n)
+            E.unchanged(ctx, o, n)
+            E.clipboard_writes(ctx, o, [value, b""], n)
+            if [p["argv"][1:] for p in o["pending"]] != [["--internal-clipboard-cleaner"]] or o["leftovers"]:
+                ctx.fail("call %d: an ordinary reveal leaves its cleaner and nothing else, and that ends: pending %r, left %r"
+                         % (n, [p["argv"] for p in o["pending"]], [p["argv"] for p in o["leftovers"]]))
+        if failed_on is None and len(ctx.failures) > before:
+            failed_on = n + 1
+    if not met:
+        ctx.fail("the cleaner was never seen, so the stage was not reached (%d reveals)" % len(obs))
+    if obs:
+        obs[0].update(handoff_reveals=len(obs), handoff_failed_on=failed_on)
 
 
 def resume_cleaner(ctx):
     """After the binary ended: continue the stopped cleaner if it still exists
     (checked by its argv, so that no other process is signalled)."""
     def fn():
-        pid = ctx.notes.get("stopped")
+        pid = ctx.notes.get("found")
         p = procs.info(pid) if pid else None
         ctx.notes["alive_before_resume"] = p is not None and p.argv[1:] == [ARG]
         if ctx.notes["alive_before_resume"]:
@@ -503,13 +561,12 @@ def resume_cleaner(ctx):
 
 def t2(name, action, expect_status, expect_stderr_re, note, gone_before_resume=True):
     def calls(ctx):
-        steps = [Step("call_pid", stop_cleaner(ctx))] + action(ctx)
-        return [Call([b"--timeout=30", b"big"], steps=steps, after_exit=resume_cleaner(ctx), settle=4, deadline=90)]
+        return handoff_reveals(ctx, lambda: action(ctx))
 
     def expect(ctx, obs):
-        o = obs[0]
-        if not ctx.notes.get("stopped"):
-            ctx.fail("the cleaner was never seen, so the stage was not reached")
+        judge_handoff(ctx, obs, big_value(ctx), lambda o: judge(ctx, o))
+
+    def judge(ctx, o):
         E.status(ctx, o, *expect_status)
         E.stderr_re(ctx, o, expect_stderr_re)
         # The reveal's write only: the cleaner never cleared, and none is left.
@@ -531,18 +588,18 @@ def kill_stopped(ctx):
         p = procs.info(pid) if pid else None
         if p is not None and p.argv[1:] == [ARG]:
             os.kill(pid, signal.SIGKILL)
-    return [Step("sleep", 0.2), Step("call", fn)]
+    return [Step("sleep", 0.2, optional=True), Step("call", fn, optional=True)]
 
 
 for sig in SIGS:
     # t2: a caught signal during the handoff: stopAll ends the stopped cleaner
     # (SIGKILL after the bound: a stopped process does not act on SIGTERM).
     t2("cl6-t2-signal-during-handoff-%s" % sig.name.lower(),
-       lambda ctx, sig=sig: [Step("sleep", 0.2), Step("signal", int(sig))],
+       lambda ctx, sig=sig: [Step("sleep", 0.2, optional=True), Step("signal", int(sig), optional=True)],
        ("signal", int(sig)), rb"\A\Z", "a caught signal while the parent is blocked writing the handoff")
 # The parent killed outright during the handoff: the cleaner, continued, sees
 # fewer bytes than announced and ends without a clipboard write (CL3).
-t2("cl6-t2-parent-killed-during-handoff", lambda ctx: [Step("sleep", 0.2), Step("signal", int(signal.SIGKILL))],
+t2("cl6-t2-parent-killed-during-handoff", lambda ctx: [Step("sleep", 0.2, optional=True), Step("signal", int(signal.SIGKILL), optional=True)],
    ("signal", int(signal.SIGKILL)), rb"\A\Z", "SIGKILL to the parent during the handoff", gone_before_resume=False)
 # The cleaner dies during the handoff: the write fails; the warning, status 0, no notice (CL6).
 t2("cl6-t2-cleaner-dies-during-handoff", kill_stopped, ("exit", 0),
