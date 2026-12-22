@@ -84,8 +84,10 @@ def main():
         os._exit(99)
     if kind in ("hang", "hang_ignore_term"):
         if kind == "hang_ignore_term":
-            for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            for s in (signal.SIGINT, signal.SIGHUP):
                 signal.signal(s, signal.SIG_IGN)
+            # Not ended by SIGTERM either, but noted: a scenario can wait until the program's stop has begun.
+            signal.signal(signal.SIGTERM, lambda *a: write_out(record, dict(out, hanging=True, got_term=True)))
         write_out(record, dict(out, hanging=True))
         while True:
             time.sleep(3600)

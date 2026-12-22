@@ -265,6 +265,22 @@ def disposition(pid: int, signum: int) -> str | None:
     return "caught" if caught & bit else "ignored" if ignored & bit else "blocked" if blocked & bit else "default"
 
 
+def pending(pid: int, signum: int) -> bool | None:
+    """Whether the kernel still holds this signal for the process, sent and not yet handed over. None when
+    that cannot be read: the process is gone, or macOS, whose process record no longer carries it."""
+    if IS_DARWIN:
+        return None
+    masks = []
+    try:
+        with open("/proc/%d/status" % pid, "rb") as f:
+            for line in f:
+                if line.startswith((b"SigPnd:", b"ShdPnd:")):
+                    masks.append(int(line.split()[1], 16))
+    except (OSError, ValueError):
+        return None
+    return any(m & (1 << (signum - 1)) for m in masks) if len(masks) == 2 else None
+
+
 def children(pid: int) -> list[int]:
     """The process ids whose parent is `pid`, read without scanning every
     process (fast enough to poll in a tight loop)."""

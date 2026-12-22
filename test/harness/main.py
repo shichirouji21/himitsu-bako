@@ -136,8 +136,8 @@ def main():
     sweeps = {r.scenario: r.observations[0]["exit_sweep"] for r in results
               if r.observations and "exit_sweep" in r.observations[0]}
     for name, c in sorted(sweeps.items()):
-        print("exit sweep %-26s by the signal %3d, ended before %3d, lost %3d at %s ms, first ended at %s ms (machine %s)"
-              % (name, c["by-signal"], c["ended-before"], c["lost"], c["lost_at_ms"][:12], c.get("first_ended_ms"), MACHINE))
+        print("exit sweep %-26s by the signal %3d, at the exit %3d, after the end %3d; still caught when sent %3d (machine %s)"
+              % (name, c["by-signal"], c["at-exit"], c["ended-before"], c["caught-at-send"], MACHINE))
     for r in results:
         if r.observations and "startup_outcomes" in r.observations[0]:
             c = r.observations[0]["startup_outcomes"]
@@ -177,6 +177,8 @@ def l4_spread(outcomes) -> int:
     print("series spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
     at_exit = sorted(r.scenario for r in outcomes for o in r.observations if o.get("at_exit"))
     print(("series: %d signals met the instant of the exit (alive, default action, status 0) %s" % (len(at_exit), " ".join(at_exit))).rstrip())
+    by_second = sorted(r.scenario for r in outcomes for o in r.observations if o.get("by_second"))
+    print(("series: %d commands ended by the second of two signals, the first still pending %s" % (len(by_second), " ".join(by_second))).rstrip())
     whole = len({r.scenario for r in outcomes if r.scenario.startswith("lt-random-")}) == lifetime.CASES
     missing = [s for s in lifetime.STAGES if counts[s] == 0]
     if whole and (missing or counts.get("unclassified")):

@@ -10,10 +10,12 @@ kind of child is held; a seeded random series of saves and reveals over 24
 records with one or two signals at random delays."""
 
 import json
+import json
 import os
 import random
 import re
 import signal
+import subprocess
 import time
 
 from . import scenario
@@ -59,11 +61,19 @@ def recovered_set(o):
                      for r in o["recovered"].values() if "name_hex" in r)
 
 
-def age_started(ctx):
-    """An until-step: an age child of this call has started (its record exists)."""
+def age_noted(ctx, key):
+    """An until-step: an age stand-in of this call has noted `key` in its outcome."""
     def fn(pid):
         d = ctx.path("sub", "records")
-        return any(n.endswith("-age.rec") for n in os.listdir(d))
+        for n in os.listdir(d):
+            if n.endswith("-age.rec.out"):
+                try:
+                    with open(os.path.join(d, n)) as f:
+                        if json.load(f).get(key):
+                            return True
+                except (OSError, ValueError):
+                    pass
+        return False
     return fn
 
 
@@ -94,16 +104,23 @@ for first, second in ((signal.SIGTERM, signal.SIGTERM), (signal.SIGINT, signal.S
     def expect(ctx, obs, first=first):
         clean_end(ctx, obs[0], first)
         E.unchanged(ctx, obs[0])
-        if not [c for c in obs[0]["children"] if c["tool"] == "age"]:
-            ctx.fail("no age child was recorded: the signals did not meet the stage they test")
+        if ctx.notes.get("alive_at_second") is not True:
+            ctx.fail("the command was not alive when the second signal was sent (%r): it did not meet the cleanup"
+                     % ctx.notes.get("alive_at_second"))
+
+    def send_second(ctx, second):
+        def fn(pid):
+            ctx.notes["alive_at_second"] = procs.alive(pid)
+            os.kill(pid, int(second))
+        return fn
 
     scenario("lt-second-signal-%s-then-%s" % (first.name.lower(), second.name.lower()), setup=setup,
-             calls=lambda ctx, first=first, second=second: [Call(
+             calls=lambda ctx, first=first, second=second, send_second=send_second: [Call(
                  [b"--timeout=0", b"alpha"], tools=age_held(do="hang_ignore_term"),
-                 # The first signal once an age child is running (it ignores SIGTERM, so the
-                 # cleanup takes more than a second); the second 0.3 s later, inside that cleanup.
-                 steps=[Step("until", age_started(ctx), timeout=30), Step("signal", int(first)), Step("sleep", 0.3),
-                        Step("signal", int(second), optional=True)])],
+                 # The first signal once an age child hangs that SIGTERM does not end, so that the cleanup
+                 # takes a second; the second one once that child has received the cleanup's SIGTERM.
+                 steps=[Step("until", age_noted(ctx, "hanging"), timeout=30), Step("signal", int(first)),
+                        Step("until", age_noted(ctx, "got_term"), timeout=30), Step("call_pid", send_second(ctx, second))])],
              expect=expect, sides=PORT, tags=("C2", "A7", "lifetime"))
 
 
@@ -194,9 +211,10 @@ def at_start(sig, runs, step_s):
     (before the runtime, while it starts, before and after the program's
     handlers, before any child). Each run ends by the signal with nothing on
     either stream, or, for SIGINT only, takes D18's outcome; in both cases
-    nothing was started or changed. The run reports how many runs took each
-    outcome; it need not meet the window to pass. Serial, so that the
-    delays hold."""
+    nothing was changed and nothing is left. The delay is only aimed: a signal
+    can come later than that, when age already runs, so nothing is judged by
+    it and an age child is allowed. The run reports how many runs took each
+    outcome; it need not meet the window to pass."""
     def kill_after(delay):
         def fn(pid):
             end = time.monotonic() + delay
@@ -258,10 +276,14 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
     writer is held; once released and finished, call k sends the signal
     k * 50 us later (0 to 10 ms: the command's cleanup, its final wait, its
     exit and after), asking the kernel just before whether the process was
-    still alive. Each run is "by-signal" (alive, ended by the signal),
-    "ended-before" (already ended, status 0) or "lost" (alive when sent,
-    yet status 0). SIGKILL, which cannot be caught, gives the floor: the
-    instant in which a process is alive to the check but already exiting."""
+    still alive and what it had been told to do with the signal. Each run is
+    "by-signal" (alive, ended by the signal), "ended-before" (already ended,
+    status 0) or "at-exit": alive, the signal at its default action, yet
+    status 0, which only a process that is already exiting can do. SIGKILL,
+    which nothing can catch, is swept beside the three and shows how often
+    that instant is met. Any other signal that a live command survives was
+    dropped, and fails the sweep. The delay is only aimed (a busy machine
+    adds milliseconds), so nothing is judged by it."""
     def release_then_signal(ctx, k):
         def fn(pid):
             with open(ctx.path("sub", "release", "held"), "wb"):
@@ -275,8 +297,8 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
             t = time.monotonic() + k * step_s
             while time.monotonic() < t:
                 pass
-            ctx.notes.setdefault("alive", {})[k] = procs.alive(pid)
-            os.kill(pid, int(sig))
+            send_noted(ctx, pid, sig)
+            ctx.notes.setdefault("sends", {})[k] = (ctx.notes["alive_at_send"], ctx.notes["disposition_at_send"])
         return fn
 
     def calls(ctx):
@@ -285,34 +307,30 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
                 for k in range(runs)]
 
     def expect(ctx, obs):
-        counts = {"by-signal": 0, "ended-before": 0, "lost": 0}
-        lost_at = []
+        counts = {"by-signal": 0, "ended-before": 0, "at-exit": 0, "caught-at-send": 0}
+        at_exit, lost = [], []
         for k, o in enumerate(obs):
-            alive = ctx.notes.get("alive", {}).get(k)
+            alive, action = ctx.notes.get("sends", {}).get(k, (None, None))
+            counts["caught-at-send"] += alive is True and action == "caught"
             if alive and o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
                 counts["by-signal"] += 1
-            elif o["status"] == ["exit", 0] and o["stderr"] == b"":
-                if alive:
-                    counts["lost"] += 1
-                    lost_at.append(round(k * step_s * 1000, 2))
-                else:
+            elif alive is not None and o["status"] == ["exit", 0] and o["stderr"] == b"":
+                if not alive:
                     counts["ended-before"] += 1
+                elif action == "default":
+                    counts["at-exit"] += 1
+                    at_exit.append(round(k * step_s * 1000, 2))
+                else:
+                    lost.append("%s, aimed at %.2f ms" % (action or "state not readable", k * step_s * 1000))
             else:
                 ctx.fail("call %d: alive when signalled: %r, status %r, stderr %r" % (k, alive, o["status"], o["stderr"]))
             E.no_pending(ctx, o, k)
             E.clipboard(ctx, o, ctx.value(b"alpha"), k)
         if counts["by-signal"] == 0 or counts["ended-before"] == 0:
             ctx.fail("the sweep did not reach both sides of the exit: %r" % counts)
-        # A signal may be lost only at the exit itself (its handler could not start
-        # before the process ended): within 1 ms before the first run that found the
-        # command already ended. One lost earlier was caught and dropped.
-        ended = [k * step_s * 1000 for k, o in enumerate(obs)
-                 if o["status"] == ["exit", 0] and not ctx.notes.get("alive", {}).get(k)]
-        if ended:
-            early = [t for t in lost_at if t < min(ended) - 1.0]
-            if early:
-                ctx.fail("signals lost before the exit (at %r ms; the first ended run at %.2f ms)" % (early, min(ended)))
-        obs[0]["exit_sweep"] = dict(counts, lost_at_ms=lost_at, first_ended_ms=round(min(ended), 2) if ended else None)
+        if lost:
+            ctx.fail("signals lost before the exit: %d, each with the signal's state when it was sent: %s" % (len(lost), "; ".join(lost[:12])))
+        obs[0]["exit_sweep"] = dict(counts, at_exit_ms=at_exit)
 
     scenario("lt-exit-sweep-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(), calls=calls,
              expect=expect, sides=PORT, tags=("C2", "lifetime", "serial"))
@@ -325,7 +343,11 @@ for sig in SIGS + (signal.SIGKILL,):
 # ------------------------------------------------------------ reading a signal's disposition
 
 def disposition_reading():
-    """procs.disposition against this process's own known states, on the machine that relies on it."""
+    """procs.disposition against this process's own known states, and procs.pending against a child that
+    blocks a signal, on the machine that relies on them."""
+    blocks = ("import signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2]); "
+              "print('ready', flush=True); sys.stdin.read()")
+
     def expect(ctx, obs):
         sig, seen = signal.SIGUSR2, []
         states = [("default", signal.SIG_DFL), ("caught", lambda *a: None), ("ignored", signal.SIG_IGN), ("default", signal.SIG_DFL)]
@@ -341,6 +363,16 @@ def disposition_reading():
         finally:
             signal.signal(sig, old)
         seen.append((None, procs.disposition(1 << 23, int(sig))))  # above every system's highest process id
+        child = subprocess.Popen([ctx.tools.python, "-I", "-c", blocks], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            child.stdout.readline()
+            for want in ((None, None) if procs.IS_DARWIN else (False, True)):  # macOS does not tell
+                seen.append((want, procs.pending(child.pid, int(sig))))
+                os.kill(child.pid, sig)
+        finally:
+            child.stdin.close()
+            child.wait(timeout=30)
+            child.stdout.close()
         if any(want != got for want, got in seen):
             ctx.fail("signal states read wrong (known, read): %r" % seen)
 
@@ -410,6 +442,10 @@ def send_at(ctx, delay, sigs, gap):
         send_noted(ctx, pid, sigs[0])
         if len(sigs) > 1:
             time.sleep(gap)
+            pending = procs.pending(pid, int(sigs[0]))
+            if pending is not None:
+                ctx.notes["first_pending_at_second"] = pending
+            ctx.notes["second"] = int(sigs[1])
             os.kill(pid, int(sigs[1]))
     return fn
 
@@ -471,8 +507,16 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     if ctx.notes.get("alive_at_send") is False and o["status"] != ["exit", 0]:
         ctx.fail("the process had already ended when the signal was sent, yet its status is %r" % o["status"])
     E.stdout(ctx, o, b"")
-    if o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
-        ctx.fail("status %r: neither a normal end nor the first signal %s" % (o["status"], ctx.notes["first"]))
+    # Two different signals within one wait for the disk (C2): the kernel holds the first until the wait is
+    # over and hands both over together, so the command can end by the second. Counted apart, and only
+    # when the kernel still listed the first as pending when the second was sent.
+    # Whatever else holds the first signal back, or no reading (macOS has none), leaves this a failure.
+    second = ctx.notes.get("second")
+    if second != ctx.notes["first"] and o["status"] == ["signal", second] and ctx.notes.get("first_pending_at_second") is True:
+        o["by_second"] = True
+    elif o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
+        ctx.fail("status %r: neither a normal end nor the first signal %s (still pending when the second was sent: %s)"
+                 % (o["status"], ctx.notes["first"], ctx.notes.get("first_pending_at_second", "no reading")))
     if not normal.startswith(o["stderr"]) and not (warning_ok and o["stderr"].startswith(NOT_SCHEDULED)):
         ctx.fail("stderr %r is not a prefix of the normal output %r" % (o["stderr"], normal))
     got = recovered_set(o)
