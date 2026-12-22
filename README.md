@@ -32,6 +32,13 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 
 The Nix package bundles the needed external runtime tools. See [installation details](docs/installation.md) for other setups.
 
+## 🖥️ Supported Platforms
+
+- **macOS** — Apple Silicon (ARM64) and Intel (x86-64).
+- **Linux** — ARM64 and x86-64.
+
+Prebuilt release archives for these four targets are planned but not yet available.
+
 ## 📦 Install
 
 ### Imperative (mise)
