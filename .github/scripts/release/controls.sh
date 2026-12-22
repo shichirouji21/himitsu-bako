@@ -94,7 +94,7 @@ planted
 rm "$bad/$tools/fzf"
 backend=macos
 [[ $os != linux ]] || backend=x11
-[[ $os != macos || ${CI:-} == true ]] || backend=substitute
+[[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || backend=substitute
 must_fail "a tool of the same name elsewhere on PATH runs" "FAIL no decoy ran" \
   python3 "$here/e2e.py" --launcher "$bad/bin/himitsu-bako" --os "$os" --backend "$backend" --version "${tag#v}" --work "$work/e2e"
 

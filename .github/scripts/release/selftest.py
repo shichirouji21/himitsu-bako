@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components as C  # noqa: E402
 import documented as D  # noqa: E402
+import e2e as E  # noqa: E402
 import release as R  # noqa: E402
 
 failed = []
@@ -163,6 +164,17 @@ DOC = "# T\n## A\n```bash\none\n```\ntext\n### Sub\n```bash\n# two\n## three\n``
 control("a section's bash blocks, sub-sections included", D.commands(DOC, "## A") == ["one\n", "# two\n## three\n"], repr(D.commands(DOC, "## A")))
 refuses("a heading that is not there", lambda: D.commands(DOC, "## D"), "0 headings")
 refuses("a section without commands", lambda: D.commands(DOC, "## C"), "no commands")
+
+# ---------------------------------------------------------------- the real clipboard
+
+HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+for backend in ("macos", "x11", "wayland"):
+    control("the %s clipboard is refused on a machine that is kept" % backend,
+            all(E.refusal(backend, env) for env in ({}, {"CI": "true"}, {"GITHUB_ACTIONS": "true"},
+                                                    {"RUNNER_ENVIRONMENT": "github-hosted"},
+                                                    dict(HOSTED, RUNNER_ENVIRONMENT="self-hosted"))), str(E.refusal(backend, {})))
+    control("and used on a hosted runner", E.refusal(backend, HOSTED) is None)
+control("the stand-in is accepted anywhere", E.refusal("substitute", {}) is None and E.refusal("substitute", HOSTED) is None)
 
 print("selftest: %d failed" % len(failed))
 sys.exit(1 if failed else 0)

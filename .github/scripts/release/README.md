@@ -91,5 +91,5 @@ SOURCE_SHA=$(git -C SRC rev-parse HEAD) bash .github/scripts/package-release-ass
 bash .github/scripts/verify-release-asset.sh SRC STAGE macos arm64 vX.Y.Z himitsu-bako
 ```
 
-SRC is a clean checkout that declares X.Y.Z. Outside CI the end-to-end test leaves the real pasteboard alone and uses a
-file in its place. The Linux build needs Docker and a Linux machine.
+SRC is a clean checkout that declares X.Y.Z. Anywhere but on a hosted runner a file stands in
+for the clipboard: the end-to-end test refuses a real one there. The Linux build needs Docker and a Linux machine.

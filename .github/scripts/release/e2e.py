@@ -10,13 +10,15 @@ bundled copies first, so a decoy that runs is a failure. Nothing of the real use
 store is always SECRET_STORE_DIR.
 
 Backends (the clipboard the program meets):
-  macos      the real pasteboard through /usr/bin/pbcopy and pbpaste (CI machines only);
+  macos      the real pasteboard through /usr/bin/pbcopy and pbpaste;
   x11        a private Xvfb display; the program uses the bundled xclip (the X11 tool wins, since no
              Wayland socket exists); the test reads and writes the clipboard with the system's xsel;
   wayland    a private headless sway; the program uses the bundled wl-copy and wl-paste; the test uses
              the system's wl-clipboard;
-  substitute pbcopy and pbpaste that keep the clipboard in a file (for a developer's machine, where the
-             real clipboard must not be touched): the flows run, the clipboard integration does not.
+  substitute pbcopy and pbpaste that keep the clipboard in a file: the flows run, the clipboard
+             integration does not.
+Every backend but the last is refused unless this runs on a hosted runner of GitHub Actions, a machine that
+is thrown away afterwards: on any other machine a mistake here could reach somebody's clipboard.
 
 The workflows: first save (identity created, ciphertext checked with the bundled age), more saves with a
 non-ASCII value, reveal by name, reveal through the bundled fzf on a pseudo-terminal, the detached
@@ -56,6 +58,15 @@ def check(ok, what, detail=""):
 
 def info(text):
     print("     " + text, flush=True)
+
+
+def refusal(backend, environment):
+    """Why this backend must not be used here, or None. A hosted runner says so in its environment."""
+    if backend == "substitute":
+        return None
+    if environment.get("GITHUB_ACTIONS") == "true" and environment.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        return None
+    return "the %s backend uses a real clipboard and runs only on a hosted runner; use substitute here" % backend
 
 
 class Clipboard:
@@ -482,6 +493,9 @@ def main():
     ap.add_argument("--version", required=True)
     ap.add_argument("--work", required=True)
     a = ap.parse_args()
+    refused = refusal(a.backend, os.environ)
+    if refused:
+        raise SystemExit("e2e: refused: " + refused)
     print("e2e: %s, backend %s" % (a.launcher, a.backend), flush=True)
     r = Run(a)
     try:

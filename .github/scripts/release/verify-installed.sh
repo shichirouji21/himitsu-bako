@@ -3,11 +3,9 @@
 # the structure (checks.py) and the end-to-end workflows with the real
 # clipboard (e2e.py): the macOS pasteboard; on Linux a private Xvfb with the
 # bundled xclip and a private headless sway with the bundled wl-clipboard.
+# Anywhere but on a hosted runner a file stands in for the clipboard.
 #
 #   verify-installed.sh ROOT_DIR TARGET_OS TARGET_ARCH VERSION WORK_DIR [checks.py options...]
-#
-# On a machine that is not CI the macOS pasteboard is left alone (a file
-# stands in for it) unless HB_E2E_BACKENDS says otherwise.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,16 +17,14 @@ root=$(cd "$1" && pwd)
 os=$2 arch=$3 version=$4 work=$5
 shift 5
 mkdir -p "$work"
-if [[ -n ${HB_E2E_BACKENDS:-} ]]; then
-  backends=$HB_E2E_BACKENDS
+if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+  [[ ${CI:-} != true ]] || die "CI verifies the real clipboard, on hosted runners"
+  backends=substitute
 elif [[ $os == linux ]]; then
   backends="x11 wayland"
-elif [[ ${CI:-} == true ]]; then
-  backends=macos
 else
-  backends=substitute
+  backends=macos
 fi
-[[ ${CI:-} == true && $backends == *substitute* ]] && die "CI verifies the real clipboard"
 
 failed=0
 python3 "$here/checks.py" --root "$root" --os "$os" --arch "$arch" --version "$version" "$@" || failed=1
