@@ -46,7 +46,13 @@ def make_socket(ctx, d):
     p = procs.start([ctx.tools.python, "-I", "-c",
                      "import socket; s = socket.socket(socket.AF_UNIX); s.bind('wayland-0'); s.close()"],
                     cwd=d, env={}, stdin=subprocess.DEVNULL)
-    if p.wait(timeout=30) != 0:
+    try:
+        p.wait(timeout=30)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    if p.returncode != 0:
         raise RuntimeError("the helper that binds wayland-0 ended with status %d" % p.returncode)
 
 

@@ -230,8 +230,9 @@ def main():
                         "--only", "no-such-scenario-xyz"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={})
     control("a run in which no scenario ran exits non-zero", p.returncode != 0, p.stdout.decode().strip()[-80:])
 
-    # 5c. No process is started while an executable is being written (procs.NO_FORK), and the harness starts
-    #     its processes in one place only. (portonly.py has the one other call, in a script it writes.)
+    # 5c. A start waits for the lock that the writers of executables and the other starts hold (procs.NO_FORK),
+    #     and the harness starts its processes in one place. The stand-ins (subst.py) fork by design, and
+    #     portonly.py's one call is in a script it writes.
     import re
     import threading
     started = []
@@ -242,13 +243,18 @@ def main():
         waited = not started
     t.join()
     control("no process is started while an executable is written", waited and started[0].wait(timeout=30) == 0)
-    calls = []
+    word = re.compile(r"\b(subprocess\.(?:Popen|run|call|check_call|check_output|getoutput|getstatusoutput)|os\.(?:fork|forkpty|posix_spawnp?|spawn\w+|system|popen)"
+                      r"|pty\.(?:fork|spawn)|multiprocessing|ProcessPoolExecutor)\b|^\s*from (?:subprocess|os|pty) import")
+    calls = set()
     for d, _, files in os.walk(os.path.join(here, "hbh")):
         for n in sorted(files):
             if n.endswith(".py"):
                 with open(os.path.join(d, n)) as f:
-                    calls += [n for line in f if re.search(r"subprocess\.(Popen|run|call|check_call|check_output)\(", line)]
-    control("the harness starts its processes in one place", sorted(calls) == ["portonly.py", "procs.py"], repr(sorted(calls)))
+                    calls |= {(n, m[1]) for line in f for m in [word.search(line.split("#")[0])] if m and '"""' not in line and "->" not in line}
+    control("the harness starts its processes in one place",
+            calls == {("portonly.py", "subprocess.run"), ("procs.py", "subprocess.Popen"), ("subst.py", "os.fork")}, repr(sorted(calls, key=repr)))
+    planted = ["p = subprocess.Popen(x)", "pid = os.fork()", "os.posix_spawn(a, b, c)", "os.system(x)", "pid, fd = pty.fork()", "from os import fork"]
+    control("the words it looks for find a planted start", all(word.search(x) for x in planted) and not word.search("p = procs.start(x)"))
 
     # 6. The catalogue's own controls hold: SAFE-4 refusals, the leak detector
     #    red on the baseline's temp file, the never-offered fzf line.

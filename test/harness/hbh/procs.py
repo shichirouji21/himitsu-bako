@@ -21,8 +21,12 @@ IS_DARWIN = sys.platform == "darwin"
 
 
 # Scenarios run in threads. Between its fork and its exec a child has a copy of every file this process has
-# open, and a file that is open for writing cannot be executed ("text file busy"). So an executable is
-# written, and a process started, only while this lock is held: the writers take it, and so does `start`.
+# open, and Linux does not execute a file that is open for writing ("text file busy"). So every process is
+# started under this lock, and `start` returns only when the child runs its own program. When a scenario's
+# program starts, no other child is between the two, so whatever the scenario wrote and closed before is open
+# for writing nowhere. That rests on nothing executable being written while a program of the scenario runs:
+# the runner has ended every process of one call before the files of the next are written. The writers of
+# the stand-ins and of the staged program take the lock as well.
 NO_FORK = threading.Lock()
 
 
