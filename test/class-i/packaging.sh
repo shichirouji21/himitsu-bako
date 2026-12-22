@@ -11,8 +11,8 @@ for label in wrapped overlayed; do
   env -i HOME="$W/e9-home" "$exe" --version > "$out/io/e9-$label.out" 2> "$out/io/e9-$label.err"
   st=$?
   hb_say "  exit status: $st; stdout: $(cat "$out/io/e9-$label.out"); stderr bytes: $(wc -c < "$out/io/e9-$label.err")"
-  if [ "$st" = 0 ] && [ "$(cat "$out/io/e9-$label.out")" = "himitsu-bako 2.0.1" ] && [ ! -s "$out/io/e9-$label.err" ]; then
-    hb_say "VERDICT E9 $label: answers --version as himitsu-bako 2.0.1"
+  if [ "$st" = 0 ] && [ "$(cat "$out/io/e9-$label.out")" = "himitsu-bako 2.0.2" ] && [ ! -s "$out/io/e9-$label.err" ]; then
+    hb_say "VERDICT E9 $label: answers --version as himitsu-bako 2.0.2"
   else
     hb_say "VERDICT E9 $label: FAILED"
     e9_fail=1

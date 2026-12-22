@@ -22,11 +22,11 @@
  {
   "row": "D10",
   "scenario": ".",
-  "why": "version 2.0.1",
+  "why": "version 2.0.2",
   "rewrite": {
    "field": "stdout",
    "from": "himitsu-bako 1.1.0\n",
-   "to": "himitsu-bako 2.0.1\n"
+   "to": "himitsu-bako 2.0.2\n"
   }
  },
  {

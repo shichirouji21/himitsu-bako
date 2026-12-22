@@ -131,7 +131,7 @@ lands, files left after SIGKILL, and the others there).
   <cause>`, status 1. Both tools' stderr is captured and never passed through; `<cause>` may quote the tool's own
   error line. Other new failures use the same `Error: <text>` form and are listed in the ledger with their
   trigger.
-- **D10** Version `2.0.1` in `--version`, the Cabal file, the flake and the changelog.
+- **D10** Version `2.0.2` in `--version`, the Cabal file, the flake and the changelog.
 - **D11** The usage synopsis puts `[--timeout=N]` before the action or name, `Usage: himitsu-bako [--timeout=N]
   [-s|-d|-r|name]`, because the baseline's synopsis describes an order that fails. It shows the program's base
   name where the baseline shows argv[0]: GHC's standard call gives the base name, and the invoked path would need

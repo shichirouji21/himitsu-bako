@@ -41,7 +41,7 @@ def flag_error(side: str, line: bytes) -> bytes:
     return line + b"\n" + usage(side) + b"Error: " + line + b"\n"
 
 
-VERSION = {"baseline": b"himitsu-bako 1.1.0\n", "port": b"himitsu-bako 2.0.1\n"}
+VERSION = {"baseline": b"himitsu-bako 1.1.0\n", "port": b"himitsu-bako 2.0.2\n"}
 
 FZF_MISSING = b"Error: fzf is not installed. Install fzf, for example: brew install fzf, apt install fzf, or dnf install fzf\n"
 NO_READER = {

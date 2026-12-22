@@ -92,7 +92,7 @@ VARIANTS = {
 
 # The step's own last line, and the lines that must come just before it (regular expressions).
 EXPECT = {
-    "setup": ("OK: testing himitsu-bako 2.0.1", []),
+    "setup": ("OK: testing himitsu-bako 2.0.2", []),
     "step-1": ("step 1 done", [r"Creating local age identity at .*/store/identity\.txt", r'Secret name: Saved "alpha"\.',
                                r"identity\.txt", r"recipient\.txt", r"secrets"]),
     "step-2": ("step 2 done", [r'Secret name: Saved "beta"\.', r'Secret name: Saved "gamma"\.']),
