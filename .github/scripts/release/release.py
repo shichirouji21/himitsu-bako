@@ -7,10 +7,11 @@
   python3 release.py attach  --repo OWNER/NAME --tag vX.Y.Z --id ID --commit SHA --bundle DIR
       attaches the bundle to that draft, downloads it again and compares
 
-The archives go only into a draft that nobody can see yet and that holds none of them. A published
-or immutable release, and a draft that holds a file of an expected name (whole or half uploaded), are
-refused before anything is written, with a list of what the release holds. Nothing is ever replaced,
-removed or published here: the maintainer empties a draft by hand and publishes it by hand.
+The archives go only into an empty draft that nobody can see yet. A published or immutable release, and
+a draft that holds any file, whole or half uploaded, are refused before anything is written, with a list
+of what the release holds. When something fails after the first file was sent, the list is given again.
+Nothing is ever replaced, removed or published here: the maintainer empties a draft by hand and
+publishes it by hand.
 
 GitHub does not find a draft by its tag (it answers 404), only in the list of releases, and lists
 drafts only for a token that may write. After that the release is addressed by its id.
@@ -60,9 +61,8 @@ def require_fillable(release, tag):
         raise Refused("the release of %s is immutable; %s" % (tag, holdings(release)))
     if not release["draft"]:
         raise Refused("the release of %s is published; its files are final; %s" % (tag, holdings(release)))
-    taken = sorted({a["name"] for a in release["assets"]} & set(expected_names(tag)))
-    if taken:
-        raise Refused("the draft of %s already has %s; %s" % (tag, ", ".join(taken), holdings(release)))
+    if release["assets"]:
+        raise Refused("the draft of %s is not empty; %s" % (tag, holdings(release)))
     return release
 
 
@@ -119,6 +119,18 @@ def attach(repo, tag, release_id, commit, directory):
         raise Refused("%s points at %s, the archives were built from %s" % (tag, now, commit))
     where = "repos/%s/releases/%s" % (repo, release_id)
     require_fillable(gh(where), tag)
+    try:
+        fill_and_compare(repo, tag, where, directory, digests)
+    except Refused as e:
+        try:
+            left = holdings(gh(where))
+        except Refused as unknown:
+            left = "what it holds now is not known: %s" % unknown
+        raise Refused("%s\nThe draft of %s was being filled; %s" % (e, tag, left))
+    print("the draft of %s holds the bundle; it is not published" % tag)
+
+
+def fill_and_compare(repo, tag, where, directory, digests):
     for name in expected_names(tag):
         kind = "application/gzip" if name.endswith(".gz") else "text/plain"
         gh("--method", "POST", "-H", "Content-Type: " + kind, "--input", os.path.join(directory, name),
@@ -133,8 +145,7 @@ def attach(repo, tag, release_id, commit, directory):
         if got != digests.get(a["name"]):
             found.append("%s downloads with sha256 %s, the bundle's is %s" % (a["name"], got, digests.get(a["name"])))
     if found:
-        raise Refused("the draft of %s is not the bundle: %s; %s" % (tag, "; ".join(found), holdings(release)))
-    print("the draft of %s holds the bundle; it is not published" % tag)
+        raise Refused("the draft of %s is not the bundle: %s" % (tag, "; ".join(found)))
 
 
 def main():

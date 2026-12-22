@@ -4,8 +4,12 @@ check to name it, beside the faultless case that must pass.
   python3 -I -B selftest.py
 """
 
+import contextlib
+import hashlib
+import io
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components as C  # noqa: E402
@@ -144,10 +148,10 @@ def release(draft=True, immutable=False, assets=(), tag=TAG):
 control("the five names of a release", NAMES == ["himitsu-bako-v1.2.3-%s.tar.gz" % p for p in
         ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64")] + ["SHA256SUMS"])
 control("an empty draft may be filled", R.require_fillable(release(), TAG)["id"] == 7)
-control("a draft with an unrelated file may be filled", R.require_fillable(release(assets=[asset("notes.txt")]), TAG)["id"] == 7)
+refuses("a draft with an unrelated file", lambda: R.require_fillable(release(assets=[asset("notes.txt")]), TAG), "is not empty")
 refuses("a published release", lambda: R.require_fillable(release(draft=False), TAG), "is published")
 refuses("an immutable release", lambda: R.require_fillable(release(immutable=True), TAG), "is immutable")
-refuses("a draft that has one of the files", lambda: R.require_fillable(release(assets=[asset(NAMES[0])]), TAG), "already has " + NAMES[0])
+refuses("a draft that has one of the files", lambda: R.require_fillable(release(assets=[asset(NAMES[0])]), TAG), NAMES[0] + ", 1 bytes, uploaded")
 refuses("a draft with a half uploaded file", lambda: R.require_fillable(release(assets=[asset("SHA256SUMS", "starter")]), TAG), "starter")
 refuses("a release of another tag", lambda: R.require_fillable(release(tag="v1.2.4"), TAG), "is for v1.2.4")
 refuses("no release for the tag", lambda: R.only_release([release(tag="v1.2.4")], TAG), "0 releases for v1.2.3")
@@ -157,6 +161,62 @@ whole = release(assets=[asset(n) for n in NAMES])
 control("a filled draft equals its bundle", R.differences(whole, TAG, dict.fromkeys(NAMES, "aa")) == [])
 control("a missing, a foreign and a differing file are each named", len(R.differences(
     release(assets=[asset(n) for n in NAMES[1:]] + [asset("x")]), TAG, dict(dict.fromkeys(NAMES, "aa"), SHA256SUMS="bb"))) == 3)
+
+# The whole of attach, against a stand-in for GitHub: an upload that breaks off, and a file that changes on the way.
+
+
+class GitHub:
+    def __init__(self, breaks_at=None, damages=None, assets=()):
+        self.breaks_at, self.damages, self.assets, self.writes = breaks_at, damages, list(assets), 0
+
+    def __call__(self, *args, raw=False):
+        path = args[-1]
+        if "POST" in args:
+            self.writes += 1
+            name = path.partition("?name=")[2]
+            with open(args[args.index("--input") + 1], "rb") as f:
+                data = f.read() + (b"damaged" if name == self.damages else b"")
+            broken = self.writes == self.breaks_at
+            digest = None if broken else "sha256:" + hashlib.sha256(data).hexdigest()
+            self.assets.append({"id": self.writes, "name": name, "size": len(data), "state": "starter" if broken else "uploaded",
+                                "digest": digest, "data": data})
+            if broken:
+                raise R.Refused("GitHub: HTTP 502")
+            return {}
+        if "/git/ref/" in path:
+            return {"object": {"type": "commit", "sha": "c" * 40}}
+        if "/assets/" in path:
+            return next(a["data"] for a in self.assets if str(a["id"]) == path.rpartition("/")[2])
+        return release(assets=self.assets)
+
+
+def attach(github, commit="c" * 40):
+    real, R.gh = R.gh, github
+    try:
+        with tempfile.TemporaryDirectory() as bundle:
+            for n in NAMES:
+                with open(os.path.join(bundle, n), "w") as f:
+                    f.write(n)
+            with contextlib.redirect_stdout(io.StringIO()):
+                R.attach("o/r", TAG, 7, commit, bundle)
+    finally:
+        R.gh = real
+
+
+github = GitHub()
+attach(github)
+control("an empty draft is filled with the five files", [a["name"] for a in github.assets] == NAMES)
+github = GitHub(breaks_at=3)
+refuses("an upload that breaks off says what the draft holds", lambda: attach(github), "HTTP 502\nThe draft of v1.2.3 was being filled; "
+        "it holds:\n  %s, %d bytes, uploaded" % (NAMES[0], len(NAMES[0])))
+refuses("the half uploaded file is in that list", lambda: attach(GitHub(breaks_at=3)), "%s, %d bytes, starter" % (NAMES[2], len(NAMES[2])))
+refuses("a file that is not what was sent", lambda: attach(GitHub(damages=NAMES[1])), NAMES[1] + " is uploaded with")
+github = GitHub(assets=[asset("notes.txt")])
+refuses("a draft that is not empty", lambda: attach(github), "is not empty")
+control("nothing was written to it", github.writes == 0)
+github = GitHub()
+refuses("a tag that points elsewhere", lambda: attach(github, commit="d" * 40), "the archives were built from ddd")
+control("nothing was written then either", github.writes == 0)
 
 # ---------------------------------------------------------------- the documented commands
 

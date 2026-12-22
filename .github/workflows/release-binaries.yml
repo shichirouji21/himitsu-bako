@@ -7,8 +7,8 @@
 #   commit. No tag is needed and nothing is uploaded to a release.
 # - Release: dispatched by hand from the default branch for an existing tag.
 #   Builds and verifies the tag's commit and, with "build-and-attach", attaches
-#   the four archives and SHA256SUMS to the tag's draft release. The workflow
-#   never replaces or removes a file of a release and never publishes one.
+#   the four archives and SHA256SUMS to the tag's empty draft release. The
+#   workflow never replaces or removes a file of a release and never publishes one.
 # - Verification: dispatched by hand with "verify-published" for a published
 #   release. Downloads its files as anybody would, checks and runs them on the
 #   four platforms, by hand and through mise. Nothing is built.
