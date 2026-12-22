@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.stdout.reconfigure(errors="backslashreplace")
 sys.stderr.reconfigure(errors="backslashreplace")
 
-from hbh import compare, core, fixtures, sandbox  # noqa: E402
+from hbh import compare, core, expect, fixtures, sandbox  # noqa: E402
 from hbh.catalogue import load_all  # noqa: E402
 
 MACHINE = "darwin" if sys.platform == "darwin" else "linux"
@@ -46,6 +46,8 @@ def main():
     ap.add_argument("--strace", help="strace, for traced scenarios (class I only)")
     ap.add_argument("--baseline")
     ap.add_argument("--port")
+    ap.add_argument("--libc", choices=sorted(expect.ELOOP), default="system",
+                    help="the C library of the --port binary, whose words for a system error it prints (D8)")
     ap.add_argument("--work", required=True)
     ap.add_argument("--only", action="append", default=[])
     ap.add_argument("--skip", action="append", default=[])
@@ -61,6 +63,7 @@ def main():
 
     if a.class_i:
         sandbox.safe9_check()
+    expect.PORT_LIBC = a.libc
 
     scenarios = load_all()
     sel = [s for s in scenarios

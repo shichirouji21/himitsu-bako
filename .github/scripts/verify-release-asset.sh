@@ -80,7 +80,9 @@ harness_tools() {
 blackbox() {
   # Timing scenarios need a machine that is not overloaded: one job per CPU
   # beyond the first, at most four.
-  local cpus jobs rc
+  # The Linux program is linked against musl and prints musl's words for a system error.
+  local cpus jobs rc libc=system
+  [[ $target_os == linux ]] && libc=musl
   cpus=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)
   jobs=$((cpus - 1))
   ((jobs < 1)) && jobs=1
@@ -89,7 +91,7 @@ blackbox() {
   (
     cd "$source_dir/test/harness"
     python3 -I -B main.py --jobs "$jobs" --rec "$work/rec/hb-rec" --python "$(command -v python3)" \
-      --age-dir "$work/age-dir" --fzf-dir "$work/fzf-dir" --port "$program" \
+      --age-dir "$work/age-dir" --fzf-dir "$work/fzf-dir" --port "$program" --libc "$libc" \
       --work "$work/harness" --report "$work/harness-report.json"
   ) > "$work/harness.log" 2>&1
   rc=$?

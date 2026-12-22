@@ -111,7 +111,7 @@ def recipient_loop():
         E.exit_fail(ctx, o)
         op = b"open" if ctx.side == "baseline" else b"stat"
         E.stderr(ctx, o, E.err(b"failed to write age recipient: " + op + b" " + ctx.root.pb("store", "recipient.txt")
-                               + b": too many levels of symbolic links"))
+                               + b": " + E.eloop(ctx.side)))
         E.unchanged(ctx, o)
         E.children(ctx, o, [])
 

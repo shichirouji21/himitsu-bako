@@ -54,6 +54,17 @@ NO_WRITER = {
 }
 
 
+# The C library of the port under test (main.py --libc) and its words for ELOOP: the port prints the
+# system's own description of an error (D8). "system" is glibc's and macOS's, and that of 1.1.0; a
+# program linked statically against musl has musl's.
+PORT_LIBC = "system"
+ELOOP = {"system": b"too many levels of symbolic links", "musl": b"symbolic link loop"}
+
+
+def eloop(side: str) -> bytes:
+    return ELOOP[PORT_LIBC if side == "port" else "system"]
+
+
 def goq(s: bytes) -> bytes:
     """Go's %q (strconv.Quote) of a byte string."""
     out = [b'"']
