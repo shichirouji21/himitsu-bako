@@ -93,6 +93,9 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
   run on macOS abort at the first `installHandler` with `ACQUIRE_LOCK failed (rts/posix/Signals.c:376): 22` (the
   runtime then never initialises its signal mutex; glibc's zeroed mutex happens to work), and was reverted in
   1b6f56b. A C entry point that blocks SIGINT until the handler is installed would close it.
+  The runtime takes a moment to end after such a SIGINT: 10 to 50 ms on hosted macOS runners, 0.1 to 13 ms on
+  Linux (54 cases). A SIGTERM or SIGHUP in that time ends the command by that signal, with the line written whole,
+  in part or not at all.
 - A SIGINT or SIGHUP ignored when the command starts still ends it, and the tools it starts get the default
   disposition (D17 in docs/contract.md); 1.1.0 kept the ignore and passed it on.
 - With descriptor 0, 1 or 2 closed at start, the runtime may reuse the number for its own files.

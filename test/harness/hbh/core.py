@@ -260,12 +260,19 @@ def child_view(rec: dict, binary_pid: int, command_env: dict[bytes, bytes], root
 D18_LINE = b"himitsu-bako: interrupted\n"
 
 
-def d18_outcome(o: dict) -> bool:
+def d18_outcome(o: dict, second: int | None = None) -> bool:
     """D18: a SIGINT met GHC's runtime while it was still starting.
     Exactly status 252 and the runtime's one line, nothing on stdout, and the
     run did nothing else: no child started, no change under the root, nothing
-    left. Which signal was sent is the scenario's to check (SIGINT only)."""
-    return (o.get("status") == ["exit", 252] and o.get("stderr") == D18_LINE and o.get("stdout") == b""
+    left. Which signal was sent is the scenario's to check (SIGINT only).
+    `second` is a SIGTERM or SIGHUP that followed while the runtime was still
+    on its way out: it ends the command by that signal, and the line can be
+    there, in part, or missing."""
+    if o.get("status") == ["exit", 252]:
+        said = o.get("stderr") == D18_LINE
+    else:
+        said = second is not None and o.get("status") == ["signal", second] and D18_LINE.startswith(o.get("stderr"))
+    return (said and o.get("stdout") == b""
             and not o.get("children") and not any(o.get("diff", {}).values()) and not o.get("pending"))
 
 
@@ -682,7 +689,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 for t in ghc_exception_text(o["stderr"]):
                     # INV-07's one exception (D18): only in the scenarios that send SIGINT at
                     # start-up (tag d18-line, which check the signal), and only for d18_outcome.
-                    if "d18-line" in sc.tags and d18_outcome(o):
+                    if "d18-line" in sc.tags and d18_outcome(o, ctx.notes.get("d18_second")):
                         continue
                     ctx.fail("call %d: GHC exception text on stderr: %r" % (i, t))
                 if "identity_changes" not in sc.tags:

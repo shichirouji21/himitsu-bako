@@ -184,6 +184,8 @@ def l4_spread(outcomes) -> int:
     print("series spread: " + ", ".join("%s %d" % (s, n) for s, n in counts.items()) + " (machine %s)" % MACHINE)
     late = sorted("%s (%s)" % (r.scenario, o["lost_at_own_end"]) for r in outcomes for o in r.observations if o.get("lost_at_own_end"))
     print(("series: %d signals lost at the command's own end (C2) %s" % (len(late), "; ".join(late))).rstrip())
+    cut = sorted(r.scenario for r in outcomes for o in r.observations if o.get("d18_cut_short"))
+    print(("series: %d of D18's exits ended by the second signal %s" % (len(cut), " ".join(cut))).rstrip())
     by_second = sorted(r.scenario for r in outcomes for o in r.observations if o.get("by_second"))
     print(("series: %d commands ended by the second of two signals, the first still pending %s" % (len(by_second), " ".join(by_second))).rstrip())
     whole = len({r.scenario for r in outcomes if r.scenario.startswith("lt-random-")}) == lifetime.CASES

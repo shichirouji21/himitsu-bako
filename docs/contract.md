@@ -173,8 +173,10 @@ lands, files left after SIGKILL, and the others there).
   launch, before the command has read a file or started a program) ends the command with exit status 252 and the
   single line `<program name>: interrupted` on stderr, instead of by the signal; the runtime prints the name the
   program was invoked by (`himitsu-bako: interrupted` when it is run as `himitsu-bako`). Version 1.1.0 ends by SIGINT with
-  no output. SIGTERM and SIGHUP end the command by the signal at every instant, the start included. In that
-  window nothing has been read, written or started: no child, no file, store and clipboard untouched.
+  no output. SIGTERM and SIGHUP end the command by the signal at every instant, the start included; when one of
+  them follows such a SIGINT before the runtime has ended, the line can be missing or incomplete (how long the
+  runtime takes was measured: `docs/maintainer.md`, known limitations). In that window nothing has been read,
+  written or started: no child, no file, store and clipboard untouched.
 
 Baseline behaviour kept although questionable, because changing it is user-visible: help on stderr; flags ignored
 after the first positional; leftover `.secret.*.age` files of the baseline counting as records; an earlier cleaner

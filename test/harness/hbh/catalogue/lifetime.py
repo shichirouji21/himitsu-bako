@@ -118,12 +118,20 @@ def send_noted(ctx, pid, said, sig, final_text=None, childless=False):
             pass
 
 
+def uncaught(pid, sig):
+    """The signal ends the process by its default action, at once or when it is no longer blocked."""
+    return procs.disposition(pid, int(sig)) in ("default", "blocked")
+
+
 def note_and_send(ctx, pid, said, sig, final_text, state):
     """Note what is read of the command, and send it the signal if it is stopped: `sent_to` (its state, as
     halted gives it), the signal's `disposition`, the `text` it has written so far, and whether it was
-    `at_own_end`. One that has ended or could not be stopped is sent nothing."""
+    `starting` or `at_own_end`. One that has ended or could not be stopped is sent nothing."""
     ctx.notes["sent_to"] = state
     ctx.notes["disposition"] = procs.disposition(pid, int(sig)) if state == "stopped" else None
+    # GHC's runtime catches SIGINT while it starts, and only SIGINT; the program then catches all three (D18).
+    ctx.notes["starting"] = (state == "stopped" and procs.disposition(pid, int(signal.SIGINT)) == "caught"
+                             and uncaught(pid, signal.SIGTERM) and uncaught(pid, signal.SIGHUP))
     ctx.notes["text"] = text = said()
     ctx.notes["at_own_end"] = state == "stopped" and final_text is not None and at_own_end(ctx, pid, text, final_text)
     ctx.notes["sig_wall"] = time.time()
@@ -567,6 +575,10 @@ def send_at(ctx, delay, sigs, gap, final_text):
                     if pending is not None:
                         ctx.notes["first_pending_at_second"] = pending
                     ctx.notes["second"] = int(sigs[1])
+                    # A SIGINT that met the starting runtime, then a signal nothing catches: it ends the
+                    # command at once, wherever the runtime is on its way out.
+                    if sigs[0] == signal.SIGINT and ctx.notes["starting"] and uncaught(pid, sigs[1]):
+                        ctx.notes["d18_second"] = int(sigs[1])
                     os.kill(pid, int(sigs[1]))
     return fn
 
@@ -598,8 +610,9 @@ def classify(ctx, o, ref):
 
 
 def common_checks(ctx, o, normal, before, after, warning_ok=False):
-    if ctx.notes["first"] == int(signal.SIGINT) and core.d18_outcome(o):
+    if ctx.notes["first"] == int(signal.SIGINT) and core.d18_outcome(o, ctx.notes.get("d18_second")):
         o["d18"] = True  # the runtime's start-up window (D18): nothing happened
+        o["d18_cut_short"] = o["status"][0] == "signal"  # by the second signal, during the runtime's exit
         return
     # A command that had not ended when it was signalled ends by that signal. No exception is needed for the
     # instant of its exit, which not even SIGKILL can interrupt: a process that is exiting does not stop, so
