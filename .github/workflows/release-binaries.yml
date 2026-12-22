@@ -331,15 +331,26 @@ jobs:
         run: |
           mise --version
           documented() { python3 tooling/.github/scripts/release/documented.py "tooling/$1" "$2" --repo "$GITHUB_REPOSITORY"; }
-          { documented README.md "### Imperative (mise)"; documented docs/installation.md "### mise (imperative)"; } | sort -u > "$RUNNER_TEMP/mise-commands"
+          { documented README.md "### Imperative (mise)"; documented docs/installation.md "### mise (imperative)"; } | sort -ru > "$RUNNER_TEMP/mise-commands"
           cat "$RUNNER_TEMP/mise-commands"
           grep -q "@${RELEASE_TAG#v}\$" "$RUNNER_TEMP/mise-commands" || { echo "The guide at this commit is not for $RELEASE_TAG"; exit 1; }
+          # mise offers a release to a command that names no version only when it is a day old (its
+          # minimum_release_age). For a younger one that delay is waived, and the log says so: that shows
+          # which release and archive mise takes, not the command as a reader types it.
+          published=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" --jq .published_at)
+          hours=$(python3 -c 'import datetime as d, sys; print(int((d.datetime.now(d.timezone.utc) - d.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00"))).total_seconds() // 3600))' "$published")
+          echo "published $published, $hours hours ago"
           while read -r -u 3 command; do
             [[ $command == "mise use -g github:"* ]] || { echo "Not a command to try here: $command"; exit 1; }
             echo "== $command"
             MISE_DATA_DIR=$(mktemp -d "$RUNNER_TEMP/mise-data.XXXXXX")
             MISE_CONFIG_DIR=$(mktemp -d "$RUNNER_TEMP/mise-config.XXXXXX")
             export MISE_DATA_DIR MISE_CONFIG_DIR
+            unset MISE_MINIMUM_RELEASE_AGE
+            if [[ $command != *@* ]] && ((hours < 24)); then
+              echo "NOT AS WRITTEN: the release is younger than a day; with MISE_MINIMUM_RELEASE_AGE=0s"
+              export MISE_MINIMUM_RELEASE_AGE=0s
+            fi
             bash -c "$command"
             mise ls
             VERIFY_WORK_DIR=$MISE_DATA_DIR-verify bash tooling/.github/scripts/verify-mise-install.sh "$(mise where "${command##* }")" \

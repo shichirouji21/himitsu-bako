@@ -10,7 +10,7 @@ Detailed installation, build, and runtime requirements for Himitsu Bako.
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-Releases from v2.0.2 on carry an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`. To stay on one version, name it:
+Releases from v2.0.2 on carry an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`. By default mise offers a release only 24 hours after its publication (seen with mise 2026.12.14). To have it at once, or to stay on it, name the version:
 
 ```bash
 mise use -g github:shichirouji21/himitsu-bako@2.0.2

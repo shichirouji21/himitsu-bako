@@ -99,6 +99,11 @@ On each of the four platforms this downloads the archive without credentials by 
 [the installation guide](installation.md), checks and runs it, and installs it with mise, with a version and without.
 The checksums it prints are those kept in step 4.
 
+By default mise offers a release to a command without a version only 24 hours after its publication. For a younger
+release the run lifts that limit for this one command and says `NOT AS WRITTEN` in its log. Whether the README's
+command, which names no version, works as a reader types it can be checked a day after step 5, by hand or by
+dispatching the same verification again.
+
 ## When a step fails
 
 Before step 5 the draft stays unpublished, and what to do depends on why the run failed:
