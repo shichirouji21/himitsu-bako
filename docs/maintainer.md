@@ -89,14 +89,16 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
   particular, a signal caught while the command is already ending and still stopping a child can be followed by
   the one line the command had decided to print (an error, for example); the process still ends by the signal, as
   1.1.0's does when a signal lands just after its text.
-- While a save or a rename waits for the disk to confirm a write, Linux does not interrupt the program's main
-  thread. A signal sent in that time stays pending and ends the command once the wait is over. If a second, different
-  signal arrives in the same wait, the kernel hands both over together, and the command can end by the second. On a
-  disk slowed to 1.5 s per synchronisation, 42 of 96 saves ended that way; in 88 of the 96 the higher-numbered signal
-  won. None of them printed anything more or left a temporary file or a child. A rename synchronises in the same
-  function; it was not measured, and neither was macOS. The cause is that the program catches the signals: a small
-  program that left them at their default action ended by the first in 60 of 60 runs. Letting another thread take the
-  signals while the main thread waits could close this, but it is untried.
+- Two different signals that are pending for the program at the same time are handed over together by the kernel, and
+  the command can end by the second. Two signals sent almost at once can meet this at any moment. It lasts longest
+  while a save or a rename waits for the disk to confirm a write: Linux does not interrupt the program's main thread
+  then, and a signal stays pending until the wait is over. (A single signal ends the command at that point.) On a disk
+  slowed to 1.5 s per synchronisation, 42 of 96 saves ended by the second signal; in 88 of the 96 the higher-numbered
+  one won. None of them printed anything more or left a temporary file or a child. Only a save on Linux was measured;
+  a rename synchronises in the same function. The cause is that the program catches the signals: a small program that
+  does the same always ended by the higher-numbered signal, and one that left them at their default action always by
+  the first (60 runs each). Letting another thread take the signals while the main thread waits could close the long
+  case, but it is untried.
 - After SIGKILL, `.hb-new-*` or `.hb-identity-*` files may remain in the store; they are never listed or used
   and may be deleted.
 - The installed package's `wl-copy` (nixpkgs) runs `cat` and `xdg-mime` from the session's PATH, as for 1.1.0.
