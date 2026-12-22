@@ -78,24 +78,24 @@ FZF_SHA256_linux_x64=0e58e4bd0b3c5d68c56b54c460a6863d0de79633ed18d388575a960ab44
 # components.py reads it, and the build fails when this table and that list differ in either
 # direction. "runtime" is the language runtime and standard library. The checksums are those of the
 # licence files in the module archives whose hashes the executables record.
-# Each line: tool | component | version | licence | SHA-256 | URL [| b64 when the server returns base64].
+# Each line: tool | component | version | licence | SHA-256 | URL [URL...] [| b64 when a server returns base64].
 UPSTREAM_NOTICES='
 age|edwards25519|v1.1.0|BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://raw.githubusercontent.com/FiloSottile/edwards25519/v1.1.0/LICENSE
 age|hpke|v0.4.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://raw.githubusercontent.com/FiloSottile/hpke/v0.4.0/LICENSE
 age|nistec|v0.0.4|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://raw.githubusercontent.com/FiloSottile/nistec/v0.0.4/LICENSE
-age|x/crypto|v0.45.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/crypto/+/refs/tags/v0.45.0/LICENSE?format=TEXT|b64
-age|x/sys|v0.38.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.38.0/LICENSE?format=TEXT|b64
-age|x/term|v0.37.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.37.0/LICENSE?format=TEXT|b64
-age|runtime|1.25.5|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/go/+/refs/tags/go1.25.5/LICENSE?format=TEXT|b64
+age|x/crypto|v0.45.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/crypto/+/refs/tags/v0.45.0/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/crypto/v0.45.0/LICENSE|b64
+age|x/sys|v0.38.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.38.0/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/sys/v0.38.0/LICENSE|b64
+age|x/term|v0.37.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.37.0/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/term/v0.37.0/LICENSE|b64
+age|runtime|1.25.5|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/go/+/refs/tags/go1.25.5/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/go/go1.25.5/LICENSE|b64
 fzf|fzf|0.72.0|MIT|a296f423c0d30ce3581435e78e7e36c5fe73984a882d8720c72e713b4593588b|https://raw.githubusercontent.com/junegunn/fzf/v0.72.0/LICENSE
 fzf|charlievieth/fastwalk|v1.0.14|MIT and BSD-3-Clause|2433a04efb9330946ad8c198790cf595af15ac04c7a5e58f3b951ee3f253dba0|https://raw.githubusercontent.com/charlievieth/fastwalk/v1.0.14/LICENSE
 fzf|charlievieth/fastwalk|v1.0.14|MIT and BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://raw.githubusercontent.com/charlievieth/fastwalk/v1.0.14/go.LICENSE
 fzf|junegunn/go-shellwords|v0.0.0-20250127100254-2aa3b3277741|MIT|dce57e2906b8ebfc7a0978105aac3082ddceb8a1f673bec71b9c8dc5df51c5d7|https://raw.githubusercontent.com/junegunn/go-shellwords/2aa3b3277741/LICENSE
 fzf|mattn/go-isatty|v0.0.20|MIT|08eab1118c80885fa1fa6a6dd7303f65a379fcb3733e063d20d1bbc2c76e6fa1|https://raw.githubusercontent.com/mattn/go-isatty/v0.0.20/LICENSE
 fzf|rivo/uniseg|v0.4.7|MIT|a59885f5f0f3b3c07cf9444db5fe399b6f0791eac82055f7b85cc65500551039|https://raw.githubusercontent.com/rivo/uniseg/v0.4.7/LICENSE.txt
-fzf|x/sys|v0.35.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.35.0/LICENSE?format=TEXT|b64
-fzf|x/term|v0.34.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.34.0/LICENSE?format=TEXT|b64
-fzf|runtime|1.23.12|BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://go.googlesource.com/go/+/refs/tags/go1.23.12/LICENSE?format=TEXT|b64
+fzf|x/sys|v0.35.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/sys/+/refs/tags/v0.35.0/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/sys/v0.35.0/LICENSE|b64
+fzf|x/term|v0.34.0|BSD-3-Clause|911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad|https://go.googlesource.com/term/+/refs/tags/v0.34.0/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/term/v0.34.0/LICENSE|b64
+fzf|runtime|1.23.12|BSD-3-Clause|2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067|https://go.googlesource.com/go/+/refs/tags/go1.23.12/LICENSE?format=TEXT https://raw.githubusercontent.com/golang/go/go1.23.12/LICENSE|b64
 '
 
 # GHC's source release. It carries the libraries that GHC's binary distributions bring along, as GHC

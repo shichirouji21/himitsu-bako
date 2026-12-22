@@ -19,11 +19,17 @@ for t in age age-keygen fzf wl-copy wl-paste xclip himitsu-bako; do
   if command -v "$t"; then echo "FAIL: this system has $t itself"; exit 1; fi
 done
 [ "$("$root/bin/himitsu-bako" --version)" = "himitsu-bako $version" ]
-"$tools/age" --version
-"$tools/age-keygen" --version
-"$tools/fzf" --version
-"$tools/wl-copy" --version | head -n 1
-"$tools/xclip" -version 2>&1 | head -n 1
+# Each by itself: in a pipeline sh would take the last command's status for the tool's.
+starts() { # TOOL OPTION
+  said=$("$tools/$1" "$2" 2>&1) || { echo "FAIL: $1 does not start here (exit status $?): $said"; exit 1; }
+  echo "starts: $1, $(echo "$said" | head -n 1)"
+}
+starts age --version
+starts age-keygen --version
+starts fzf --version
+starts wl-copy --version
+starts wl-paste --version
+starts xclip -version
 
 work=$(mktemp -d)
 store=$work/store

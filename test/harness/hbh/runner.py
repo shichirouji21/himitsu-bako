@@ -28,7 +28,7 @@ from .sandbox import Root, Tools, require_class_i, safe4_check
 
 @dataclass
 class Step:
-    kind: str  # wait_stderr | wait_tty | send_tty | send_stdin | close_stdin | signal | wait_hold | release | call | call_pid | until | sleep
+    kind: str  # wait_stderr | wait_tty | send_tty | send_stdin | close_stdin | signal | wait_hold | release | call | call_pid | call_said | until | sleep
     arg: object = None
     timeout: float = 10.0
     optional: bool = False  # may be left unreached when the binary ends first (random signal series)
@@ -222,6 +222,15 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         os.set_blocking(fd, False)
         sel.register(fd, selectors.EVENT_READ)
 
+    def said():
+        """What the binary has written to stderr so far, with what still waits in the pipe. For a stopped
+        binary that is all it wrote before it was stopped. A pipe that is not being read says nothing."""
+        seen = -1
+        while held_err is None and len(err) != seen:
+            seen = len(err)
+            pump(0)
+        return bytes(err[prefill:])
+
     try:
         for fd in list(streams):
             if fd != held_err:
@@ -270,6 +279,10 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                             fcntl.ioctl(probe, termios.FIONREAD, left)
                         done = (stdin_fd is None and not pending_in and probe is not None
                                 and struct.unpack("i", bytes(left))[0] == 0)
+                    elif step.kind == "call_said":
+                        # Like call_pid, for an action that also needs what the binary has written so far.
+                        step.arg(proc.pid, said)
+                        done = True
                     else:
                         done = _try_step(step, proc, root, err, tty, master)
                 except StepFailed as e:

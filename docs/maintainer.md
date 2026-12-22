@@ -33,6 +33,17 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
   instant, where even SIGKILL finds the process already exiting. During the wait a later, different signal can
   end the process before the first one's handler does; the command still ends by a signal it was sent, with no
   output.
+- How the black-box suite treats that loss. In every reading, a caught signal lost at the command's own end looks
+  like one that a program dropped: the status, the output, the children and the kernel's record are the same. Only
+  the rate differs. The exit sweeps (`lt-exit-sweep-*`) send each signal while the command is stopped, and only
+  once its own end is all that remains: the final text is out and no child is left. Most calls are steered to the
+  moment of the reset. Of the signals that were still caught there, a sweep may lose one in ten; it fails above
+  that, and when it met fewer than 25 of them. Measured on hosted runners without load, on all four platforms: the
+  program lost none of 1,692, the mutant `c2-default-before-final-wait` 1,325 of 1,798 (74 %). The mutant's single
+  sweeps vary more than chance explains, from 50 % to 98 %. With 24 busy processes on 4 processors the program lost
+  1 of 1,231 at its own end, and 17 of 735 (2.3 %) when signals went to the running command in whatever state.
+  Every such loss is printed; the random series counts them too. A signal lost in any other state fails the case.
+  The mutant is a dependable control only on a machine without load, because its rate falls under load.
 - `App` wires the commands; the hidden cleaner entry is `himitsu-bako --internal-clipboard-cleaner`, recognised
   before argument interpretation (an undefined flag for the public grammar).
 

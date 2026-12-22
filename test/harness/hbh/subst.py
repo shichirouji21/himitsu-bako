@@ -87,8 +87,11 @@ def main():
             for s in (signal.SIGINT, signal.SIGHUP):
                 signal.signal(s, signal.SIG_IGN)
             # Not ended by SIGTERM either, but noted: a scenario can wait until the program's stop has begun.
+            # Held back until the first note is written: the handler would interrupt that write with its own.
+            signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGTERM])
             signal.signal(signal.SIGTERM, lambda *a: write_out(record, dict(out, hanging=True, got_term=True)))
         write_out(record, dict(out, hanging=True))
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
         while True:
             time.sleep(3600)
 

@@ -98,6 +98,19 @@ backend=macos
 must_fail "a tool of the same name elsewhere on PATH runs" "FAIL no decoy ran" \
   python3 "$here/e2e.py" --launcher "$bad/bin/himitsu-bako" --os "$os" --backend "$backend" --version "${tag#v}" --work "$work/e2e"
 
+# ---------------------------------------------------------------- other Linux systems
+if [[ $os == linux ]]; then
+  # shellcheck source=pins.sh
+  . "$here/pins.sh"
+  read -r image _ <<< "$(echo $OTHER_LINUX_IMAGES)"
+  for tool in wl-paste xclip; do
+    planted
+    printf '#!/no/such/interpreter\n' > "$bad/$tools/$tool"
+    must_fail "$tool cannot start on another system" "FAIL: $tool does not start here" \
+      docker run --rm --network none -v "$bad:/hb:ro" -v "$here/other-linux.sh:/other-linux.sh:ro" "$image" sh /other-linux.sh /hb "${tag#v}"
+  done
+fi
+
 # ---------------------------------------------------------------- the source's identity
 package() { # SOURCE_DIR TAG
   rm -rf "$work/stage"

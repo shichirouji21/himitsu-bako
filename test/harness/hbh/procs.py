@@ -269,6 +269,43 @@ def disposition(pid: int, signum: int) -> str | None:
     return "caught" if caught & bit else "ignored" if ignored & bit else "blocked" if blocked & bit else "default"
 
 
+def halted(pid: int) -> str:
+    """After a SIGSTOP: "stopped" when the process can run none of its code before it is continued,
+    "ended" when it is exiting or has ended (it never stops then), else "running". The first two last."""
+    if IS_DARWIN:
+        buf = ctypes.create_string_buffer(648)
+        size = ctypes.c_size_t(648)
+        mib = (ctypes.c_int * 4)(1, 14, 1, pid)
+        if _darwin_libc().sysctl(mib, 4, buf, ctypes.byref(size), None, 0) != 0 or size.value != 648:
+            return "ended"
+        if struct.unpack_from("I", buf.raw, 32)[0] & 0x2000 or buf.raw[36] == 5:  # P_WEXIT; SZOMB
+            return "ended"
+        return "stopped" if buf.raw[36] == 4 else "running"  # SSTOP
+    threads = []
+    try:
+        for tid in os.listdir("/proc/%d/task" % pid):
+            with open("/proc/%d/task/%s/stat" % (pid, tid)) as f:
+                fields = f.read().rpartition(")")[2].split()
+            threads.append((fields[0], bool(int(fields[6]) & 0x4)))  # PF_EXITING
+    except OSError:
+        return "running" if alive(pid) else "ended"
+    return halted_threads(threads)
+
+
+def halted_threads(threads: list[tuple[str, bool]]) -> str:
+    """What the threads of a Linux process say about the whole of it: each with its state letter and
+    whether the kernel has marked it as exiting. A thread waiting for the disk (D) counts as stopped,
+    since it stops before it returns to the program's code. An exiting one can wait for the disk too, and
+    never returns there: it is neither stopped nor ended, and the next reading tells. The same holds for a
+    disk wait beside a thread that has ended, since the whole process may be on its way out."""
+    here = [(state, exiting) for state, exiting in threads if state not in "ZX"]
+    if not here:
+        return "ended"
+    if any(exiting for _, exiting in here) or (len(here) < len(threads) and ("D", False) in here):
+        return "running"
+    return "stopped" if all(state in "TtD" for state, _ in here) else "running"
+
+
 def pending(pid: int, signum: int) -> bool | None:
     """Whether the kernel still holds this signal for the process, sent and not yet handed over. None when
     that cannot be read: the process is gone, or macOS, whose process record no longer carries it."""

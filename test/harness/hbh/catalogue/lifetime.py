@@ -9,6 +9,7 @@ the same or another, while a child ignores SIGTERM; a signal while each other
 kind of child is held; a seeded random series of saves and reveals over 24
 records with one or two signals at random delays."""
 
+import contextlib
 import json
 import os
 import random
@@ -76,6 +77,65 @@ def age_noted(ctx, key):
     return fn
 
 
+@contextlib.contextmanager
+def halted(pid, limit=10.0):
+    """The command stopped, for reading it and signalling it: between a reading and a send to a running
+    process the harness can lose the CPU for longer than the command's last wait, while a stopped one
+    cannot change. Gives "stopped"; "ended" for a process that is exiting or has ended, which does not stop
+    any more; "running" when it did neither within `limit` seconds. It is continued whatever happens, and
+    what it was sent takes effect then."""
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        end = time.monotonic() + limit
+        state = procs.halted(pid)
+        while state == "running" and time.monotonic() < end:
+            state = procs.halted(pid)
+        yield state
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+
+def at_own_end(ctx, pid, text, final_text):
+    """Whether nothing is left to the stopped command but its own end (C2): its final text, given as a
+    pattern, is out (for a reveal without a notice, which prints none: its clipboard writer has finished),
+    and it has no child left, not even an ended one it has yet to collect, but a cleaner it handed over to."""
+    if not re.fullmatch(final_text, text) or (not text and not writer_done(ctx.path("sub", "records"))):
+        return False
+    return all(b"--internal-clipboard-cleaner" in (p.argv if (p := procs.info(c)) else ()) for c in procs.children(pid))
+
+
+def send_noted(ctx, pid, said, sig, final_text=None, childless=False):
+    """Send the signal to the command while it is stopped, and note what was read of it (note_and_send).
+    With `childless` nothing is sent while the stopped command still has a child: it is continued for a
+    moment and stopped again, for 10 s at most."""
+    end = time.monotonic() + 10
+    while True:
+        with halted(pid) as state:
+            if not (childless and state == "stopped" and procs.children(pid)) or time.monotonic() > end:
+                return note_and_send(ctx, pid, said, sig, final_text, state)
+        run_until = time.monotonic() + 0.00005  # stopped again at once, it would not get to run at all
+        while time.monotonic() < run_until:
+            pass
+
+
+def note_and_send(ctx, pid, said, sig, final_text, state):
+    """Note what is read of the command, and send it the signal if it is stopped: `sent_to` (its state, as
+    halted gives it), the signal's `disposition`, the `text` it has written so far, and whether it was
+    `at_own_end`. One that has ended or could not be stopped is sent nothing."""
+    ctx.notes["sent_to"] = state
+    ctx.notes["disposition"] = procs.disposition(pid, int(sig)) if state == "stopped" else None
+    ctx.notes["text"] = text = said()
+    ctx.notes["at_own_end"] = state == "stopped" and final_text is not None and at_own_end(ctx, pid, text, final_text)
+    ctx.notes["sig_wall"] = time.time()
+    if state == "stopped":
+        os.kill(pid, int(sig))
+
+
+def reading(ctx):
+    return "%s, %s" % (ctx.notes.get("disposition") or "disposition not read",
+                       "at the command's own end" if ctx.notes.get("at_own_end") else "before the command's own end")
+
+
 def age_held(**kw):
     return {"age": {"steps": {"decrypt": {"default": kw}}}}
 
@@ -103,14 +163,15 @@ for first, second in ((signal.SIGTERM, signal.SIGTERM), (signal.SIGINT, signal.S
     def expect(ctx, obs, first=first):
         clean_end(ctx, obs[0], first)
         E.unchanged(ctx, obs[0])
-        if ctx.notes.get("alive_at_second") is not True:
-            ctx.fail("the command was not alive when the second signal was sent (%r): it did not meet the cleanup"
-                     % ctx.notes.get("alive_at_second"))
+        if ctx.notes.get("at_second") != "stopped":
+            ctx.fail("the second signal did not meet the cleanup: the command was %s" % ctx.notes.get("at_second"))
 
     def send_second(ctx, second):
         def fn(pid):
-            ctx.notes["alive_at_second"] = procs.alive(pid)
-            os.kill(pid, int(second))
+            with halted(pid) as state:
+                ctx.notes["at_second"] = state
+                if state == "stopped":
+                    os.kill(pid, int(second))
         return fn
 
     scenario("lt-second-signal-%s-then-%s" % (first.name.lower(), second.name.lower()), setup=setup,
@@ -255,7 +316,8 @@ at_start(signal.SIGHUP, 40, 0.0001)
 # ------------------------------------------------------------ a signal at the command's own end
 
 EXIT_SWEEP_RUNS = 200
-EXIT_SWEEP_STEP = 0.00005
+EXIT_SWEEP_LEAST = 25  # sends at the command's own end that still found the signal caught
+EXIT_SWEEP_LOST = 10  # at most one in so many of them may be lost (docs/maintainer.md, the command's own end)
 
 
 def writer_done(records):
@@ -270,21 +332,25 @@ def writer_done(records):
     return False
 
 
-def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
-    """The signal sent around the command's own end, past the exit. The
-    writer is held; once released and finished, call k sends the signal
-    k * 50 us later (0 to 10 ms: the command's cleanup, its final wait, its
-    exit and after), asking the kernel just before whether the process was
-    still alive and what it had been told to do with the signal. Each run is
-    "by-signal" (alive, ended by the signal), "ended-before" (already ended,
-    status 0) or "at-exit": alive, the signal at its default action, yet
-    status 0, which only a process that is already exiting can do (macOS
-    says "exiting" itself). SIGKILL, which nothing can catch, is swept beside
-    the three and shows how often that instant is met. Any other signal that a live command survives was
-    dropped, and fails the sweep. The delay is only aimed (a busy machine
-    adds milliseconds), so nothing is judged by it."""
+def exit_sweep(sig, runs=EXIT_SWEEP_RUNS):
+    """The signal sent at the command's own end. The writer is held; once it is released and the command has
+    no child left, only that end remains: the cleanup, the instant in which the command gives the signals
+    back, its final wait and its exit. No signal is sent before: while the stopped command still has a child,
+    it is let run for a moment and stopped again.
+
+    Some calls spread over 20 ms, well past the exit. The others are steered to the instant in which the
+    signals are given back: a call that still found the signal caught moves the next one a little later, any
+    other a little earlier. The time only aims; what is read of the stopped command says what a send met.
+    SIGKILL has no such instant and is only spread.
+
+    A command that has not ended ends by the signal. C2 allows one loss: a signal that was still caught, at
+    the command's own end, whose handler does not get to run within the final wait. A command that drops what
+    it caught there looks the same in every reading, but it drops most of them, so these sends are judged by
+    their rate. A sweep with too few of them has not reached its state and fails. Any other loss fails."""
+    spread = runs if sig == signal.SIGKILL else runs * 3 // 10
+
     def release_then_signal(ctx, k):
-        def fn(pid):
+        def fn(pid, said):
             with open(ctx.path("sub", "release", "held"), "wb"):
                 pass
             # The writer has finished: its outcome records an exit status (it is
@@ -293,43 +359,54 @@ def exit_sweep(sig, runs=EXIT_SWEEP_RUNS, step_s=EXIT_SWEEP_STEP):
             end = time.monotonic() + 10
             while time.monotonic() < end and not writer_done(outs):
                 pass
-            t = time.monotonic() + k * step_s
+            wait = k * 0.02 / spread if k < spread else ctx.notes.setdefault("steered", 0.0)
+            t = time.monotonic() + wait
             while time.monotonic() < t:
                 pass
-            send_noted(ctx, pid, sig)
-            ctx.notes.setdefault("sends", {})[k] = (ctx.notes["alive_at_send"], ctx.notes["disposition_at_send"])
+            send_noted(ctx, pid, said, sig, final_text=b"", childless=True)
+            sent = dict(to=ctx.notes["sent_to"], caught=ctx.notes["disposition"] == "caught", at_end=ctx.notes["at_own_end"],
+                        reading="%s, aimed at %.2f ms" % (reading(ctx), wait * 1000))
+            ctx.notes.setdefault("sends", {})[k] = sent
+            if k >= spread:
+                ctx.notes["steered"] = max(0.0, wait + (0.00004 if sent["caught"] else -0.00003))
         return fn
 
     def calls(ctx):
         return [Call([b"--timeout=0", b"alpha"], tools={"pbcopy": {"default": {"hold": "held"}}},
-                     steps=[Step("wait_hold", "held"), Step("call_pid", release_then_signal(ctx, k))])
+                     steps=[Step("wait_hold", "held"), Step("call_said", release_then_signal(ctx, k))])
                 for k in range(runs)]
 
     def expect(ctx, obs):
-        counts = {"by-signal": 0, "ended-before": 0, "at-exit": 0, "caught-at-send": 0}
-        at_exit, lost = [], []
+        counts = {"by-signal": 0, "ended-before": 0, "caught-before": 0, "at-end": 0}
+        lost, allowed = [], []
         for k, o in enumerate(obs):
-            alive, action = ctx.notes.get("sends", {}).get(k, (None, None))
-            counts["caught-at-send"] += alive is True and action == "caught"
-            if alive and o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
+            sent = ctx.notes.get("sends", {}).get(k, {"to": None})
+            at_end = sent["to"] == "stopped" and sent["caught"] and sent["at_end"]
+            if sent["to"] == "stopped" and o["status"] == ["signal", int(sig)] and o["stderr"] == b"":
                 counts["by-signal"] += 1
-            elif alive is not None and o["status"] == ["exit", 0] and o["stderr"] == b"":
-                if not alive:
-                    counts["ended-before"] += 1
-                elif action in ("default", "exiting"):
-                    counts["at-exit"] += 1
-                    at_exit.append([round(k * step_s * 1000, 2), action])
-                else:
-                    lost.append("%s, aimed at %.2f ms" % (action or "state not readable", k * step_s * 1000))
+            elif sent["to"] == "ended" and o["status"] == ["exit", 0] and o["stderr"] == b"":
+                counts["ended-before"] += 1
+            elif sent["to"] == "stopped" and o["status"] == ["exit", 0]:
+                # One that was never handed over leaves the output of the normal end.
+                (allowed if at_end and o["stderr"] == b"" else lost).append("call %d: %s%s" % (k, sent["reading"], ", then printed %r" % o["stderr"] if o["stderr"] else ""))
             else:
-                ctx.fail("call %d: alive when signalled: %r, status %r, stderr %r" % (k, alive, o["status"], o["stderr"]))
+                ctx.fail("call %d: the command was %s when it was signalled, status %r, stderr %r" % (k, sent["to"], o["status"], o["stderr"]))
+            counts["caught-before"] += sent["to"] == "stopped" and sent["caught"] and not sent["at_end"]
+            counts["at-end"] += at_end
             E.no_pending(ctx, o, k)
             E.clipboard(ctx, o, ctx.value(b"alpha"), k)
+        counts["lost"] = allowed
         if counts["by-signal"] == 0 or counts["ended-before"] == 0:
             ctx.fail("the sweep did not reach both sides of the exit: %r" % counts)
         if lost:
-            ctx.fail("signals lost before the exit: %d, each with the signal's state when it was sent: %s" % (len(lost), "; ".join(lost[:12])))
-        obs[0]["exit_sweep"] = dict(counts, at_exit_cases=at_exit)
+            ctx.fail("signals lost before the exit: %d that C2 does not allow: %s" % (len(lost), "; ".join(lost[:12])))
+        if sig != signal.SIGKILL and counts["at-end"] < EXIT_SWEEP_LEAST:
+            ctx.fail("the sweep reached its state too rarely: %d sends at the command's own end found the signal caught, at least %d are needed"
+                     % (counts["at-end"], EXIT_SWEEP_LEAST))
+        if len(allowed) * EXIT_SWEEP_LOST > counts["at-end"]:
+            ctx.fail("signals lost before the exit: %d of the %d still caught at the command's own end, more than one in %d: %s"
+                     % (len(allowed), counts["at-end"], EXIT_SWEEP_LOST, "; ".join(allowed[:12])))
+        obs[0]["exit_sweep"] = counts
 
     scenario("lt-exit-sweep-%s" % sig.name.lower(), setup=lambda ctx: ctx.standard_store(), calls=calls,
              expect=expect, sides=PORT, tags=("C2", "lifetime", "serial"))
@@ -342,13 +419,42 @@ for sig in SIGS + (signal.SIGKILL,):
 # ------------------------------------------------------------ reading a signal's disposition
 
 def disposition_reading():
-    """procs.disposition against this process's own known states, and procs.pending against a child that
-    blocks a signal, on the machine that relies on them."""
+    """procs.disposition against this process's own known states, procs.pending against a child that
+    blocks a signal, and procs.halted against that child running, stopped and continued, against one that
+    has ended and, on Linux, against one in a disk wait, on the machine that relies on them. An exiting
+    process in a disk wait cannot be held still: for it the judgement is shown on written-down threads."""
     blocks = ("import signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2]); "
               "print('ready', flush=True); sys.stdin.read()")
+    # The parent of a vfork waits as for the disk (state D) until its child ends: here, at the end of the input.
+    waits = ("import ctypes, os, signal, sys; call = {'x86_64': 56, 'aarch64': 220}[os.uname().machine]; "
+             "pid = ctypes.CDLL(None).syscall(call, 0x4000 | signal.SIGCHLD, 0, 0, 0, 0)\n"  # clone, CLONE_VFORK
+             "if pid == 0: print('ready', flush=True); sys.stdin.read(); os._exit(0)\n"
+             "os.waitpid(pid, 0)")
+
+    def disk_wait(ctx):
+        """The readings of a process in a disk wait: before a SIGSTOP, and after one, which it has not acted on."""
+        child = subprocess.Popen([ctx.tools.python, "-I", "-c", waits], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            child.stdout.readline()
+            with open("/proc/%d/stat" % child.pid) as f:
+                state = f.read().rpartition(")")[2].split()[0]
+            os.kill(child.pid, signal.SIGSTOP)
+            return [("D", state), ("stopped", procs.halted(child.pid))]
+        finally:
+            os.kill(child.pid, signal.SIGCONT)
+            child.stdin.close()
+            child.wait(timeout=30)
+            child.stdout.close()
+
+    judged = [("stopped", [("T", False)] * 3), ("stopped", [("T", False), ("D", False)]), ("running", [("T", False), ("S", False)]),
+              ("ended", [("Z", False)]), ("ended", [("Z", True), ("X", True)]), ("running", [("D", True)]), ("running", [("D", True), ("Z", True)]),
+              ("running", [("R", True)]), ("running", [("T", False), ("D", True)]),
+              ("running", [("Z", False), ("D", False)]), ("stopped", [("T", False), ("X", False)]), ("running", [("R", False)])]
 
     def expect(ctx, obs):
-        sig, seen = signal.SIGUSR2, []
+        sig, seen = signal.SIGUSR2, [(want, procs.halted_threads(threads)) for want, threads in judged]
+        if not procs.IS_DARWIN:
+            seen += disk_wait(ctx)
         states = [("default", signal.SIG_DFL), ("caught", lambda *a: None), ("ignored", signal.SIG_IGN), ("default", signal.SIG_DFL)]
         old = signal.getsignal(sig)
         try:
@@ -362,20 +468,29 @@ def disposition_reading():
         finally:
             signal.signal(sig, old)
         seen.append((None, procs.disposition(1 << 23, int(sig))))  # above every system's highest process id
+        ended = subprocess.Popen([ctx.tools.python, "-I", "-c", ""])  # ended, not yet collected
+        limit = time.monotonic() + 30
+        while procs.alive(ended.pid) and time.monotonic() < limit:
+            time.sleep(0.005)
+        seen.append(("ended", procs.halted(ended.pid)))
         if procs.IS_DARWIN:
-            ended = subprocess.Popen([ctx.tools.python, "-I", "-c", ""])  # ended, not yet collected
-            limit = time.monotonic() + 30
-            while procs.alive(ended.pid) and time.monotonic() < limit:
-                time.sleep(0.005)
             seen.append(("exiting", procs.disposition(ended.pid, int(sig))))
-            ended.wait(timeout=30)
+        ended.wait(timeout=30)
         child = subprocess.Popen([ctx.tools.python, "-I", "-c", blocks], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             child.stdout.readline()
             for want in ((None, None) if procs.IS_DARWIN else (False, True)):  # macOS does not tell
                 seen.append((want, procs.pending(child.pid, int(sig))))
                 os.kill(child.pid, sig)
+            for send, want in ((None, "running"), (signal.SIGSTOP, "stopped"), (signal.SIGCONT, "running")):
+                if send:
+                    os.kill(child.pid, send)
+                limit = time.monotonic() + 10
+                while procs.halted(child.pid) != want and time.monotonic() < limit:
+                    time.sleep(0.001)
+                seen.append((want, procs.halted(child.pid)))
         finally:
+            os.kill(child.pid, signal.SIGCONT)
             child.stdin.close()
             child.wait(timeout=30)
             child.stdout.close()
@@ -429,11 +544,11 @@ NOT_SCHEDULED = b"Warning: could not schedule clipboard clear: "
 NOT_STARTED_LINE = re.compile(re.escape(NOT_SCHEDULED) + rb"fork/exec [^\n]*\n")  # the whole line after a failed start
 
 
-def send_at(ctx, delay, sigs, gap):
+def send_at(ctx, delay, sigs, gap, final_text):
     """The first step (one step, so that no round of the runner's loop comes
     between): note the launch, wait `delay`, send the first signal (noting
     when), and after `gap` the second one if any."""
-    def fn(pid):
+    def fn(pid, said):
         ctx.notes["t_launch"] = time.monotonic()
         ctx.notes["launch_wall"] = time.time()
         t_end = ctx.notes["t_launch"] + delay
@@ -442,31 +557,23 @@ def send_at(ctx, delay, sigs, gap):
             time.sleep(nap)
         while time.monotonic() < t_end:
             pass
-        ctx.notes["sig_wall"] = time.time()
-        # Whether the process had already ended (the runner has not reaped it
-        # yet, so an ended one is a zombie) when the first signal was sent.
-        send_noted(ctx, pid, sigs[0])
+        send_noted(ctx, pid, said, sigs[0], final_text)
         if len(sigs) > 1:
             time.sleep(gap)
-            pending = procs.pending(pid, int(sigs[0]))
-            if pending is not None:
-                ctx.notes["first_pending_at_second"] = pending
-            ctx.notes["second"] = int(sigs[1])
-            os.kill(pid, int(sigs[1]))
+            with halted(pid) as state:
+                ctx.notes["second_sent_to"] = state
+                if state == "stopped":
+                    pending = procs.pending(pid, int(sigs[0]))
+                    if pending is not None:
+                        ctx.notes["first_pending_at_second"] = pending
+                    ctx.notes["second"] = int(sigs[1])
+                    os.kill(pid, int(sigs[1]))
     return fn
 
 
-def send_noted(ctx, pid, sig):
-    """Send the signal, noting just before whether the process was alive and what the kernel had
-    been told to do with that signal."""
-    ctx.notes["alive_at_send"] = procs.alive(pid)
-    ctx.notes["disposition_at_send"] = procs.disposition(pid, int(sig))
-    os.kill(pid, int(sig))
-
-
-def mark_and_signal(ctx, sig):
+def mark_and_signal(ctx, sig, final_text=None):
     """A step: note the state of the process, then signal it."""
-    return lambda pid: send_noted(ctx, pid, sig)
+    return lambda pid, said: send_noted(ctx, pid, said, sig, final_text)
 
 
 def own_children(o):
@@ -494,24 +601,21 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     if ctx.notes["first"] == int(signal.SIGINT) and core.d18_outcome(o):
         o["d18"] = True  # the runtime's start-up window (D18): nothing happened
         return
-    # A process still alive when signalled must end by that signal, with one exception, the instant of
-    # its exit: the command has printed everything and given the signal back its default action
-    # (docs/maintainer.md), and the kernel ends any process by such a signal unless it is already
-    # exiting. A SIGKILL, which nothing can catch, is lost in that instant as often (the exit sweeps).
-    # Only a reading that says "default" counts, and it stays true until the signal is sent: the
-    # command gives the signals back once and never installs a handler again. On macOS the kernel can
-    # also say outright that the process is "exiting". A signal that was still caught, was ignored or
-    # blocked, or whose state could not be read, and that did not end the command, is a lost one.
-    if ctx.notes.get("alive_at_send") and o["status"] == ["exit", 0]:
-        printed_all = o["stderr"] == normal or (warning_ok and NOT_STARTED_LINE.fullmatch(o["stderr"]) is not None)
-        if ctx.notes.get("disposition_at_send") in ("default", "exiting") and printed_all:
-            o["at_exit"] = ctx.notes["disposition_at_send"]
+    # A command that had not ended when it was signalled ends by that signal. No exception is needed for the
+    # instant of its exit, which not even SIGKILL can interrupt: a process that is exiting does not stop, so
+    # it counts as ended (docs/maintainer.md). The one loss C2 allows, a caught signal at the command's own
+    # end, is counted and printed; how often it may happen is judged by the exit sweeps.
+    sent_to = ctx.notes.get("sent_to")
+    if "running" in (sent_to, ctx.notes.get("second_sent_to")):
+        ctx.fail("the command could not be stopped, so it was not sent %s" % ("the signal" if sent_to == "running" else "the second signal"))
+    if sent_to == "stopped" and o["status"] == ["exit", 0]:
+        # One that was never handed over leaves the output of the normal end: nothing after the send.
+        if ctx.notes["disposition"] == "caught" and ctx.notes["at_own_end"] and o["stderr"] == ctx.notes["text"]:
+            o["lost_at_own_end"] = reading(ctx)
         else:
-            ctx.fail("the process was alive when the signal was sent, yet it ended with status 0 (a swallowed signal; "
-                     "%s when it was sent, output %s)" % (ctx.notes.get("disposition_at_send") or "its state could not be read",
-                                                          "complete" if printed_all else "incomplete"))
-    if ctx.notes.get("alive_at_send") is False and o["status"] != ["exit", 0]:
-        ctx.fail("the process had already ended when the signal was sent, yet its status is %r" % o["status"])
+            ctx.fail("the command had not ended when the signal was sent, yet it ended with status 0 (a swallowed signal; %s)" % reading(ctx))
+    if sent_to == "ended" and o["status"] != ["exit", 0]:
+        ctx.fail("the command had already ended when the signal was to be sent, yet its status is %r" % o["status"])
     E.stdout(ctx, o, b"")
     # Two different signals pending at the same time (C2): the kernel hands both over together, and the
     # command can end by the second. Counted apart, and only when the command caught the first signal when
@@ -519,11 +623,11 @@ def common_checks(ctx, o, normal, before, after, warning_ok=False):
     # was blocked or ignored, or any missing reading (macOS tells nothing pending), leaves this a failure.
     second = ctx.notes.get("second")
     if (second != ctx.notes["first"] and o["status"] == ["signal", second]
-            and ctx.notes.get("disposition_at_send") == "caught" and ctx.notes.get("first_pending_at_second") is True):
+            and ctx.notes.get("disposition") == "caught" and ctx.notes.get("first_pending_at_second") is True):
         o["by_second"] = True
     elif o["status"] not in (["exit", 0], ["signal", ctx.notes["first"]]):
         ctx.fail("status %r: neither a normal end nor the first signal %s (%s when it was sent; still pending when the second was sent: %s)"
-                 % (o["status"], ctx.notes["first"], ctx.notes.get("disposition_at_send") or "state not read",
+                 % (o["status"], ctx.notes["first"], ctx.notes.get("disposition") or "state not read",
                     ctx.notes.get("first_pending_at_second", "no reading")))
     if not normal.startswith(o["stderr"]) and not (warning_ok and o["stderr"].startswith(NOT_SCHEDULED)):
         ctx.fail("stderr %r is not a prefix of the normal output %r" % (o["stderr"], normal))
@@ -561,7 +665,7 @@ def timeline_case(i, label, sigs, window, frac, gap):
         delay = lo + frac * max(0.0, hi - lo)
         ctx.notes["delay"] = round(delay, 4)
         yield Call(argv, stdin=stdin, tools=tools, deadline=60, settle=timeout + 12 if timeout else 0,
-                   steps=[Step("call_pid", send_at(ctx, delay, sigs, gap), optional=True)])
+                   steps=[Step("call_said", send_at(ctx, delay, sigs, gap, re.escape(normal)), optional=True)])
 
     def expect(ctx, obs):
         warm, ref, o = obs
@@ -609,13 +713,12 @@ def certain_case(i, stage, sig, offset):
     timeout, normal = (2, NOTICE2) if stage == "t1-start-failed" else (0, b"")
     argv = [b"--timeout=%d" % timeout, b"s17"]
     def signal_now(ctx, after_end=False):
-        def fn(pid):
+        def fn(pid, said):
             # The runner reaps the process between steps; within this one an ended process stays a zombie.
             limit = time.monotonic() + 30
             while after_end and procs.alive(pid) and time.monotonic() < limit:
                 time.sleep(0.001)
-            ctx.notes["sig_wall"] = time.time()
-            send_noted(ctx, pid, sig)
+            send_noted(ctx, pid, said, sig, NOT_STARTED_LINE if stage == "t1-start-failed" else re.escape(normal))
         return fn
 
     def calls(ctx):
@@ -631,7 +734,7 @@ def certain_case(i, stage, sig, offset):
                                               Step("release", "held"), Step("wait_stderr", NOT_STARTED_LINE)]),
         }[stage]
         yield Call(argv, tools=tools, deadline=60, settle=3 if timeout else 0,
-                   steps=steps + [Step("call_pid", signal_now(ctx, after_end=stage == "normal-end"), timeout=40,
+                   steps=steps + [Step("call_said", signal_now(ctx, after_end=stage == "normal-end"), timeout=40,
                                       optional=stage == "t1-start-failed")])
 
     def expect(ctx, obs):
@@ -676,11 +779,11 @@ def cleaner_case(i, kind, sig, offset):
             from .cleaner import cleaner_started
             return [Call([b"--timeout=2", b"s17"], deadline=60, settle=14, full_stderr=True,
                          steps=[Step("until", cleaner_started(ctx), timeout=30), Step("sleep", 0.3 + offset),
-                                Step("call_pid", mark_and_signal(ctx, sig))])]
+                                Step("call_said", mark_and_signal(ctx, sig))])]
 
         return [Call([b"--timeout=2", b"s17"], deadline=60, settle=3, tools={"pbcopy": {"default": {"hold": "held"}}},
                      steps=[Step("wait_hold", "held"), Step("call", unexecutable(ctx)), Step("release", "held"),
-                            Step("sleep", offset), Step("signal", int(sig), optional=True)])]
+                            Step("sleep", offset), Step("call_said", mark_and_signal(ctx, sig, NOT_STARTED_LINE), optional=True)])]
 
     def expect(ctx, obs):
         if kind != "t2-handoff":
@@ -694,7 +797,7 @@ def cleaner_case(i, kind, sig, offset):
         before = {n: ctx.value(n) for n in NAMES}
         if kind == "t2-handoff":
             before[b"big"] = big24(ctx)
-        normal = NOTICE2
+        normal = NOTICE2 if kind != "t2-handoff" else b"Clipboard will be cleared in 30s.\n"
         common_checks(ctx, o, normal, before, before, warning_ok=(kind == "t1-start-failed"))
         stage = None
         if kind == "t2-handoff":

@@ -476,7 +476,7 @@ def big_value(ctx):
 # in for it, and it must be found and stopped in the milliseconds that the handoff takes. A harness that
 # is not scheduled then misses it. So a case reveals up to this many times, until it has met the handoff.
 HANDOFF_REVEALS = 5
-NOTICE = b"Clipboard will be cleared in 2s.\n"
+NOTICE = b"Clipboard will be cleared in 30s.\n"
 
 
 def stop_cleaner(ctx, timeout=30.0, proof=1.0):
@@ -512,10 +512,10 @@ def handoff_reveals(ctx, action):
     """The calls of a case that needs the cleaner stopped during the handoff: reveals of the big secret,
     until one in which that was met. `action`: the steps after that; the others end without them."""
     for n in range(HANDOFF_REVEALS):
-        ctx.notes.update(found=None, stopped=None, reveals=n + 1)
-        yield Call([b"--timeout=2", b"big"], tools={"pbcopy": {"default": {"hold": "held"}}},
+        ctx.notes.update(found=None, stopped=None, left=None, reveals=n + 1)
+        yield Call([b"--timeout=30", b"big"], tools={"pbcopy": {"default": {"hold": "held"}}},
                    steps=[Step("wait_hold", "held", timeout=30), Step("call_pid", stop_cleaner(ctx), timeout=40)] + action(),
-                   after_exit=resume_cleaner(ctx), settle=14, deadline=90)
+                   after_exit=resume_cleaner(ctx), settle=45, deadline=90)
         if ctx.notes["stopped"]:
             return
 
@@ -556,6 +556,11 @@ def resume_cleaner(ctx):
         if ctx.notes["alive_before_resume"]:
             os.kill(pid, signal.SIGCONT)
             ctx.notes["resumed"] = True
+            # Its handoff was cut short, so it ends at once (CL3), long before the 30 s of its delay.
+            end = time.monotonic() + 4
+            while ctx.notes.get("stopped") and procs.alive(pid) and time.monotonic() < end:
+                time.sleep(0.005)
+            ctx.notes["left"] = bool(ctx.notes.get("stopped")) and procs.alive(pid)
     return fn
 
 
@@ -569,10 +574,12 @@ def t2(name, action, expect_status, expect_stderr_re, note, gone_before_resume=T
     def judge(ctx, o):
         E.status(ctx, o, *expect_status)
         E.stderr_re(ctx, o, expect_stderr_re)
-        # The reveal's write only: the cleaner never cleared, and none is left.
+        # The reveal's write only. That no clear comes later rests on the cleaner having ended (below),
+        # not on the time watched, which is shorter than its delay.
         E.clipboard_writes(ctx, o, [big_value(ctx)])
-        if o["leftovers"]:
-            ctx.fail("a cleaner was left: %r" % [p["argv"] for p in o["leftovers"]])
+        if ctx.notes.get("left") or o["leftovers"]:
+            ctx.fail("a cleaner was left: it had not ended 4 s after the harness continued it (%r), left at the end %r"
+                     % (ctx.notes.get("left"), [p["argv"] for p in o["leftovers"]]))
         # When the parent's cleanup ends the stopped cleaner, it is gone before the harness
         # would continue it; when the parent is killed outright, it is still there, stopped.
         if ctx.notes.get("alive_before_resume") == gone_before_resume:

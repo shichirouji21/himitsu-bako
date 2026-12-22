@@ -34,7 +34,7 @@ http_get() {
 }
 
 # get_verified "URL [URL...]" SHA256 DEST [b64]: the first download, from the
-# URLs in turn, whose content has the checksum (decoded first with "b64").
+# URLs in turn, whose content has the checksum (with "b64" as it came or decoded).
 # Some servers answer a robot check with a page instead of the file; such an
 # answer counts as a miss and the next URL is asked.
 get_verified() {
@@ -42,7 +42,7 @@ get_verified() {
   mkdir -p "$(dirname "$dest")"
   for url in $urls; do
     http_get "$url" "$dest.part" || continue
-    if [[ $enc == b64 ]] && base64 -d < "$dest.part" > "$dest.decoded" 2> /dev/null; then
+    if [[ $enc == b64 && $(sha256_of "$dest.part") != "$want" ]] && base64 -d < "$dest.part" > "$dest.decoded" 2> /dev/null; then
       mv "$dest.decoded" "$dest.part"
     fi
     got=$(sha256_of "$dest.part")
