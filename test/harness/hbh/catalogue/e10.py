@@ -15,6 +15,7 @@ import subprocess
 from . import scenario
 from ..core import Call
 from .. import expect as E
+from .. import procs
 from .tools import READ_ARGS, WRITE_ARGS
 
 AGE = ("age", "age-keygen")
@@ -42,9 +43,11 @@ def choice(role, present, wayland_display, display, socket, side):
 def make_socket(ctx, d):
     """A real Unix socket named wayland-0 in d, bound by a short-lived helper
     from inside d (a socket path under the run root may exceed sun_path)."""
-    subprocess.run([ctx.tools.python, "-I", "-c",
-                    "import socket; s = socket.socket(socket.AF_UNIX); s.bind('wayland-0'); s.close()"],
-                   cwd=d, env={}, check=True, timeout=30, stdin=subprocess.DEVNULL)
+    p = procs.start([ctx.tools.python, "-I", "-c",
+                     "import socket; s = socket.socket(socket.AF_UNIX); s.bind('wayland-0'); s.close()"],
+                    cwd=d, env={}, stdin=subprocess.DEVNULL)
+    if p.wait(timeout=30) != 0:
+        raise RuntimeError("the helper that binds wayland-0 ended with status %d" % p.returncode)
 
 
 STATES = {None: "unset", "": "empty", "hb-fake-wayland": "set", ":1999": "set"}  # made-up values (SAFE-4)

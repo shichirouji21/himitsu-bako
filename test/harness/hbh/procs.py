@@ -12,10 +12,25 @@ import ctypes
 import ctypes.util
 import os
 import struct
+import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 
 IS_DARWIN = sys.platform == "darwin"
+
+
+# Scenarios run in threads. Between its fork and its exec a child has a copy of every file this process has
+# open, and a file that is open for writing cannot be executed ("text file busy"). So an executable is
+# written, and a process started, only while this lock is held: the writers take it, and so does `start`.
+NO_FORK = threading.Lock()
+
+
+def start(*args, **kwargs) -> subprocess.Popen:
+    """subprocess.Popen, the harness's one way to start a process. It returns when the child runs its own
+    program, so by then the child's copies are closed."""
+    with NO_FORK:
+        return subprocess.Popen(*args, **kwargs)
 
 
 @dataclass

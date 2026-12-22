@@ -21,7 +21,7 @@ import traceback
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import fixtures, runner, snapshot
+from . import fixtures, procs, runner, snapshot
 from .sandbox import (FAKE_DISPLAY, Refusal, Root, Tools, base_env, fresh_root, install_substitutes,
                       remove_tree, require_class_i, safe4_check, set_clipboard, write_config)
 
@@ -72,7 +72,7 @@ class Ctx:
             self.write(os.path.join(store, "recipient.txt"), self.ident.recipient + b"\n")
 
     def write(self, path: str, data: bytes, mode=0o600):
-        with open(path, "wb") as f:
+        with procs.NO_FORK if mode & 0o111 else contextlib.nullcontext(), open(path, "wb") as f:
             f.write(data)
         os.chmod(path, mode)
 
@@ -534,9 +534,9 @@ def run_aside(ctx: Ctx, call: Call, argv: list[bytes], stdin: bytes = b"", timeo
     env = build_env(ctx, call)
     cwd = call.cwd or ctx.root.p("cwd")
     safe4_check(ctx.root, ctx.tools, env, os.fsencode(cwd))
-    p = subprocess.Popen([call.argv0] + argv, executable=exe[0], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE, env=env, cwd=cwd, start_new_session=True, close_fds=True,
-                         umask=call.umask)
+    p = procs.start([call.argv0] + argv, executable=exe[0], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, env=env, cwd=cwd, start_new_session=True, close_fds=True,
+                    umask=call.umask)
     try:
         out, err = p.communicate(stdin, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -560,7 +560,8 @@ def stage_binary(root: Root, binary: str, sub: str = "") -> str:
     d = root.p("sub", "exe", sub) if sub else root.p("sub", "exe")
     os.makedirs(d, mode=0o700, exist_ok=True)
     dest = os.path.join(d, os.path.basename(binary))
-    shutil.copyfile(binary, dest)
+    with procs.NO_FORK:
+        shutil.copyfile(binary, dest)
     os.chmod(dest, 0o500)
     return dest
 

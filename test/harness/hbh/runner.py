@@ -157,7 +157,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         executable = tools.strace
     started = time.monotonic()
     try:
-        proc = subprocess.Popen(
+        proc = procs.start(
             argv,
             executable=executable,
             stdin=stdin_arg,

@@ -16,6 +16,8 @@ import shutil
 import stat
 from dataclasses import dataclass, field
 
+from . import procs
+
 CLIPBOARD_TOOLS = ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel")
 ALL_SUBSTITUTES = CLIPBOARD_TOOLS + ("fzf",)
 FAKE_DISPLAY = b":1999"
@@ -151,7 +153,7 @@ def install_substitutes(root: Root, tools: Tools, names=ALL_SUBSTITUTES, bindir:
     body = "#!%s\n#exec %s %s\n" % (tools.rec, tools.python, tools.subst)
     for name in names:
         path = os.path.join(bindir, name)
-        with open(path, "w") as f:
+        with procs.NO_FORK, open(path, "w") as f:
             f.write(body)
         os.chmod(path, 0o700)
     return bindir

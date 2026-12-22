@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.stdout.reconfigure(errors="backslashreplace")
 sys.stderr.reconfigure(errors="backslashreplace")
 
-from hbh import compare, core, expect as E, fixtures, sandbox  # noqa: E402
+from hbh import compare, core, expect as E, fixtures, procs, sandbox  # noqa: E402
 from hbh.catalogue import load_all  # noqa: E402
 from hbh.core import Call, Scenario  # noqa: E402
 
@@ -229,6 +229,26 @@ def main():
                         "--age-dir", a.age_dir, "--baseline", a.baseline, "--work", os.path.join(work, "empty-run"),
                         "--only", "no-such-scenario-xyz"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env={})
     control("a run in which no scenario ran exits non-zero", p.returncode != 0, p.stdout.decode().strip()[-80:])
+
+    # 5c. No process is started while an executable is being written (procs.NO_FORK), and the harness starts
+    #     its processes in one place only. (portonly.py has the one other call, in a script it writes.)
+    import re
+    import threading
+    started = []
+    with procs.NO_FORK:
+        t = threading.Thread(target=lambda: started.append(procs.start([a.python, "-I", "-c", ""], env={})))
+        t.start()
+        t.join(0.5)
+        waited = not started
+    t.join()
+    control("no process is started while an executable is written", waited and started[0].wait(timeout=30) == 0)
+    calls = []
+    for d, _, files in os.walk(os.path.join(here, "hbh")):
+        for n in sorted(files):
+            if n.endswith(".py"):
+                with open(os.path.join(d, n)) as f:
+                    calls += [n for line in f if re.search(r"subprocess\.(Popen|run|call|check_call|check_output)\(", line)]
+    control("the harness starts its processes in one place", sorted(calls) == ["portonly.py", "procs.py"], repr(sorted(calls)))
 
     # 6. The catalogue's own controls hold: SAFE-4 refusals, the leak detector
     #    red on the baseline's temp file, the never-offered fzf line.

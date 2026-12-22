@@ -12,7 +12,7 @@ import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import snapshot
+from . import procs, snapshot
 from .sandbox import Tools
 
 HEADER = b"age-encryption.org/v1\n"
@@ -20,8 +20,15 @@ HEADER = b"age-encryption.org/v1\n"
 
 def _age(tools: Tools, tool: str, args: list[bytes], stdin: bytes) -> subprocess.CompletedProcess:
     exe = tools.real_age() if tool == "age" else tools.real_age_keygen()
-    return subprocess.run([exe] + args, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env={}, cwd="/", close_fds=True, timeout=60)
+    p = procs.start([exe] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env={}, cwd="/", close_fds=True)
+    try:
+        out, err = p.communicate(stdin, timeout=60)
+    except BaseException:
+        p.kill()
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 class Identity:

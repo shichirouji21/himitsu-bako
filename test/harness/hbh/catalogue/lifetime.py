@@ -433,7 +433,7 @@ def disposition_reading():
 
     def disk_wait(ctx):
         """The readings of a process in a disk wait: before a SIGSTOP, and after one, which it has not acted on."""
-        child = subprocess.Popen([ctx.tools.python, "-I", "-c", waits], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        child = procs.start([ctx.tools.python, "-I", "-c", waits], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             child.stdout.readline()
             with open("/proc/%d/stat" % child.pid) as f:
@@ -468,7 +468,7 @@ def disposition_reading():
         finally:
             signal.signal(sig, old)
         seen.append((None, procs.disposition(1 << 23, int(sig))))  # above every system's highest process id
-        ended = subprocess.Popen([ctx.tools.python, "-I", "-c", ""])  # ended, not yet collected
+        ended = procs.start([ctx.tools.python, "-I", "-c", ""])  # ended, not yet collected
         limit = time.monotonic() + 30
         while procs.alive(ended.pid) and time.monotonic() < limit:
             time.sleep(0.005)
@@ -476,7 +476,7 @@ def disposition_reading():
         if procs.IS_DARWIN:
             seen.append(("exiting", procs.disposition(ended.pid, int(sig))))
         ended.wait(timeout=30)
-        child = subprocess.Popen([ctx.tools.python, "-I", "-c", blocks], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        child = procs.start([ctx.tools.python, "-I", "-c", blocks], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             child.stdout.readline()
             for want in ((None, None) if procs.IS_DARWIN else (False, True)):  # macOS does not tell
