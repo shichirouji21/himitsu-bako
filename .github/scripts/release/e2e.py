@@ -34,6 +34,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import fcntl
 import time
@@ -233,12 +234,21 @@ class Run:
         return e
 
     def hb(self, args, stdin=b"", path=True, timeout=60):
-        p = subprocess.run([self.launcher] + args, input=stdin, env=self.env(path), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=timeout, cwd=self.work)
-        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+        # Into files, not pipes: xclip and wl-copy stay behind as the clipboard's owner and keep the
+        # command's output open, so a pipe would not end when the command does.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            p = subprocess.run([self.launcher] + args, input=stdin, env=self.env(path), stdout=out, stderr=err,
+                               timeout=timeout, cwd=self.work)
+            texts = []
+            for f in (out, err):
+                f.seek(0)
+                texts.append(f.read().decode("utf-8", "replace"))
+        return p.returncode, texts[0], texts[1]
 
     def hb_pty(self, args, steps, timeout=60):
-        """Run on a pseudo-terminal, as a user at a terminal would.
+        """Run on a pseudo-terminal, as a user at a terminal would: from a shell with job control, which
+        leads the session and gives the command a process group of its own. (Were the command the
+        session's leader, its end would hang up on xclip, which stays behind in its group.)
 
         steps: ("fzf", query, n): once fzf shows all n names (its counter n/n), type the query a key
         at a time, wait until fzf has narrowed the list to one name (1/n), press Enter;
@@ -248,7 +258,8 @@ class Run:
         if pid == 0:
             try:
                 os.chdir(self.work)
-                os.execve(self.launcher, [self.launcher] + args, self.env())
+                shell = ["/bin/bash", "-c", 'set -m; "$@"; exit $?', "bash"]
+                os.execve(shell[0], shell + [self.launcher] + args, self.env())
             finally:
                 os._exit(127)
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
@@ -257,15 +268,27 @@ class Run:
         pending = list(steps)
         mark = 0      # screen text before this offset belongs to earlier steps
         phase = "wait"
+        code = None
+        # Until the command ends, not until the terminal closes: on Linux the clipboard's owner stays
+        # behind and may keep the terminal open. What the command wrote before it ended is still read.
         while time.time() < deadline:
+            if code is None:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    code = os.waitstatus_to_exitcode(status)
             r, _, _ = select.select([fd], [], [], 0.1)
+            if not r and code is not None:
+                break
             if r:
                 try:
                     chunk = os.read(fd, 65536)
                 except OSError:
-                    break
+                    chunk = b""
                 if not chunk:
-                    break
+                    if code is not None:
+                        break
+                    time.sleep(0.05)
+                    continue
                 out += chunk
             if not pending:
                 continue
@@ -287,13 +310,6 @@ class Run:
                 os.write(fd, b"\r")
                 pending.pop(0)
                 phase, mark = "wait", len(out)
-        code = None
-        while time.time() < deadline:
-            done, status = os.waitpid(pid, os.WNOHANG)
-            if done:
-                code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else status >> 8
-                break
-            time.sleep(0.1)
         if code is None:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
