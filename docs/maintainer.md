@@ -94,6 +94,33 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
 - A headless sway was seen to name its socket `wayland-1` (with no `wayland-0`); the X11 rule of D3 checks only
   `wayland-0`, so in such a session with `WAYLAND_DISPLAY` unset and `DISPLAY` set the X11 tool is used.
 
+## Release archives
+
+The archives of a GitHub release are built by `.github/workflows/release-binaries.yml`;
+[the packaging notes](../.github/scripts/release/README.md) say how and why, and [Releasing](releasing.md) is the
+procedure. The program in them is the same source built by the official GHC distribution. On Linux it is static
+and linked against musl, which has its own words for some system errors. The program prints the system's
+description after its own text (D8), so those descriptions differ from the Nix package's. Compared are 24 errors that
+reading or writing a file or starting a process is likely to give, from the three libraries' own tables (musl 1.2.5,
+glibc 2.42, macOS 26):
+
+| Error | musl (Linux archives) | glibc (Nix package on Linux) | macOS |
+| --- | --- | --- | --- |
+| `ELOOP` | Symbolic link loop | Too many levels of symbolic links | Too many levels of symbolic links |
+| `ENAMETOOLONG` | Filename too long | File name too long | File name too long |
+| `EIO` | I/O error | Input/output error | Input/output error |
+| `EDQUOT` | Quota exceeded | Disk quota exceeded | Disc quota exceeded |
+| `EMFILE` | No file descriptors available | Too many open files | Too many open files |
+| `ENOMEM` | Out of memory | Cannot allocate memory | Cannot allocate memory |
+| `EXDEV` | Cross-device link | Invalid cross-device link | Cross-device link |
+| `EBUSY` | Resource busy | Device or resource busy | Resource busy |
+| `ESTALE` | Stale file handle | Stale file handle | Stale NFS file handle |
+
+The same in all three: `ENOENT`, `EACCES`, `EPERM`, `ENOTDIR`, `EISDIR`, `ENOSPC`, `EROFS`, `ENOEXEC`, `ETXTBSY`, `ENFILE`,
+`EEXIST`, `ENOTEMPTY`, `EINVAL`, `EPIPE`, `EAGAIN`; the two that the contract fixes byte for byte (C3) are among them.
+One scenario of the black-box suite names one that differs, `w3-recipient-link-loop`; it expects exactly the
+text of the C library it is told about (`test/harness/main.py --libc`), and only the check of the Linux archives says musl.
+
 ## Checks
 
 - `nix flake check`: the unit tests (built with the package), the structural check of the sources with its
@@ -105,7 +132,8 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
   starts from an environment built from nothing and refuses to start a binary that could reach a real store or
   clipboard. `redcontrols.py` builds the mutants of `test/mutants` (`legacyPackages.<system>.hbtest.mutants`)
   and requires each listed scenario to fail on them. `ledger.py` writes the difference ledger from a comparison
-  report.
+  report. The harness's substitute of `age` becomes the real `age` by exec, so the process the program started, and
+  ends by its id, is the tool itself.
 - On Linux, `legacyPackages.<system>.hbtest.classI.*` run inside the Nix build sandbox: system-call traces of the
   store writes and of every reveal (E5 to E7), and the real-tool checks under a throwaway Xvfb (`xclip`) and a
   headless sway (`wl-clipboard`).

@@ -30,7 +30,12 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 - **`fzf`** — interactive selection; not needed for exact-name reveal.
 - **Clipboard tools** — built-in `pbcopy` / `pbpaste` on macOS; `wl-clipboard` or `xclip` / `xsel` on Linux.
 
-The Nix package bundles the needed external runtime tools. See [installation details](docs/installation.md) for other setups.
+The release archives (which mise installs) and the Nix package bundle the external tools. See [installation details](docs/installation.md) for other setups.
+
+## 🖥️ Supported Platforms
+
+- **macOS** — Apple Silicon (ARM64) and Intel (x86-64).
+- **Linux** — ARM64 and x86-64.
 
 ## 📦 Install
 
@@ -39,6 +44,8 @@ The Nix package bundles the needed external runtime tools. See [installation det
 ```bash
 mise use -g github:shichirouji21/himitsu-bako
 ```
+
+Releases from v2.0.2 on carry an archive for each platform above; to install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
 
 ### Declarative (Nix)
 
@@ -80,7 +87,7 @@ himitsu-bako -d            # delete a secret
 
 ## 📚 Documentation
 
-- [Installation and dependencies](docs/installation.md) — Nix options, development commands, runtime requirements.
+- [Installation and dependencies](docs/installation.md) — release archives, Nix options, development commands, runtime requirements.
 - [Command reference](docs/usage.md) — complete workflows, flags, and version information.
 - [Storage and encryption](docs/storage-and-encryption.md) — store location, identity, encrypted files.
 - [Security and limitations](docs/security-and-limitations.md) — backups, clipboard cleanup, and caveats.

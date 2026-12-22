@@ -122,7 +122,10 @@ lands, files left after SIGKILL, and the others there).
   path and system message of an OS error; `signal: …` for a tool ended by a signal; the cause after `contains an
   invalid age identity:` and after `failed to decrypt "x":`), and `%q` output for code points whose category
   differs between Go's and GHC's Unicode tables. Stream, status and the baseline-authored prefix stay identical.
-  Every instance is listed with both texts in the difference ledger (`test/harness/ledger.py`).
+  Every instance that the comparison of the Nix builds shows is listed with both texts in the difference ledger
+  (`test/harness/ledger.py`). The system message is worded by the C library the program is linked against, so it
+  also differs between builds: the table in `docs/maintainer.md` has the words of glibc, macOS and musl, which the
+  release archives for Linux use.
 - **D9** `age` and `age-keygen` are runtime dependencies. Each is looked up where a command first needs it, and a
   command fails for a missing tool only if it runs that tool: reveal and delete need `age`; rename needs `age` and
   `age-keygen`, both checked before fzf starts; save needs both, checked after the directory step of C7 and before
@@ -335,7 +338,8 @@ for the product code, and E2 checks them mechanically:
   below). Against code that goes around its environment the protection is R2–R4 and SAFE-10. What remains: on
   macOS, where tests run without a sandbox, a class-S run is kept from the real clipboard and home by the
   environment it builds, by R2–R4 and by SAFE-10 alone, so a mistake in starting a process that shows only on
-  macOS could still reach the real clipboard once, with synthetic data.
+  macOS could still reach the real clipboard once, with synthetic data. On every machine that is kept this holds
+  without exception; release verification uses the clipboard of a hosted machine that is thrown away.
 
 ## Verification items
 
@@ -378,7 +382,7 @@ mutant.
 
 ## Test safety
 
-Every run of a binary under test is one of two classes:
+Every run of a binary under test is one of three classes:
 
 - Class S, substitute run (any machine). The environment is built from nothing. PATH names directories the
   harness created, plus the pinned `age`, and, in the pseudo-terminal tests only, the pinned `fzf`. `HOME`,
@@ -389,11 +393,15 @@ Every run of a binary under test is one of two classes:
 - Class I, isolated run (Linux only). Inside a sandboxed Nix build, after the check of SAFE-9. Only here may a run
   use real clipboard tools, against a display server the test started; exercise an installed, wrapped package
   beyond `--help` and `--version`; or take PATH or `HOME` away.
+- Release verification (the release workflow only). The archives of a release run on a hosted machine that is
+  thrown away afterwards, with made-up secrets and a throwaway store, against that machine's own clipboard or a
+  display server the test starts. There it may also do what the rules here keep to class I. On any other machine
+  the test refuses a real clipboard (`.github/scripts/release/e2e.py`; `selftest.py` beside it shows the refusal).
 
 - **SAFE-1** The default store locations, and any path named by an inherited `SECRET_STORE_DIR`, are never read,
   listed, copied or written.
-- **SAFE-2** Real `pbcopy`, `pbpaste`, `wl-copy`, `wl-paste`, `xclip` and `xsel` run only in class I. On macOS
-  they never run: a Nix build there is not sandboxed.
+- **SAFE-2** Real `pbcopy`, `pbpaste`, `wl-copy`, `wl-paste`, `xclip` and `xsel` run only in class I and in release
+  verification. On a Mac that is kept they never run: a Nix build there is not sandboxed.
 - **SAFE-3** Scenarios that remove PATH or `HOME` run only in class I, because a wrong binary could then find the
   real clipboard tools or the real home. On macOS those rules have pure tests only.
 - **SAFE-4** Before each class-S run the harness checks that every clipboard tool name resolves inside directories
@@ -404,16 +412,18 @@ Every run of a binary under test is one of two classes:
   its wrapper puts real tools ahead of any substitute. `apps.default` is checked by evaluating its program path
   and running that path; `nix run` is not used. Comparison tests use the unwrapped executables of both versions.
 - **SAFE-6** Synthetic identities and secrets only, with a unique canary value per test. Generated argument lists
-  never contain the baseline's `--clear-after`, which deletes the file it is given. A substitute that receives a
+  never contain the baseline's `--clear-after`, which deletes the file it is given. A substitute that reads a
   secret or a key on its stdin records a digest and a verdict, never the bytes; only the substitute clipboard
   holds the value.
 - **SAFE-7** The harness accounts for every process it causes, detached cleaners of both binaries and the
   background processes of real clipboard tools included. Its teardown ends them, and one still running after
   teardown is a failure. Every scenario runs under a deadline; a hang is a failure, not a missing result, unless
   the scenario names it as the baseline's expected outcome (the FIFO case of D12).
-- **SAFE-8** No automated test uses a real desktop session; `docs/smoke-checklist.md` is the manual check there.
+- **SAFE-8** No automated test uses a real desktop session, except the hosted machine's in release verification;
+  `docs/smoke-checklist.md` is the manual check there.
 - **SAFE-9** A class-I run first checks from the inside that it is isolated: the host's home directory, the host's
   session sockets and the host's tool directories are not reachable. It refuses to continue otherwise, and a test
   shows the refusal.
 - **SAFE-10** Linux first. Code that starts processes, new or changed, passes its class-I and class-S runs on Linux
-  before it runs on macOS.
+  before it runs on macOS. The jobs of one release run start together on machines that are thrown away; among
+  them the order does not matter.

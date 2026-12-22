@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2
+
+* Release archives: this and later releases carry one archive for each supported platform (macOS on Apple silicon and Intel, Linux on ARM64 and x86-64) with `SHA256SUMS`. An archive needs nothing else installed: it brings `age`, `age-keygen` and `fzf`, and on Linux `wl-clipboard` and `xclip`. `mise use -g github:shichirouji21/himitsu-bako` installs it; `docs/installation.md` has the commands for installing by hand, what was tested and the limits. Earlier releases have no such archives.
+* The archives carry the licence text of everything inside them and the source where a licence asks for it.
+* Documentation: the README lists the supported platforms, the installation guide covers the archives, and `docs/releasing.md` describes how a release is made.
+* Test tooling: the black-box suite's stand-in for `age` no longer starts the real `age` as a child, which a signal scenario could leave behind for a moment and count against the program.
+* Unchanged: the command line, the messages and the store format are those of 2.0.1, with one exception in the Linux archives: they are linked against musl, which words some system errors differently (`symbolic link loop` for `too many levels of symbolic links`, for example). The program's own text is the same; the list is in `docs/maintainer.md`. Upgrading or rolling back is installing the other version.
+
 ## 2.0.1
 
 * Documentation: the README is now a short overview (what the tool does, its dependencies, installing with mise or Nix, building from source and the everyday commands) that links to focused guides. The details it held before are kept there: `docs/installation.md` (Nix options, development commands, runtime dependencies and clipboard tools), `docs/usage.md` (commands, flags and versioning), `docs/storage-and-encryption.md` (store location, identity and encrypted files) and `docs/security-and-limitations.md` (auto-clear, backups and limitations).
