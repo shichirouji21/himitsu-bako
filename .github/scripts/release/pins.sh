@@ -118,6 +118,8 @@ XCLIP_TAG=0.13
 XCLIP_COMMIT=9aa7090c3b8b437c6489edca32ae43d82e0c1281
 # Alpine 3.23 ships libXau and libXt without static libraries (xclip needs
 # both, through libxcb and libXmu); they are built here, at Alpine's versions.
+# When X.Org's server does not answer, Alpine's copy of the same file is taken.
+XORG_MIRROR=https://distfiles.alpinelinux.org/distfiles/v3.23
 LIBXAU_VERSION=1.0.12
 LIBXAU_URL=https://www.x.org/releases/individual/lib/libXau-1.0.12.tar.xz
 LIBXAU_SHA256=74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb

@@ -63,7 +63,7 @@ export PKG_CONFIG_PATH=$xprefix/lib/pkgconfig
 build_xlib() { # name version url sha256 [configure args]
   local name=$1 version=$2 url=$3 sha=$4
   shift 4
-  fetch "$url" "$sha" "$work/downloads/$name-$version.tar.xz"
+  fetch "$url $XORG_MIRROR/$name-$version.tar.xz" "$sha" "$work/downloads/$name-$version.tar.xz"
   rm -rf "$work/build/$name-$version"
   tar -xJf "$work/downloads/$name-$version.tar.xz" -C "$work/build"
   log "building $name $version (static)"
