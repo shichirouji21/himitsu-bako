@@ -10,7 +10,50 @@ Detailed installation, build, and runtime requirements for Himitsu Bako.
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-This installation route requires platform-specific binaries attached to a GitHub release. Those assets are planned but not yet published; the Nix paths below are available today.
+Releases from v2.0.2 on carry an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`. To stay on one version, name it:
+
+```bash
+mise use -g github:shichirouji21/himitsu-bako@2.0.2
+```
+
+### Release archive (by hand)
+
+This downloads the archive for your machine from the [releases](https://github.com/shichirouji21/himitsu-bako/releases), checks it against the release's checksums and unpacks it into a directory of its own:
+
+```bash
+version=2.0.2
+os=$(uname -s | sed 's/Darwin/macos/;s/Linux/linux/')
+arch=$(uname -m | sed 's/aarch64/arm64/;s/x86_64/x64/')
+archive=himitsu-bako-v$version-$os-$arch.tar.gz
+release=https://github.com/shichirouji21/himitsu-bako/releases/download/v$version
+sha256() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+curl -fLO "$release/$archive" && curl -fLO "$release/SHA256SUMS" &&
+  grep " $archive\$" SHA256SUMS | sha256 -c - &&
+  mkdir -p ~/.local/opt/himitsu-bako-$version &&
+  tar -xzf "$archive" -C ~/.local/opt/himitsu-bako-$version &&
+  ~/.local/opt/himitsu-bako-$version/bin/himitsu-bako --version
+```
+
+To have it on your `PATH`, link it into a directory that is, for example:
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf ~/.local/opt/himitsu-bako-2.0.2/bin/himitsu-bako ~/.local/bin/himitsu-bako
+```
+
+### What a release archive holds
+
+The archives bring the program, `age`, `age-keygen` and `fzf`, and on Linux also `wl-copy`, `wl-paste` and `xclip`, so nothing else has to be installed. As with the Nix package, a launcher puts these tools ahead of your own `PATH`. Licence texts, and the source where a licence asks for it, are in `licenses/`.
+
+| Platform | Tested on every release | Declared, not tested |
+| --- | --- | --- |
+| macOS, Apple Silicon and Intel | macOS 15 | macOS 12 to 14: the executables are built for 12 or later |
+| Linux, ARM64 and x86-64 | Ubuntu 24.04 with X11 and Wayland; without a clipboard also Alpine 3.23, Debian 10 and Ubuntu 16.04 | other distributions: the executables are static and need no C library of the system |
+
+- The archive can be unpacked anywhere, moved, and reached through symbolic links, with one exception: a directory whose path contains `:` is refused, because `PATH` cannot express it.
+- The macOS executables are not notarized. Downloading with `curl` or mise, as above, is what the release tests do. A browser marks its downloads as quarantined, and macOS may then refuse to run them; this route is not tested.
+- On Linux the program in the archive is linked against musl, which words some system errors differently from the Nix package: `symbolic link loop`, for example, where the other says `too many levels of symbolic links`. Only the system's own description after the program's text differs.
+- On Linux you need a running X11 or Wayland session, and `wl-copy` runs the system's `cat`.
 
 ### Nix
 
