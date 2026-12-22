@@ -19,7 +19,7 @@ What auto-clear cannot do:
 - Secrets are not wiped from memory.
 - While they own the selection, the clipboard tools hold the secret themselves, as they do for 1.1.0: `xclip` keeps it in memory, and `wl-copy` keeps it in a buffer file that it removes about 0.3 s after writing but keeps open. `himitsu-bako` starts `wl-copy` with `TMPDIR` set to your `XDG_RUNTIME_DIR` (when that is an absolute path to a directory you own and can write) so that this buffer lands in the session's runtime directory, which is usually in memory; the clear itself is written without that change. If the runtime directory cannot take the buffer, `wl-copy` fails and so does the reveal. Both tools may also keep the terminal's output open after the command ends.
 
-## Security And Backups
+## Security and backups
 
 Keep `identity.txt` private. Anyone with `identity.txt` and your encrypted `secrets/*.age` files can decrypt your secrets.
 

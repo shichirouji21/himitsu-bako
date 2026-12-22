@@ -51,8 +51,8 @@ The archives bring the program, `age`, `age-keygen` and `fzf`, and on Linux also
 | Linux, ARM64 and x86-64 | Ubuntu 24.04 with X11 and Wayland; without a clipboard also Alpine 3.23, Debian 10 and Ubuntu 16.04 | other distributions: the executables are static and need no C library of the system |
 
 - The archive can be unpacked anywhere, moved, and reached through symbolic links, with one exception: a directory whose path contains `:` is refused, because `PATH` cannot express it.
-- The macOS executables are not notarized. Downloading with `curl` or mise, as above, is what the release tests do. A browser marks its downloads as quarantined, and macOS may then refuse to run them; this route is not tested.
-- On Linux the program in the archive is linked against musl, which words some system errors differently from the Nix package: `symbolic link loop`, for example, where the other says `too many levels of symbolic links`. Only the system's own description after the program's text differs.
+- The macOS executables are not notarized. Downloads with `curl` and with mise, as above, are tested on every release. A browser marks its downloads as quarantined, and macOS may then refuse to run them; that route is not tested.
+- On Linux the program in the archive is linked against musl, which words some system errors differently: `symbolic link loop`, for example, where the Nix package says `too many levels of symbolic links`. The program's own text before that is the same.
 - On Linux you need a running X11 or Wayland session, and `wl-copy` runs the system's `cat`.
 
 ### Nix

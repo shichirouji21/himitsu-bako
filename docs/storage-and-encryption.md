@@ -17,7 +17,7 @@ Override the location with `SECRET_STORE_DIR`:
 SECRET_STORE_DIR=/path/to/himitsu-bako himitsu-bako
 ```
 
-## Encryption Files
+## Encryption files
 
 The store contains:
 

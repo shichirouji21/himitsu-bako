@@ -4,9 +4,7 @@ Command behavior, examples, compatibility, and version information.
 
 ## Overview
 
-Encrypted clipboard-backed secret storage using [`age`](https://age-encryption.org/).
-
-`himitsu-bako` is a small terminal helper for saving and retrieving text secrets quickly. It reads text from your clipboard, stores it encrypted on disk, and copies revealed secrets back to your clipboard.
+`himitsu-bako` is a small terminal helper for saving and retrieving text secrets quickly. It reads text from your clipboard, stores it on disk encrypted with [`age`](https://age-encryption.org/), and copies revealed secrets back to your clipboard.
 
 Version 2.0.0 is written in Haskell and runs on macOS and Linux. Stores made by 1.1.0 work unchanged; see [CHANGELOG.md](../CHANGELOG.md) for what changed and how to roll back.
 

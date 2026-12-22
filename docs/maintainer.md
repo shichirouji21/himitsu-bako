@@ -55,7 +55,8 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
 - **The cleaner's bounds (CL4).** After the deadline the reader may run 4.5 s and reader and writer together 6 s;
   a tool past either bound gets SIGTERM, 1 s, SIGKILL and 1 s to be reaped, and that stop cannot be interrupted;
   each tool is stopped at most once, and a stopped reader leaves no writer. Worst case 8 s after the deadline
-  (a writer that starts just before 4.5 s and hangs: stopped at 6 s, gone by 8 s) (measured about 7.1 s on Linux, 7.4 s on macOS), inside the 10 s ceiling.
+  (a writer that starts just before 4.5 s and hangs is stopped at 6 s and gone by 8 s), inside the 10 s ceiling;
+  measured: about 7.1 s on Linux, 7.4 s on macOS.
   A tool that has not finished within its bound counts as failed and nothing is cleared: on a machine slowed
   down for longer than that, the clipboard keeps the secret. (3 s per tool proved too short under load.)
 - **wl-copy's buffer (D15).** `wl-copy` keeps the copied text in a buffer file while it owns the selection; for a
