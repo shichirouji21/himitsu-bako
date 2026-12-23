@@ -110,6 +110,8 @@ refuses("a map that names no file", lambda: C.linked_files("Linker script and me
 OWNERS = [("/usr/lib/", "all", "1"), ("/usr/lib/libX11.a", "libx11", "4"), ("/b/", "-", "-")]
 control("the most specific owner counts", C.owner_of("/usr/lib/libX11.a", OWNERS) == ("libx11", "4"))
 refuses("a linked file that nothing owns", lambda: C.owner_of("/opt/libz.a", OWNERS), "nothing owns the linked file /opt/libz.a")
+refuses("a file whose name only begins like an owned one", lambda: C.owner_of("/opt/liba.abc/x.o", [("/opt/liba.a", "a", "1")]),
+        "nothing owns the linked file /opt/liba.abc/x.o")
 
 
 def with_member(entry):
@@ -147,20 +149,34 @@ refuses("a description without a reviewed entry", lambda: descriptions(reviewed=
 refuses("a description of the system that no package owns", lambda: descriptions(packages=[]), "nothing owns the description //usr/share")
 refuses("a log without generated code", lambda: descriptions(log=""), "names no generated code")
 
-MEMBERS = {("/ghc/libHSrts-1.0.2_thr.a", "Hash.thr_o"), ("/ghc/libHSbase-4.20.2.0-a.a", "Base.o")}
-HASH = ("rts", "Hash", "all", "xxHash", "0")
-control("a work inside a library that is linked", C.inner_works(MEMBERS, [HASH], "linux_x64") == [("xxHash", "0")])
-control("one that another platform has", C.inner_works(MEMBERS, [("unix", "execvpe", "macos_arm64", "execvp", "0")], "linux_x64") == [])
-refuses("an entry whose object is not linked", lambda: C.inner_works(MEMBERS, [("rts", "Gone Lost", "all", "gone", "0")], "linux_x64"),
-        "gone was reviewed as part of rts on linux_x64, and no such object is linked")
+MEMBERS = {("/ghc/libHSrts-1.0.2_thr.a", "Hash.thr_o"), ("/ghc/libHSunix-2.8.7.0-a.a", "execvpe.o")}
+
+
+def inner(objects, platforms, others="", library="unix", platform="linux_x64", symbols="(unixzm2_SystemziPosixziFiles_x_info)"):
+    return C.inner_works(MEMBERS, symbols, [(library, objects, platforms, others, "work", "0")], platform)
+
+
+control("a work inside a library that is linked", inner("Hash", "all", library="rts") == [("work", "0")])
+control("the same on a platform that its entry names", inner("execvpe", "macos_x64 linux_x64") == [("work", "0")])
+control("a work that is not linked here, and its entry says so", inner("Gone", "macos_arm64") == [])
+refuses("an entry whose object is not linked", lambda: inner("Gone Lost", "all"),
+        "work was reviewed as part of unix on linux_x64, and no such object is linked")
+refuses("an object that is linked on a platform its entry does not name", lambda: inner("execvpe", "macos_arm64"),
+        "execvpe of unix is linked on linux_x64, and the entry of work does not name that platform")
+control("the same when the entry says that the object is there without the work", inner("execvpe", "macos_arm64", "linux_x64") == [])
+control("a work that no platform links, known by its symbols", inner("symbol:SystemziPosixziDynamicLinkerziModule", "none") == [])
+refuses("the same on the day it is linked", lambda: inner("symbol:SystemziPosixziFiles", "none"),
+        "symbol:SystemziPosixziFiles of unix is linked on linux_x64, and the entry of work does not name that platform")
+control("the symbols of what is linked, in GNU ld's map and in Apple's",
+        "(XSync)" in C.linked_symbols(GNU) and "_main" in C.linked_symbols(APPLE) and "_unused" not in C.linked_symbols(APPLE))
 control("an object that Apple's linker removed again is not linked",
         C.linked_members(APPLE, "himitsu-bako", removed=False) == {("/b/Main.o", "")}, repr(C.linked_members(APPLE, "himitsu-bako", removed=False)))
 
 
-def shell(script):
+def shell(script, *args):
     """A snippet with the pins and the helpers of the build: its exit status and what it says."""
     here = os.path.dirname(os.path.abspath(__file__))
-    p = subprocess.run(["bash", "-c", '. "$0/pins.sh"; . "$0/lib.sh"; ' + script, here], capture_output=True, text=True)
+    p = subprocess.run(["bash", "-c", '. "$0/pins.sh"; . "$0/lib.sh"; ' + script, here, *args], capture_output=True, text=True)
     return p.returncode, p.stderr.strip()
 
 
@@ -169,6 +185,18 @@ control("the sources that are pinned are those that were read", shell("; ".join(
 for name in pins:
     got = shell("%s=another; reviewed %s" % (name, name))
     control("another source without a new review: " + name, got[0] == 1 and "is not the source that was read" in got[1], got[1][:110])
+with tempfile.TemporaryDirectory() as tmp:
+    # A compiler's documentation with the licences of two of its libraries, and a program that has one of them inside.
+    for library in ("base-1", "stm-2"):
+        os.makedirs(os.path.join(tmp, "share/doc/x-ghc-9.10.3", library))
+        with open(os.path.join(tmp, "share/doc/x-ghc-9.10.3", library, "LICENSE"), "w") as f:
+            f.write("text")
+    for library, version, wanted in (("base", "1", (0, "")), ("stm", "2", (1, "GHC's library stm was not read for the works of others"))):
+        with open(os.path.join(tmp, "OBSERVED.tsv"), "w") as f:
+            f.write("himitsu-bako\t%s\t%s\n" % (library, version))
+        got = shell('GHC_VERSION=9.10.3 LICENCE_DIR=$1; haskell_notices "$1"', tmp)
+        control("a library of GHC that %s" % ("was read" if wanted[0] == 0 else "was not read comes into the program"),
+                got[0] == wanted[0] and wanted[1] in got[1], got[1][:110])
 
 # ---------------------------------------------------------------- upstream executables
 

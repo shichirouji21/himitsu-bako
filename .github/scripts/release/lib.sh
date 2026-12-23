@@ -108,6 +108,8 @@ haskell_notices() {
     # The compiler's licence covers its runtime system.
     [[ $component != rts ]] || text=$docs/ghc-$GHC_VERSION/LICENSE
     [[ $exe == himitsu-bako && -f $text ]] || continue
+    [[ " $REVIEWED_GHC_LIBRARIES " == *" $component "* ]] \
+      || die "GHC's library $component was not read for the works of others inside it (REVIEWED_GHC_LIBRARIES in pins.sh)"
     mkdir -p "$LICENCE_DIR/$place"
     cp "$text" "$LICENCE_DIR/$place/LICENSE"
     notice "$component" "$version" "BSD-3-Clause" "comes with GHC $GHC_VERSION" "$place"
@@ -118,7 +120,7 @@ haskell_notices() {
 # DEST/gmp-tarballs and DEST/libffi-tarballs, and the files that INNER_WORKS (pins.sh) names, in DEST/source.
 ghc_carried() {
   local top=${GHC_SOURCE_ASSET%-src.tar.xz} text paths=()
-  while IFS='|' read -r _ _ _ _ _ _ _ text; do
+  while IFS='|' read -r _ _ _ _ _ _ _ _ text; do
     [[ $text != ghc:* ]] || paths+=("$top/$(cut -d: -f2 <<< "$text")")
   done <<< "$INNER_WORKS"
   fetch "$GHC_URL_BASE/$GHC_SOURCE_ASSET" "$GHC_SOURCE_SHA256" "$1/$GHC_SOURCE_ASSET"
@@ -144,13 +146,13 @@ notice_text() {
 # inner_notices MAP PLATFORM GHC_FILES: observations, texts and notices of the INNER_WORKS that are linked into
 # the program. GHC_FILES is DEST/source of ghc_carried.
 inner_notices() {
-  local here library objects platforms component version licence origin text file lines dest
+  local here component version licence origin text file lines dest
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   reviewed GHC_SOURCE_SHA256
   python3 "$here/components.py" observe-inner --executable himitsu-bako --map "$1" --platform "$2" \
-    --reviewed <(sed '/^$/d' <<< "$INNER_WORKS" | awk -F'|' -v OFS='\t' '{ print $1, $2, $3, $4, $5 }') > "$LICENCE_DIR/inner.tsv" \
+    --reviewed <(sed '/^$/d' <<< "$INNER_WORKS" | awk -F'|' -v OFS='\t' '{ sub(/:.*/, "", $4); print $1, $2, $3, $4, $5, $6 }') > "$LICENCE_DIR/inner.tsv" \
     || die "the list of works inside GHC's libraries does not fit the program"
-  while IFS='|' read -r -u 3 library objects platforms component version licence origin text; do
+  while IFS='|' read -r -u 3 _ _ _ _ component version licence origin text; do
     grep -qxF "$(printf 'himitsu-bako\t%s\t%s' "$component" "$version")" "$LICENCE_DIR/inner.tsv" || continue
     dest=$LICENCE_DIR/$component/LICENSE
     if [[ $text == ghc:* ]]; then

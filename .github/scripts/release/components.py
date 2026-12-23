@@ -24,8 +24,10 @@ What is inside comes from the build or the binary:
 
 One kind cannot be seen that way: the work of others that lies inside the source of a library, a
 copied file for instance. Reading the sources finds it, and pins.sh lists it (INNER_WORKS) with the object
-that brings it in. `observe-inner` takes over what is linked, and ends the build when an entry names
-nothing that is: the review is then out of date. What the review overlooked is not detected.
+that brings it in. `observe-inner` compares each entry with what is linked: it takes over the work on a
+platform that the entry names, and ends the build when the object is missing there, or is linked on
+another platform and the entry does not say why the work is not in it. What the review overlooked is
+not detected.
 
 licenses/OBSERVED.tsv holds the result: executable, component, version. licenses/COMPONENTS.tsv holds
 the notices: component, version, licence, origin, and where in licenses/ the text is (a file or a directory). `check` requires the
@@ -102,9 +104,11 @@ def linked_files(text, executable, directory=None):
 
 
 def owner_of(path, owners):
-    """(component, version) of a linked file: the longest matching prefix in owners, a list of
-    (prefix, component, version). A component "-" is the executable's own code."""
-    best = max((o for o in owners if path.startswith(o[0])), key=lambda o: len(o[0]), default=None)
+    """(component, version) of a linked file: the longest match in owners, a list of (path, component,
+    version). A directory, with "/" at its end, owns what is below it; a file owns itself and, as a thin
+    archive, the members in the directory FILE.p. A component "-" is the executable's own code."""
+    best = max((o for o in owners if path == o[0] or path.startswith(o[0] if o[0].endswith("/") else o[0] + ".p/")),
+               key=lambda o: len(o[0]), default=None)
     if best is None:
         raise ValueError("nothing owns the linked file %s" % path)
     return best[1], best[2]
@@ -132,19 +136,34 @@ def description_owners(log, build, packages, reviewed, version):
     return found
 
 
-def inner_works(members, reviewed, platform):
+def linked_symbols(text):
+    """The part of a linker map that names symbols of what is linked: in GNU ld's the one for which each member
+    was taken, in Apple's all that are left."""
+    if text.startswith("# Path:"):
+        return text.partition("# Symbols:")[2].partition("# Dead Stripped Symbols:")[0]
+    return text.partition("Archive member included")[2].partition("\nMemory Configuration")[0]
+
+
+def inner_works(members, symbols, reviewed, platform):
     """The (component, version) pairs of the reviewed works of others that are linked on this platform.
 
-    members: linked_members(); reviewed: (library, objects, platforms, component, version) rows, with several
-    objects or platforms separated by spaces, and "all" for every platform."""
+    members: linked_members(); symbols: linked_symbols(); reviewed: rows of library, objects, platforms,
+    other platforms, component, version. An object is named by its file, or as "symbol:PART" by a part of the
+    name of its symbols, where several objects have the same file name. The platforms are those where the
+    object brings the work in ("all", or "none" for a work that is not linked today); the other platforms
+    those where it is linked without the work. Several of a kind are separated by spaces."""
     linked = {(os.path.basename(f), m.partition(".")[0]) for f, m in members}
     found = []
-    for library, objects, platforms, component, version in reviewed:
-        if platforms != "all" and platform not in platforms.split():
-            continue
-        if not any(re.match(r"libHS%s-\d" % re.escape(library), f) and m in objects.split() for f, m in linked):
-            raise ValueError("%s was reviewed as part of %s on %s, and no such object is linked" % (component, library, platform))
-        found.append((component, version))
+    for library, objects, platforms, others, component, version in reviewed:
+        here = [o for o in objects.split() if (o[len("symbol:"):] in symbols if o.startswith("symbol:") else any(
+            m == o and re.match(r"libHS%s-\d" % re.escape(library), f) for f, m in linked))]
+        if platforms == "all" or platform in platforms.split():
+            if not here:
+                raise ValueError("%s was reviewed as part of %s on %s, and no such object is linked" % (component, library, platform))
+            found.append((component, version))
+        elif here and platform not in others.split():
+            raise ValueError("%s of %s is linked on %s, and the entry of %s does not name that platform"
+                             % (", ".join(here), library, platform, component))
     return found
 
 
@@ -283,7 +302,8 @@ def main():
             with open(a.map, encoding="utf-8", errors="surrogateescape") as f:
                 text = f.read()
         if a.command == "observe-inner":
-            pairs = sorted(inner_works(linked_members(text, a.executable, removed=False), rows(a.reviewed, 5), a.platform))
+            pairs = sorted(inner_works(linked_members(text, a.executable, removed=False), linked_symbols(text),
+                                       rows(a.reviewed, 6), a.platform))
         elif a.command == "observe-map":
             linked = [os.path.realpath(p) for p in linked_files(text, a.executable, a.directory)]
             owners = [(os.path.realpath(p) + ("/" if p.endswith("/") else ""), c, v) for p, c, v in rows(a.owners, 3)]

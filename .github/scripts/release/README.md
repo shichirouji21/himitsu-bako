@@ -29,6 +29,9 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, OBSERVED.tsv, C
   allow. A bundled loader does not work here: the clipboard cleaner is the program started again by the path that
   the system reports for it, and that would be the loader's. A static build from Nix leaves `/nix/store` paths in
   the X11 libraries.
+- **Two builds of one commit can differ on Linux x86-64.** There the linker gets two of GHC's libraries, bytestring and
+  containers, now in one order and now in the other. The program has the same parts then, in other places, and
+  another checksum. On the other three platforms every build of one program gave the same bytes.
 - **age and fzf are the upstream executables**, by checksum.
 - **A launcher sets PATH.** The program looks its tools up on PATH, as with the Nix package, whose wrapper does the
   same. The cleaner inherits it. PATH cannot express a directory with `:` in its name, so the launcher refuses to
@@ -44,8 +47,11 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, OBSERVED.tsv, C
   project, and neither the linker nor the compiler says so. For what is compiled here, the sources of GHC's libraries
   that are linked, of xclip and of wl-clipboard were read for them, and `pins.sh` lists the finds with their notices
   (`INNER_WORKS`, `WL_CLIPBOARD_DESCRIPTIONS`). It was a search by words and reading, not a proof: code copied without
-  a word about it is not found. The build ends when one of the three sources changes without a new reading, when an
-  entry names nothing that is linked, and when wl-clipboard generates code from a description that is not listed.
+  a word about it is not found. Phrases of origin ("taken from", "borrowed from") were searched only in the files of
+  what 2.0.2 links; an object that a later version links for the first time was read for notices and not for such
+  phrases. The build ends when one of the three sources changes without a new reading, when a library of GHC comes in
+  that was not read, when a work is linked on a platform that its entry does not name or is missing on one that it
+  names, and when wl-clipboard generates code from a description that is not listed.
   Alpine's libraries and the upstream executables were not read that way: the libraries come with the licence files of
   their sources, the executables with a notice for each of their modules.
 
