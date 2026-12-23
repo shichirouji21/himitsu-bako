@@ -206,6 +206,12 @@ control("the notices in a source: each holder with its own text",
         repr(C.notices_in(FILES)))
 control("the extract says what it is, and names the authority",
         all(w in C.extract("q", "in licenses/sources/q", FILES) for w in ("extract by search", "does not claim to be complete", "in licenses/sources/q", "Planted Holder")))
+with tempfile.TemporaryDirectory() as tmp:
+    os.makedirs(os.path.join(tmp, "q"))
+    for name, text, holds in (("NOTICES-IN-SOURCE.txt", "== notices", False), ("LICENSE", "", False), ("COPYING", "text", True)):
+        with open(os.path.join(tmp, "q", name), "w") as f:
+            f.write(text)
+        control("a licence text %s" % ("is there" if holds else "is missing, whatever else lies beside it: " + name), C.holds_text(os.path.join(tmp, "q")) == holds)
 control("a source without a notice says so", "No such comment was found." in C.extract("q", "there", [("d.h", "int d;")]))
 control("what a file says of itself, up to the first empty line",
         C.statement("/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */", "x.c", ["Somebody"]) == "A thing by Somebody.\nFree.\n")

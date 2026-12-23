@@ -373,9 +373,11 @@ def rows(path, width):
 
 
 def holds_text(place):
+    """Whether a file, or a directory with any file, has something in it. The extract of a source's notices lies
+    beside the licence text and does not stand for it."""
     if os.path.isfile(place):
         return os.path.getsize(place) > 0
-    return any(os.path.getsize(os.path.join(d, n)) > 0 for d, _, names in os.walk(place) for n in names)
+    return any(os.path.getsize(os.path.join(d, n)) > 0 for d, _, names in os.walk(place) for n in names if n != EXTRACT)
 
 
 def read_archive(root):
