@@ -1,0 +1,11 @@
+--- a/himitsu-bako.cabal
++++ b/himitsu-bako.cabal
+@@ -53,7 +53,7 @@
+   build-depends:    himitsu-bako
+   -- +RTS, -RTS and GHCRTS have no meaning (C1). -I0: no garbage collection while the command waits; after one,
+   -- a signal could be without effect on macOS (docs/maintainer.md, the runtime's options).
+-  ghc-options:      -threaded -rtsopts=ignoreAll -with-rtsopts=-I0
++  ghc-options:      -threaded -rtsopts=ignoreAll
+ 
+ test-suite unit
+   import:           shared

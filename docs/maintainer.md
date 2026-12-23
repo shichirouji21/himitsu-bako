@@ -33,6 +33,21 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
   instant, where even SIGKILL finds the process already exiting. During the wait a later, different signal can
   end the process before the first one's handler does; the command still ends by a signal it was sent, with no
   output.
+- The runtime's options. The executable is linked with `-with-rtsopts=-I0`: no garbage collection while the program
+  waits. By default GHC's runtime collects once after 0.3 s without work, and on macOS a signal that comes after
+  that can be without effect. It is not lost: a second signal, or stopping and continuing the program, releases it.
+  Signals without effect on hosted Intel runners (macOS 15.8.3, GHC 9.10.3, the program idle for 0.25 s or more): 98
+  of 89,234 with the default, 27 of 28,836 in 2.0.1, none of 67,868 with `-I0`, none of 26,740 with the collection
+  put off by a very long delay, none of 35,256 in 1.1.0. Idle for less than 0.25 s: none of 29,850. On macOS ARM64
+  it was seen once, in 1,808 signals during a handoff; on Linux never. A C program with the same sleeping threads
+  did not show it in 119,222 signals on macOS. What the collection leaves behind in the runtime is not known, so
+  this avoids the fault and does not explain it. Should it come back, a second signal still ends the command. The
+  price is that the memory of a waiting command is not tidied: in the cleaner, copies of the secret stay in memory
+  until its delay ends (they are never wiped in any case). The scenario `c2-no-collection-while-waiting` reads the
+  option in the built program and fails without it. It cannot show that the option still prevents the fault with
+  another GHC. `test/harness/idle.py` measures that, by hand, when the pinned GHC changes: on macOS x86-64, for half
+  an hour or more. With one case in 1,000 signals, 20,000 signals without a case mean something and 1,000 do not. It
+  runs under the suite's own protection (class S): every clipboard tool it can reach is a substitute.
 - How the black-box suite treats that loss. In every reading, a caught signal lost at the command's own end looks
   like one that a program dropped: the status, the output, the children and the kernel's record are the same. Only
   the rate differs. The exit sweeps (`lt-exit-sweep-*`) send each signal while the command is stopped, and only

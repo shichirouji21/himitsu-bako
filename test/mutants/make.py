@@ -16,6 +16,7 @@ Z = "src/HimitsuBako/Shell/Fzf.hs"
 Sg = "src/HimitsuBako/Shell/Signals.hs"
 C = "src/HimitsuBako/Shell/Cleaner.hs"
 Cl = "src/HimitsuBako/Core/Clear.hs"
+Cb = "himitsu-bako.cabal"
 
 M = {
     # W1: the target is removed before the rename (E5's trace must be red).
@@ -98,6 +99,8 @@ M = {
         """      forM_ handledSignals $ \\s -> c_signal s nullFunPtr
       threadDelay 5000""",
         """      threadDelay 5000""")],
+    # The runtime collects garbage while the command waits, as it does by default.
+    "c2-collection-while-waiting": [(Cb, """ -with-rtsopts=-I0""", "")],
     # SIGCHLD inherited as ignored is left so (children reaped by the kernel).
     "a7-sigchld-not-restored": [(Sg, """  _ <- installHandler sigCHLD Default Nothing\n""", "")],
     # D9: every command that chooses with fzf demands age-keygen.

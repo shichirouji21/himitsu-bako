@@ -8,7 +8,9 @@ The age substitute picks its behaviour by the port's step: decrypt, verify
 (a decrypt of the port's temporary file), encrypt; for age-keygen generate
 and recipient. Each step numbers its own calls."""
 
+import glob
 import os
+import re
 import signal
 
 from . import scenario
@@ -105,6 +107,26 @@ d9_unneeded("empty-store-fzf", [], lambda ctx: ctx.make_store(ctx.ident.file_byt
             lambda ctx: (("exit", 1), b"", E.err(b"no secrets saved yet")))
 d9_unneeded("bad-name", [b"a\tb"], lambda ctx: ctx.standard_store(),
             lambda ctx: (("exit", 1), b"", E.err(b"secret name must not contain tabs or newlines")))
+
+
+# ------------------------------------------------------------ C2: no garbage collection while the command waits
+
+# After the collection that GHC's runtime does by default when the program has been idle for 0.3 s, a signal can be
+# without effect on macOS (docs/maintainer.md, the runtime's options). It happens in one of about 1,000 signals, so
+# no single run shows it; what can be shown is that the program under test was built with the option that turns that
+# collection off. The linker puts the options into the executable as a string of their own.
+
+
+def without_idle_collection(ctx, obs):
+    E.exit_ok(ctx, obs[0])
+    with open(glob.glob(ctx.path("sub", "exe", "*"))[0], "rb") as f:
+        found = len(re.findall(rb"(?<=\x00)-I0(?=\x00)", f.read()))
+    if found != 1:
+        ctx.fail("the program does not carry the runtime option -I0 (found %d times)" % found)
+
+
+scenario("c2-no-collection-while-waiting", setup=lambda ctx: None, calls=[Call([b"--version"])], expect=without_idle_collection,
+         sides=("port",), tags=("C2",))
 
 
 # ------------------------------------------------------------ A5: age failing during discovery

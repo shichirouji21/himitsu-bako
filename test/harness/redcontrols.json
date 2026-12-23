@@ -256,6 +256,12 @@
    "failure": "signals lost before the exit"
   }
  ],
+ "c2-collection-while-waiting": [
+  {
+   "scenario": "c2-no-collection-while-waiting",
+   "failure": "does not carry the runtime option"
+  }
+ ],
  "c2-no-reset-before-final-wait": [
   {
    "scenario": "trace-exit-reset-help",
