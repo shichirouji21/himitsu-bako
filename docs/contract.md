@@ -35,7 +35,9 @@ lands, files left after SIGKILL, and the others there).
   one's handler does, so that the process ends by a signal it was sent but not necessarily the first
   (`docs/maintainer.md`, the command's own end). A signal caught while the command is already ending and still
   stopping a child can be followed by the one line the command had decided to print; the process still ends by the
-  signal (a matter of timing: 1.1.0 too can print its text and then end by a signal).
+  signal (a matter of timing: 1.1.0 too can print its text and then end by a signal). While the command is starting
+  a child it handles no signal; one that arrives then is carried out when the child's program has begun
+  (`docs/maintainer.md`, known limitations).
 - **C3** Messages are reproduced byte for byte: every text authored in the baseline's own source, prompts
   without a newline included; the Go `flag` package's error lines followed by the usage and the `Error:` line;
   `exit status N` for a failed clipboard tool; `open <path>: no such file or directory` or `permission denied`
@@ -293,6 +295,7 @@ the handoff is closed. t5 is the ordinary reveal with a timeout (`c12-*`).
 |---|---|---|
 | t0: the command is already ending (its children may no longer start) | the start is refused: no cleaner, nothing printed | - |
 | t1: the start fails | - | the CL6 warning, status 0, no notice |
+| between t1 and t2: the cleaner is being started, its program has not begun | the signal waits until it has begun, then as t2 | - |
 | t2: started, the handoff being written | the cleanup ends the cleaner and its partial secret; no notice; the command ends by the signal | the write or the close fails: the parent ends this cleaner (SIGTERM, then SIGKILL, reaped) and prints the CL6 warning, status 0, no notice |
 | t3: handoff written and closed, not yet detached | the cleanup ends the cleaner (complete secret, never a partial one left); no notice | - |
 | t4: detached, the handoff complete | the cleaner survives (CL2) and clears at its deadline; the notice may be missing (no output after a signal) | the cleaner survives the exit |

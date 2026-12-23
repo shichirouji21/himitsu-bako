@@ -113,6 +113,11 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
   in part or not at all.
 - A SIGINT or SIGHUP ignored when the command starts still ends it, and the tools it starts get the default
   disposition (D17 in docs/contract.md); 1.1.0 kept the ignore and passed it on.
+- While a child is being started, the program handles no signal. The process library starts it in a call during
+  which no other Haskell thread runs, and the call returns when the child's program has begun. A signal waits until
+  then and is carried out; none was lost in 220 forced cases. Measured on hosted runners, 400 starts of each program:
+  on Linux half a millisecond or less in the median, 1.7 ms at most; on macOS 1 to 6 ms in the median and 94 ms at
+  most, and for a program file that runs for the first time up to 1.5 s.
 - With descriptor 0, 1 or 2 closed at start, the runtime may reuse the number for its own files.
 - A signal that lands while a line is being written may leave that line, which was decided before the signal. In
   particular, a signal caught while the command is already ending and still stopping a child can be followed by
