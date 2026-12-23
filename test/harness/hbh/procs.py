@@ -293,7 +293,9 @@ def disposition(pid: int, signum: int) -> str | None:
 
 def unread_stdin(pid: int) -> int | None:
     """How many bytes wait unread in the pipe that is this process's stdin; None when that cannot be read
-    (it is no pipe, or the process is gone)."""
+    (it is no pipe, or the process is gone). On Linux the pipe is opened a second time for the reading: for
+    that instant it has one reader more, so this is not for a moment in which a writer waits to see its
+    last reader go."""
     if IS_DARWIN:
         buf = ctypes.create_string_buffer(184)  # struct pipe_fdinfo; its pipe_stat.vst_size, at 112, is the fill
         if _darwin_libc().proc_pidfdinfo(pid, 0, 6, buf, 184) != 184:  # PROC_PIDFDPIPEINFO

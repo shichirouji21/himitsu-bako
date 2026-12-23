@@ -485,9 +485,10 @@ def stop_cleaner(ctx, timeout=30.0, proof=1.0):
     The handoff is met when the binary cannot end after that and the cleaner has unread bytes: the
     binary is blocked writing to a cleaner that does not read. One that had finished the handoff ends
     within milliseconds, so one that ends in the `proof` seconds was met too late, or not at all; its
-    cleaner is continued afterwards. One that cannot end with nothing to read for the cleaner was met too
-    early: the cleaner shows its arguments before its exec is complete, and stopped there it keeps the
-    binary in the start of it, where no signal is handled. That cleaner is continued at once."""
+    cleaner is continued afterwards. One that cannot end while the cleaner has nothing to read is not in
+    the handoff; that cleaner is continued at once. This is a guard for a state that was not met here in
+    123,555 stops: a cleaner stopped before its exec is complete would keep the binary in the start of it,
+    where it handles no signal."""
     def fn(binary_pid):
         with open(ctx.path("sub", "release", "held"), "wb"):
             pass
