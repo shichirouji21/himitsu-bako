@@ -26,10 +26,10 @@ lands, files left after SIGKILL, and the others there).
 - **C2** Exit status 0 or 1 as the baseline. Stdout carries only the `--version` line and whatever a clipboard
   writer prints. Prompts, usage, notices, warnings and errors go to stderr. `-h` prints usage on stderr with
   status 0. SIGINT, SIGTERM or SIGHUP ends the command by that same signal with no further output. The exceptions:
-  D17 and D18; two different signals that are pending for the command at the same time are handed over together by
-  the kernel, and the command then ends by a signal it was sent, not necessarily the first; a wait for the disk to
-  confirm a write (the synchronisation of W1 and W2, so in a save and in a rename) can keep signals pending for as
-  long as it lasts, and is the case that was measured (a save on Linux; `docs/maintainer.md`, known limitations);
+  D17 and D18; when a second, different signal comes before the first has reached the program's handler, the command
+  ends by a signal it was sent, not necessarily the first; a wait for the disk to confirm a write (the
+  synchronisation of W1 and W2, so in a save and in a rename) can keep the first from the handler for as long as it
+  lasts, and is the case that was measured (a save on Linux; `docs/maintainer.md`, known limitations);
   and at the command's own end, after its final text, a signal caught but not handed to its handler within the
   final 5 ms wait is lost, and during that wait a later, different signal can end the process before the first
   one's handler does, so that the process ends by a signal it was sent but not necessarily the first
