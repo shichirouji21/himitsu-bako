@@ -60,14 +60,18 @@ GitHub lists a new draft only after a few seconds.
 ## 3. Build, verify and attach
 
 ```bash
-gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=build-and-attach
+RUN=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=build-and-attach |
+  grep -oE '[0-9]+$') && echo "$RUN"
 ```
 
+This starts the run and prints its number, which GitHub returns to `gh` (tried with 2.108.0). If it prints no number,
+check on the repository's Actions page whether the run has started; if it has, set `RUN` to the number at the end of its
+address. Do not take the number from `gh run list`: for some seconds the newest run there is still the one before.
+
 It takes about 45 minutes. The run finds the draft first, builds and verifies the four archives, attaches them with
-`SHA256SUMS`, downloads them again and compares. Note its number and wait for it:
+`SHA256SUMS`, downloads them again and compares. Wait for it:
 
 ```bash
-RUN=$(gh run list -R "$REPO" -w release-binaries.yml -e workflow_dispatch -L 1 --json databaseId --jq '.[0].databaseId')
 gh run watch "$RUN" -R "$REPO" --exit-status
 ```
 

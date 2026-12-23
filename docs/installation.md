@@ -123,7 +123,7 @@ nix flake check
 
 | Tool | Purpose |
 | --- | --- |
-| `age` and `age-keygen` | Encrypt, decrypt and create the identity. Required at runtime (the Nix package includes them). Tested with age 1.3.1; no other version is claimed. |
+| `age` and `age-keygen` | Encrypt, decrypt and create the identity. Required at runtime (the Nix package and the release archives include them). Tested with age 1.3.1; no other version is claimed. |
 | `fzf` | Interactive secret selection for reveal, delete, and rename. Exact-name reveal does not need `fzf`. |
 | Clipboard tool | Reads and writes clipboard text. |
 

@@ -35,4 +35,4 @@ A save or rename writes the new file next to the old one, checks that it decrypt
 
 It is designed for local personal use. It does not sync secrets between machines or manage remote backups.
 
-A Ctrl-C pressed in the first few milliseconds after the command starts, before it has done anything, ends it with status 252 and the line `himitsu-bako: interrupted` instead of silently; any later signal ends it silently, as in 1.1.0.
+A Ctrl-C pressed in the first few milliseconds after the command starts, before it has done anything, ends it with status 252 and the line `himitsu-bako: interrupted` instead of silently; a later signal ends it silently, as in 1.1.0, with the rare exceptions that C2 in `docs/contract.md` names.
