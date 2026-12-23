@@ -76,6 +76,7 @@ class Result:
     survivors: list[dict]  # processes still alive after the final kill
     stdio_ids: dict  # (dev, ino) of the pipes and terminal the binary was given
     lost: list = field(default_factory=list)  # (seconds, pid, argv): alive, but missing from the run's listing
+    at_deadline: dict | None = None  # what the kernel said of a binary that had not ended at its deadline (procs.stuck)
 
 
 class StepFailed(Exception):
@@ -181,6 +182,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
     status = None
     exited_at = None
     ended_wall = None
+    at_deadline = None
     step_failures: list[str] = []
     pipes_held = False
     stdin_fd = in_w
@@ -303,6 +305,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                     status = ("exit", rc) if rc >= 0 else ("signal", -rc)
                     exited_at, ended_wall = time.monotonic(), time.time()
                 elif now > deadline:
+                    at_deadline = procs.stuck(proc.pid)
                     try:
                         os.killpg(proc.pid, signal.SIGKILL)
                     except ProcessLookupError:
@@ -355,7 +358,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             step_failures.append("full_stderr: the filler did not come back intact")
         err = err[prefill:]
     return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, ended_wall or time.time(),
-                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids, lost)
+                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids, lost, at_deadline)
 
 
 def _try_step(step: Step, proc, root: Root, err: bytearray, tty: bytearray, master) -> bool:

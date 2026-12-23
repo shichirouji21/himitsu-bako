@@ -428,9 +428,10 @@ for sig in SIGS + (signal.SIGKILL,):
 
 def disposition_reading():
     """procs.disposition against this process's own known states, procs.pending against a child that
-    blocks a signal, and procs.halted against that child running, stopped and continued, against one that
-    has ended and, on Linux, against one in a disk wait, on the machine that relies on them. An exiting
-    process in a disk wait cannot be held still: for it the judgement is shown on written-down threads."""
+    blocks a signal, procs.halted against that child running, stopped and continued, against one that has
+    ended and, on Linux, against one in a disk wait, and procs.unread_stdin against a child that never reads,
+    on the machine that relies on them. An exiting process in a disk wait cannot be held still:
+    for it the judgement is shown on written-down threads."""
     blocks = ("import signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2]); "
               "print('ready', flush=True); sys.stdin.read()")
     # The parent of a vfork waits as for the disk (state D) until its child ends: here, at the end of the input.
@@ -501,6 +502,20 @@ def disposition_reading():
             os.kill(child.pid, signal.SIGCONT)
             child.stdin.close()
             child.wait(timeout=30)
+            child.stdout.close()
+        # A child that never reads its input. (One that is stopped inside a read can still be given bytes.)
+        child = procs.start([ctx.tools.python, "-I", "-c", "import time; print('ready', flush=True); time.sleep(60)"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            child.stdout.readline()
+            seen.append((0, procs.unread_stdin(child.pid)))
+            child.stdin.write(b"12345")
+            child.stdin.flush()
+            seen.append((5, procs.unread_stdin(child.pid)))
+        finally:
+            child.kill()
+            child.wait(timeout=30)
+            child.stdin.close()
             child.stdout.close()
         if any(want != got for want, got in seen):
             ctx.fail("signal states read wrong (known, read): %r" % seen)

@@ -486,6 +486,7 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
         "pending": result.pending,
         "leftovers": result.leftovers,
         "survivors": result.survivors,
+        "at_deadline": result.at_deadline,
         "clipboard_write_times": [round(w["t"] - result.ended_wall, 3) for w in writes],
         # When each child started, counted from the binary's start (the random series' stage windows); not compared.
         "t_children": sorted((round(r["time"] - (result.ended_wall - result.elapsed), 4), r["tool"].decode(),
@@ -673,7 +674,9 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             if "refused" in o:
                 continue
             if o["status"][0] == "timeout" and not (side == "baseline" and "baseline_timeout" in sc.tags):
-                ctx.fail("call %d: the run hit its deadline" % i)
+                then = o["at_deadline"] or {}
+                ctx.fail("call %d: the run hit its deadline; then: signals %s, children %s; the threads are in the report"
+                         % (i, then.get("signals"), [(c["argv"], c["state"], c["unread_stdin"]) for c in then.get("children", [])]))
             if o["secret_hits"] and "allow_secret_hits" not in sc.tags:
                 ctx.fail("call %d: secret material found: %s" % (i, o["secret_hits"]))
             if o["leftovers"] and "allow_leftovers" not in sc.tags:

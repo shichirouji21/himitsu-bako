@@ -144,6 +144,13 @@ def main():
             not core.d18_outcome(dict(d18, diff={"added": [b"store/secrets/x"], "removed": [], "changed": []})))
     control("D18: the same line with another status is not accepted",
             not core.d18_outcome(dict(d18, status=["exit", 1])) and not core.d18_outcome(dict(d18, status=["signal", 2])))
+    cut = dict(d18, status=["signal", 15])
+    control("D18, ended by a SIGTERM that followed: accepted with the line, a part of it or none",
+            all(core.d18_outcome(dict(cut, stderr=x), 15) for x in (d18["stderr"], d18["stderr"][:-1], b"")))
+    control("D18, ended by a signal that followed: another signal, another text, a child or no second signal is not accepted",
+            not any((core.d18_outcome(cut, 1), core.d18_outcome(dict(cut, stderr=b"himitsu-bako: error"), 15),
+                     core.d18_outcome(dict(cut, children=[{"tool": "age"}]), 15), core.d18_outcome(cut))))
+    control("D18: status 252 needs the whole line", not core.d18_outcome(dict(d18, stderr=b""), 15))
     planted = copy.deepcopy(base)
     planted["diff"] = dict(planted["diff"], changed=[b"store/identity.txt"])
     control("a changed identity.txt is detected (W2, E6)",
@@ -170,6 +177,10 @@ def main():
     r = run(hang)
     control("a hanging scenario is reported as a failure", bool(r.failures) and r.observations[0]["status"] == ["timeout", None],
             repr(r.failures[:1]))
+    then = r.observations[0]["at_deadline"] or {}
+    control("and what the command was doing at its deadline is in the report",
+            [c["state"] for c in then.get("children", [])] == ["running"] and bool(then.get("threads")) and "not read" not in then["threads"],
+            repr(then)[:300])
 
     # 4. A wrong expectation fails.
     def expect_wrong(ctx, obs):

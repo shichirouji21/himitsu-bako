@@ -482,9 +482,12 @@ NOTICE = b"Clipboard will be cleared in 30s.\n"
 def stop_cleaner(ctx, timeout=30.0, proof=1.0):
     """A step, with the clipboard writer held: release the writer, whose end starts the cleaner, and
     poll the binary's children in a tight loop until the cleaner has exec'd; then stop it (SIGSTOP).
-    The handoff is met when the binary cannot end after that: it is blocked writing to a cleaner that
-    does not read. A binary that had finished the handoff ends within milliseconds, so one that ends
-    in the `proof` seconds was met too late, or not at all; its cleaner is continued afterwards."""
+    The handoff is met when the binary cannot end after that and the cleaner has unread bytes: the
+    binary is blocked writing to a cleaner that does not read. One that had finished the handoff ends
+    within milliseconds, so one that ends in the `proof` seconds was met too late, or not at all; its
+    cleaner is continued afterwards. One that cannot end with nothing to read for the cleaner was met too
+    early: the cleaner shows its arguments before its exec is complete, and stopped there it keeps the
+    binary in the start of it, where no signal is handled. That cleaner is continued at once."""
     def fn(binary_pid):
         with open(ctx.path("sub", "release", "held"), "wb"):
             pass
@@ -504,7 +507,12 @@ def stop_cleaner(ctx, timeout=30.0, proof=1.0):
             if not procs.alive(binary_pid):
                 return
             time.sleep(0.005)
-        ctx.notes["stopped"] = ctx.notes["found"]
+        # Unread bytes stay there: a cleaner that was stopped inside a read can still be given what the pipe
+        # holds, but the binary has the rest of the 16 MiB behind it and fills the pipe again.
+        if procs.unread_stdin(ctx.notes["found"]):
+            ctx.notes["stopped"] = ctx.notes["found"]
+        else:
+            os.kill(ctx.notes["found"], signal.SIGCONT)
     return fn
 
 

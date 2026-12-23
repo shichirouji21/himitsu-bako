@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import fcntl
 import os
+import signal
 import struct
 import subprocess
 import sys
+import termios
 import threading
 from dataclasses import dataclass, field
 
@@ -286,6 +289,61 @@ def disposition(pid: int, signum: int) -> str | None:
             return None
         blocked, ignored, caught = masks[b"SigBlk"], masks[b"SigIgn"], masks[b"SigCgt"]
     return "caught" if caught & bit else "ignored" if ignored & bit else "blocked" if blocked & bit else "default"
+
+
+def unread_stdin(pid: int) -> int | None:
+    """How many bytes wait unread in the pipe that is this process's stdin; None when that cannot be read
+    (it is no pipe, or the process is gone)."""
+    if IS_DARWIN:
+        buf = ctypes.create_string_buffer(184)  # struct pipe_fdinfo; its pipe_stat.vst_size, at 112, is the fill
+        if _darwin_libc().proc_pidfdinfo(pid, 0, 6, buf, 184) != 184:  # PROC_PIDFDPIPEINFO
+            return None
+        return struct.unpack_from("q", buf.raw, 112)[0]
+    try:
+        fd = os.open("/proc/%d/fd/0" % pid, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        count = bytearray(4)
+        fcntl.ioctl(fd, termios.FIONREAD, count)
+        return struct.unpack("i", bytes(count))[0]
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def stuck(pid: int) -> dict:
+    """What the kernel says of a process that should have ended, for the report: what it does with the three
+    signals, its children with their state and unread input, and where its threads are (macOS: the system's
+    `sample`; Linux: each thread's state, system call and wait channel). A reading that fails is left out."""
+    said: dict = {"signals": {s: disposition(pid, int(getattr(signal, s))) for s in ("SIGINT", "SIGTERM", "SIGHUP")},
+                  "children": [], "threads": ""}
+    for c in children(pid):
+        p = info(c)
+        said["children"].append({"pid": c, "argv": [_b(a) for a in p.argv] if p else None, "state": halted(c),
+                                 "unread_stdin": unread_stdin(c)})
+    try:
+        if IS_DARWIN:
+            p = start(["/usr/bin/sample", str(pid), "1", "10", "-mayDie", "-file", "/dev/stdout"], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={})
+            try:
+                said["threads"] = p.communicate(timeout=30)[0].decode("utf-8", "replace").split("Binary Images")[0][:20000]
+            finally:
+                if p.poll() is None:
+                    p.kill()
+                    p.communicate()
+        else:
+            for tid in sorted(os.listdir("/proc/%d/task" % pid), key=int):
+                where = []
+                for name in ("stat", "syscall", "wchan"):
+                    with open("/proc/%d/task/%s/%s" % (pid, tid, name)) as f:
+                        text = f.read().strip()
+                    where.append(text.rpartition(")")[2].split()[0] if name == "stat" else text.split(" ")[0])
+                said["threads"] += "%s: state %s, system call %s, in %s\n" % (tid, *where)
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
+        said["threads"] += "not read further: %r" % e
+    return said
 
 
 def halted(pid: int) -> str:
