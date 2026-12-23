@@ -184,11 +184,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb sway xsel wl-clipboard
-      - name: Install a current bash for the smoke checklist (not shipped)
+      - name: Build a current bash for the smoke checklist (not shipped)
         if: matrix.target_os == 'macos'
         run: |
-          brew install --quiet bash
-          echo "HB_SMOKE_BASH=$(brew --prefix)/bin/bash" >> "$GITHUB_ENV"
+          path=$(bash tooling/.github/scripts/release/test-bash.sh "$RUNNER_TEMP/test-bash")
+          echo "HB_SMOKE_BASH=$path" >> "$GITHUB_ENV"
       - name: Build and archive
         run: |
           bash tooling/.github/scripts/package-release-asset.sh source stage "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"

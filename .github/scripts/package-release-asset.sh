@@ -173,6 +173,7 @@ bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
   printf 'is compiled for this archive. The modules inside age, age-keygen and fzf are named as in the\n'
   printf 'record that their compiler wrote into them, without the host in front: x/sys is the module that\n'
   printf 'the record calls HOST/x/sys. "runtime" is the language runtime and standard library.\n\n'
+  printf 'These notices are an engineering reading of the licences, not legal advice.\n\n'
   printf '| Component | Version | Licence | Origin | Licence text |\n| --- | --- | --- | --- | --- |\n'
   awk -F'\t' '{ printf "| %s | %s | %s | %s | `licenses/%s` |\n", $1, $2, $3, $4, $5 }' "$lic/COMPONENTS.tsv"
   printf '\nThe himitsu-bako program links GMP statically (LGPL-3.0-or-later). The GMP source used is in\n'

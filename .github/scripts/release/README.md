@@ -88,6 +88,7 @@ The checks are checked too: `selftest.py` plants faults that need no archive and
 | `archive.sh` | Packs a tree, unpacks an archive after checking it. |
 | `components.py`, `checks.py`, `e2e.py`, `verify-installed.sh`, `other-linux.sh`, `blackbox.sh`, `selftest.py`, `controls.sh` | The checks above. |
 | `documented.py` | Takes the commands under a heading out of a document. The verification of a release runs those under "Imperative (mise)" in the README, and under "mise (imperative)" and "Release archive (by hand)" in the installation guide. Every run first checks that the three are there. |
+| `test-bash.sh` | Builds the bash that the smoke checklist runs in on macOS. Not shipped. |
 | `release.py` | Finds the draft release, attaches the files, compares them after a new download. |
 | `lib.sh` | Downloads, notices. |
 

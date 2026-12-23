@@ -138,6 +138,11 @@ COPYING.RUNTIME|9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74
 COPYING3|8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903|https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3
 '
 
+# The bash that the smoke checklist runs in on macOS (test-bash.sh). Not shipped.
+TEST_BASH_VERSION=5.2.37
+TEST_BASH_URL='https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz https://mirrors.kernel.org/gnu/bash/bash-5.2.37.tar.gz https://ftpmirror.gnu.org/gnu/bash/bash-5.2.37.tar.gz'
+TEST_BASH_SHA256=9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff
+
 # ---------------------------------------------------------------- works of others inside what is compiled here
 # A library can hold the work of somebody else in its own source: a copied file, a table made from another
 # project's data. The linker's map does not show that. These were found by reading the sources that the
