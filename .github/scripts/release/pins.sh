@@ -137,3 +137,36 @@ GCC_RUNTIME_NOTICES='
 COPYING.RUNTIME|9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74|https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING.RUNTIME
 COPYING3|8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903|https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3
 '
+
+# ---------------------------------------------------------------- works of others inside what is compiled here
+# A library can hold the work of somebody else in its own source: a copied file, a table made from another
+# project's data. The linker's map does not show that. These were found by reading the sources that the
+# three lines name; the build ends when a pin above names another source, until that one was read too.
+REVIEWED_GHC_SOURCE_SHA256=d266864b9e0b7b741abe8c9d6a790d7c01c21cf43a1419839119255878ebc59a
+REVIEWED_XCLIP_COMMIT=9aa7090c3b8b437c6489edca32ae43d82e0c1281
+REVIEWED_WL_CLIPBOARD_COMMIT=67a7b937895bceec1ae5ccebb10216f63f70ca1b
+
+# In GHC's libraries, as far as they are linked into the program. An entry applies when one of its objects is
+# in the program, and the build ends when none is on a platform that the entry names.
+# Each line: library | objects | platforms or all | component | version | licence | what it is | text.
+# Text: "ghc:PATH", a file of GHC's source release; "ghc:PATH:FIRST-LAST", those lines of it; or "SHA-256 URL".
+INNER_WORKS='
+rts|Hash|all|xxHash|0.8.3|BSD-2-Clause|the hash function of GHC'"'"'s runtime system (rts/xxhash.h), by Yann Collet|ghc:rts/xxhash.h:1-34
+ghc-internal|GeneralCategory SimpleLowerCaseMapping SimpleTitleCaseMapping SimpleUpperCaseMapping DerivedCoreProperties|all|unicode-character-database|15.1.0|Unicode-3.0|the Unicode Character Database 15.1.0, as tables in GHC'"'"'s library ghc-internal. Unicode, Inc. gives its data files out under the Unicode License v3; its text is taken from the licence list of SPDX, version 3.25.0|f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1 https://raw.githubusercontent.com/spdx/license-list-data/d685a936bed3dbdd9b668c51f5e0f467ed5d1bd5/text/Unicode-3.0.txt
+ghc-internal|GeneralCategory SimpleLowerCaseMapping SimpleTitleCaseMapping SimpleUpperCaseMapping DerivedCoreProperties|all|unicode-data|ghc-9.10.3|BSD-3-Clause|the modules of GHC'"'"'s library ghc-internal around those tables, by Composewell Technologies and contributors|ghc:libraries/ghc-internal/tools/ucd2haskell/LICENSE
+ghc-internal|UTF8|all|text|ghc-9.10.3|BSD-2-Clause|UTF-8 routines of the package text in GHC'"'"'s library ghc-internal, by Tom Harper, Bryan O'"'"'Sullivan and Duncan Coutts|ghc:libraries/text/LICENSE
+base|Byte|all|primitive|ghc-9.10.3|BSD-3-Clause|byte arrays derived from the package primitive in GHC'"'"'s library base (Data.Array.Byte), by Roman Leshchinskiy|cd6b51ecce7bc97a7bbd8500797c350a72f2f9c8e3aaf9d7154b9064d16316ea https://raw.githubusercontent.com/haskell/primitive/0b64fae48295f566fc6fec8e86f268924eb27683/LICENSE
+ghc-internal|md5|all|md5|ghc-9.10.3|public domain|the MD5 code in GHC'"'"'s library ghc-internal (cbits/md5.c), written by Colin Plumb; the text is the statement in that file|ghc:libraries/ghc-internal/cbits/md5.c:1-16
+rts|Elf|linux_arm64 linux_x64|llvm-elf-relocations|ghc-9.10.3|NCSA|the numbers of ELF relocations in GHC'"'"'s runtime system (rts/linker/ELFRelocs), from the LLVM project|ghc:rts/linker/ELFRelocs/LICENSE-LLVM.TXT
+unix|execvpe|macos_arm64|bsd-execvp|ghc-9.10.3|BSD-4-Clause-UC|a derivative of BSD'"'"'s execvp in the library unix (cbits/execvpe.c), by the Regents of the University of California|ghc:libraries/unix/cbits/execvpe.c:32-67
+ghc-internal|Generics|linux_arm64 linux_x64 macos_arm64|singletons|ghc-9.10.3|BSD-3-Clause|class declarations copied from the package singletons in GHC'"'"'s library ghc-internal, by Richard Eisenberg|0570e5dff3a7f66dfdf19a9b59bc08fda5453f9a1a93ef2ddabd844ec7ad9038 https://raw.githubusercontent.com/goldfirere/singletons/fa0006a7984f84a97d9e17fbe02e7d3f4d5cdb0a/LICENSE
+'
+
+# In wl-clipboard: protocol descriptions of other projects in its own source (src/protocol), from which its
+# build generates code for wl-copy and wl-paste. The build ends when it uses one that is not listed here.
+# Each line: file | component | licence | what it is | the lines of the file that hold its notice.
+WL_CLIPBOARD_DESCRIPTIONS='
+gtk-primary-selection.xml|gtk-primary-selection|MIT|a description of a Wayland protocol, by Red Hat|4-23
+wlr-data-control-unstable-v1.xml|wlr-data-control|HPND-sell-variant|a description of a Wayland protocol, by Simon Ser and Ivan Molodetskikh|4-26
+gtk-shell.xml|gtk-shell|LGPL-2.0-or-later (GTK'"'"'s; the file itself names none)|GTK'"'"'s description of its private Wayland protocol, byte for byte gdk/wayland/protocol/gtk-shell.xml of GTK 3.24.43 and of 4.16.0. The file carries no copyright line and no licence text, here or in GTK, so none is added. The LGPL allows use under the GPL, whose text is in licenses/wl-clipboard|
+'

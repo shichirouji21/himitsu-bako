@@ -1,6 +1,6 @@
 # Portable release archives of himitsu-bako: built, verified, attached to a
-# draft release, and verified again as published. How the archives are made and
-# how a release is done: .github/scripts/release/README.md.
+# draft release, and verified again as published. How a release is done, step by
+# step: docs/releasing.md. How the archives are made: .github/scripts/release/README.md.
 #
 # Three uses:
 # - Candidate: every pull request to master builds and verifies its own head
@@ -51,6 +51,10 @@ defaults:
 
 env:
   CLI_NAME: himitsu-bako
+  # The sections of the README and of the installation guide whose commands the verification of a release runs.
+  README_MISE: "### Imperative (mise)"
+  GUIDE_MISE: "### mise (imperative)"
+  GUIDE_BY_HAND: "### Release archive (by hand)"
 
 jobs:
   preflight:
@@ -77,6 +81,14 @@ jobs:
           [[ $(git -C tooling rev-parse HEAD) == "$TOOLING_SHA" ]]
           echo "sha=$TOOLING_SHA" >> "$GITHUB_OUTPUT"
           python3 -I -B tooling/.github/scripts/release/selftest.py
+      - name: Find the documented commands that the verification of a release runs
+        run: |
+          # verify-published runs what stands under these headings, after the release is public. A heading
+          # that was renamed, or has no commands any more, must fail here.
+          documented() { python3 tooling/.github/scripts/release/documented.py "tooling/$1" "$2"; }
+          documented README.md "$README_MISE"
+          documented docs/installation.md "$GUIDE_MISE"
+          documented docs/installation.md "$GUIDE_BY_HAND"
       - name: Resolve what is built
         id: resolve
         env:
@@ -310,7 +322,7 @@ jobs:
       - name: Install by hand with the guide's own commands, without credentials, and verify
         run: |
           version=${RELEASE_TAG#v} home=$RUNNER_TEMP/by-hand
-          python3 tooling/.github/scripts/release/documented.py tooling/docs/installation.md "### Release archive (by hand)" \
+          python3 tooling/.github/scripts/release/documented.py tooling/docs/installation.md "$GUIDE_BY_HAND" \
             --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/by-hand.sh"
           cat "$RUNNER_TEMP/by-hand.sh"
           grep -qx "version=$version" "$RUNNER_TEMP/by-hand.sh" || { echo "The guide at this commit is not for $version"; exit 1; }
@@ -331,7 +343,7 @@ jobs:
         run: |
           mise --version
           documented() { python3 tooling/.github/scripts/release/documented.py "tooling/$1" "$2" --repo "$GITHUB_REPOSITORY"; }
-          { documented README.md "### Imperative (mise)"; documented docs/installation.md "### mise (imperative)"; } | sort -ru > "$RUNNER_TEMP/mise-commands"
+          { documented README.md "$README_MISE"; documented docs/installation.md "$GUIDE_MISE"; } | sort -ru > "$RUNNER_TEMP/mise-commands"
           cat "$RUNNER_TEMP/mise-commands"
           grep -q "@${RELEASE_TAG#v}\$" "$RUNNER_TEMP/mise-commands" || { echo "The guide at this commit is not for $RELEASE_TAG"; exit 1; }
           # mise offers a release to a command that names no version only when it is a day old (its

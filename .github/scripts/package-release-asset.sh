@@ -92,6 +92,7 @@ case $target_os in
       || die "cannot tell what is inside the program"
     haskell_notices "$work/haskell/ghc"
     ghc_carried "$work/haskell/downloads" "$work/ghc-carried"
+    inner_notices "$work/himitsu-bako.map" "$platform" "$work/ghc-carried/source"
     mkdir -p "$lic/gmp" "$lic/sources/gmp"
     cp "$work/ghc-carried/gmp-tarballs"/* "$lic/sources/gmp/"
     tar -xJf "$lic/sources/gmp/gmp-$GHC_GMP_VERSION-nodoc.tar.xz" -C "$lic/gmp" --strip-components=1 \
@@ -167,9 +168,11 @@ bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
   printf 'This archive bundles the programs and libraries below, with the licence text of each in\n'
   printf '`licenses/`. Where a licence asks for the source, it is in `licenses/sources/`. Which of them is\n'
   printf 'inside which executable is listed in `licenses/OBSERVED.tsv`, as read from the linker or from\n'
-  printf 'the executable. The modules inside age, age-keygen and fzf are named as in the record that their\n'
-  printf 'compiler wrote into them, without the host in front: x/sys is the module that the record calls\n'
-  printf 'HOST/x/sys. "runtime" is the language runtime and standard library.\n\n'
+  printf 'the executable. Some components are parts of others, such as a file that a library copied from\n'
+  printf 'another project. The build does not detect those; they were found by reading the sources of what\n'
+  printf 'is compiled for this archive. The modules inside age, age-keygen and fzf are named as in the\n'
+  printf 'record that their compiler wrote into them, without the host in front: x/sys is the module that\n'
+  printf 'the record calls HOST/x/sys. "runtime" is the language runtime and standard library.\n\n'
   printf '| Component | Version | Licence | Origin | Licence text |\n| --- | --- | --- | --- | --- |\n'
   awk -F'\t' '{ printf "| %s | %s | %s | %s | `licenses/%s` |\n", $1, $2, $3, $4, $5 }' "$lic/COMPONENTS.tsv"
   printf '\nThe himitsu-bako program links GMP statically (LGPL-3.0-or-later). The GMP source used is in\n'

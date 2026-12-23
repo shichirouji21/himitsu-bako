@@ -67,8 +67,9 @@ must_fail "a path in the Nix store" "BUILD-INFO.txt contains '/nix/store/'" stru
 
 # ---------------------------------------------------------------- the components
 # What is known to be linked was observed.
-known=("himitsu-bako bytestring" "himitsu-bako gmp" "age x/crypto" "fzf rivo/uniseg")
-[[ $os != linux ]] || known+=("himitsu-bako musl" "xclip libx11" "wl-copy wayland" "wl-paste wayland-protocols")
+known=("himitsu-bako bytestring" "himitsu-bako gmp" "himitsu-bako xxHash" "himitsu-bako unicode-character-database" "age x/crypto" "fzf rivo/uniseg")
+[[ $os != linux ]] || known+=("himitsu-bako musl" "xclip libx11" "wl-copy wayland" "wl-paste wayland-protocols"
+  "wl-copy gtk-primary-selection" "wl-paste wlr-data-control" "wl-copy gtk-shell")
 for pair in "${known[@]}"; do
   if grep -q "^${pair/ /$'\t'}"$'\t' "$good/licenses/OBSERVED.tsv"; then
     echo "ok   observed: ${pair/ / has } inside"
@@ -81,12 +82,23 @@ planted
 sed "/^gmp$(printf '\t')/d" "$good/licenses/COMPONENTS.tsv" > "$bad/licenses/COMPONENTS.tsv"
 must_fail "a linked library without a notice" "is inside himitsu-bako and has no notice" structure "$bad" "$arch"
 planted
+sed "/^xxHash$(printf '\t')/d" "$good/licenses/COMPONENTS.tsv" > "$bad/licenses/COMPONENTS.tsv"
+must_fail "a work inside a library without a notice" "xxHash 0.8.3 is inside himitsu-bako and has no notice" structure "$bad" "$arch"
+planted
 rm -r "$bad/licenses/sources/gmp"
 must_fail "a library whose source is owed and missing" "gmp needs its source" structure "$bad" "$arch"
 if [[ $os == linux ]]; then
   planted
   rm -r "$bad/licenses/sources/libx11"
   must_fail "a library inside a GPL tool without its source" "libx11 needs its source" structure "$bad" "$arch"
+  for component in gtk-primary-selection wlr-data-control; do
+    planted
+    sed "/^$component$(printf '\t')/d" "$good/licenses/COMPONENTS.tsv" > "$bad/licenses/COMPONENTS.tsv"
+    must_fail "$component without its notice" "is inside wl-copy, wl-paste and has no notice" structure "$bad" "$arch"
+    planted
+    rm "$bad/licenses/$component/LICENSE"
+    must_fail "$component without its text" "no licence text for $component" structure "$bad" "$arch"
+  done
 fi
 
 # ---------------------------------------------------------------- the bundled tools come first

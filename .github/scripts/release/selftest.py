@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -72,6 +73,7 @@ GNU = """Archive member included to satisfy reference by file (symbol)
 /usr/lib/libX11.a(Sync.o)     xclip.o (XSync)
 /usr/lib/libc.a(printf.lo)
                               xclip.o (printf)
+
 Discarded input sections
 
 Memory Configuration
@@ -90,9 +92,16 @@ APPLE = """# Path: /b/himitsu-bako
 [  3] /SDK/usr/lib/libSystem.tbd
 # Sections:
 [ 9] /not/an/object.o
+# Symbols:
+0x100000000	0x00000010	[  2] _main
+# Dead Stripped Symbols:
+<<dead>> 	0x00000010	[  1] _unused
 """
 control("GNU ld's map: members and objects, not an archive nothing was taken from",
-        C.linked_files(GNU, "xclip") == ["/usr/lib/crt1.o", "/usr/lib/libX11.a", "/usr/lib/libc.a"], repr(C.linked_files(GNU, "xclip")))
+        C.linked_files(GNU, "xclip", "/b") == ["/b/xclip.o", "/usr/lib/crt1.o", "/usr/lib/libX11.a", "/usr/lib/libc.a"],
+        repr(C.linked_files(GNU, "xclip", "/b")))
+refuses("a relative path in a map, and nobody said of which directory", lambda: C.linked_files(GNU, "xclip"),
+        "names xclip.o, relative to a directory that was not given")
 control("Apple's map: archives and objects, not the system's shared libraries",
         C.linked_files(APPLE, "himitsu-bako") == ["/b/Main.o", "/ghc/libHSbase-4.20.2.0-a.a"])
 refuses("an Apple map of something else", lambda: C.linked_files(APPLE, "xclip"), "not the linker map of xclip")
@@ -101,6 +110,65 @@ refuses("a map that names no file", lambda: C.linked_files("Linker script and me
 OWNERS = [("/usr/lib/", "all", "1"), ("/usr/lib/libX11.a", "libx11", "4"), ("/b/", "-", "-")]
 control("the most specific owner counts", C.owner_of("/usr/lib/libX11.a", OWNERS) == ("libx11", "4"))
 refuses("a linked file that nothing owns", lambda: C.owner_of("/opt/libz.a", OWNERS), "nothing owns the linked file /opt/libz.a")
+
+
+def with_member(entry):
+    """The owners of everything in the GNU map when the tool's build also linked this member."""
+    text = GNU.replace("\n\nDiscarded", "\n%s\n                              xclip.o (foo)\n\nDiscarded" % entry)
+    owners = [("/usr/lib/", "all", "1"), ("/b/xclip.o", "-", "-"), ("/b/src/libown.a", "-", "-")]
+    return sorted({C.owner_of(f, owners)[0] for f in C.linked_files(text, "xclip", "/b")})
+
+
+control("a library of the tool's own, by a relative path", with_member("src/libown.a(a.o)") == ["-", "all"])
+control("the same as a thin archive, whose members are named as files", with_member("src/libown.a.p/a.c.o") == ["-", "all"])
+refuses("a relative archive that nothing owns", lambda: with_member("subprojects/foo/libfoo.a(foo.c.o)"),
+        "nothing owns the linked file /b/subprojects/foo/libfoo.a")
+refuses("a member of a relative thin archive that nothing owns", lambda: with_member("subprojects/foo/libfoo.a.p/foo.c.o"),
+        "nothing owns the linked file /b/subprojects/foo/libfoo.a.p/foo.c.o")
+
+# ---------------------------------------------------------------- generated code, and works inside a library
+
+LOG = """[1/9] /usr/bin/wayland-scanner client-header ../src/protocol/own.xml src/protocol/own.h
+[2/9] /usr/bin/wayland-scanner private-code ../src/protocol/own.xml src/protocol/own.c
+[3/9] /usr/bin/wayland-scanner private-code //usr/share/wayland-protocols/shell.xml src/protocol/shell.c
+"""
+PACKAGES = [("/usr/share/wayland-protocols/shell.xml", "wayland-protocols", "1")]
+
+
+def descriptions(log=LOG, packages=PACKAGES, reviewed=("own.xml",)):
+    return C.description_owners(log, "/b", packages, {name: "own-protocol" for name in reviewed}, "w-2")
+
+
+control("generated code: the system's description and a reviewed one",
+        descriptions() == [("/b/src/protocol/libown.a", "own-protocol", "w-2"), ("/b/src/protocol/libshell.a", "wayland-protocols", "1")],
+        repr(descriptions()))
+refuses("a description without a reviewed entry", lambda: descriptions(reviewed=()),
+        "nothing owns the description ../src/protocol/own.xml, and it has no reviewed entry")
+refuses("a description of the system that no package owns", lambda: descriptions(packages=[]), "nothing owns the description //usr/share")
+refuses("a log without generated code", lambda: descriptions(log=""), "names no generated code")
+
+MEMBERS = {("/ghc/libHSrts-1.0.2_thr.a", "Hash.thr_o"), ("/ghc/libHSbase-4.20.2.0-a.a", "Base.o")}
+HASH = ("rts", "Hash", "all", "xxHash", "0")
+control("a work inside a library that is linked", C.inner_works(MEMBERS, [HASH], "linux_x64") == [("xxHash", "0")])
+control("one that another platform has", C.inner_works(MEMBERS, [("unix", "execvpe", "macos_arm64", "execvp", "0")], "linux_x64") == [])
+refuses("an entry whose object is not linked", lambda: C.inner_works(MEMBERS, [("rts", "Gone Lost", "all", "gone", "0")], "linux_x64"),
+        "gone was reviewed as part of rts on linux_x64, and no such object is linked")
+control("an object that Apple's linker removed again is not linked",
+        C.linked_members(APPLE, "himitsu-bako", removed=False) == {("/b/Main.o", "")}, repr(C.linked_members(APPLE, "himitsu-bako", removed=False)))
+
+
+def shell(script):
+    """A snippet with the pins and the helpers of the build: its exit status and what it says."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    p = subprocess.run(["bash", "-c", '. "$0/pins.sh"; . "$0/lib.sh"; ' + script, here], capture_output=True, text=True)
+    return p.returncode, p.stderr.strip()
+
+
+pins = ("GHC_SOURCE_SHA256", "XCLIP_COMMIT", "WL_CLIPBOARD_COMMIT")
+control("the sources that are pinned are those that were read", shell("; ".join("reviewed " + p for p in pins)) == (0, ""))
+for name in pins:
+    got = shell("%s=another; reviewed %s" % (name, name))
+    control("another source without a new review: " + name, got[0] == 1 and "is not the source that was read" in got[1], got[1][:110])
 
 # ---------------------------------------------------------------- upstream executables
 

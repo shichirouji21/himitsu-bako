@@ -99,6 +99,7 @@ git_source() { # dir url tag commit
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$3" "$2" "$1"
   [[ $(git -C "$1" rev-parse HEAD) == "$4" ]] || die "$2 $3 is not commit $4"
 }
+reviewed XCLIP_COMMIT
 git_source "$work/build/xclip" "$XCLIP_GIT" "$XCLIP_TAG" "$XCLIP_COMMIT"
 mkdir -p "$lic/xclip" "$lic/sources/xclip"
 git -C "$work/build/xclip" archive --format=tar.gz --prefix="xclip-$XCLIP_VERSION/" -o "$lic/sources/xclip/xclip-$XCLIP_VERSION.tar.gz" HEAD
@@ -117,6 +118,7 @@ install -m 0755 "$work/build/xclip/xclip" "$tools/xclip"
 notice xclip "$XCLIP_VERSION" "GPL-2.0-or-later" "$XCLIP_GIT ($XCLIP_TAG, $XCLIP_COMMIT); source in licenses/sources/xclip" xclip
 
 # ---------------------------------------------------------------- wl-clipboard
+reviewed WL_CLIPBOARD_COMMIT
 git_source "$work/build/wl-clipboard" "$WL_CLIPBOARD_GIT" "$WL_CLIPBOARD_TAG" "$WL_CLIPBOARD_COMMIT"
 mkdir -p "$lic/wl-clipboard" "$lic/sources/wl-clipboard"
 git -C "$work/build/wl-clipboard" archive --format=tar.gz --prefix="wl-clipboard-$WL_CLIPBOARD_VERSION/" \
@@ -144,7 +146,9 @@ done
 
 # ---------------------------------------------------------------- what is inside, and its notices
 # Who owns each file a link may have taken: this build, GHC, or an Alpine package, named by the
-# package it was built from (its origin). gcc's part of an executable is its runtime library.
+# package it was built from (its origin). gcc's part of an executable is its runtime library. What counts
+# as this build's own ("-") is named file by file, so that a library which one of the tools builds
+# along the way is not taken for it.
 apk_files=$work/apk-files.tsv # path, origin, version, aports commit, licence
 awk -F: -v OFS='\t' '
   { value = substr($0, 3) }
@@ -152,29 +156,49 @@ awk -F: -v OFS='\t' '
   $1 == "o" { origin = value } $1 == "c" { commit = value } $1 == "F" { dir = value }
   $1 == "R" && value ~ /\.(a|o|xml)$/ { print "/" dir "/" value, origin, version, commit, licence }
 ' /lib/apk/db/installed > "$apk_files"
+wl_build=$work/build/wl-clipboard/build
 {
-  printf '%s\t-\t-\n' "$work/build/"
+  printf '%s\t-\t-\n' "$TMPDIR/" "$work/build/xclip/"{xclip,xclib,xcprint}.o \
+    "$wl_build/src/libwl-clipboard.a" "$wl_build/src/wl-copy.p/wl-copy.c.o" "$wl_build/src/wl-paste.p/wl-paste.c.o"
   printf '%s\tlibXau\t%s\n' "$xprefix/lib/libXau.a" "$LIBXAU_VERSION"
   printf '%s\tlibXt\t%s\n' "$xprefix/lib/libXt.a" "$LIBXT_VERSION"
   cat "$work/haskell/owners.tsv"
   awk -F'\t' -v OFS='\t' '{ print $1, ($2 == "gcc" ? "libgcc" : $2), $3 }' "$apk_files"
 } > "$work/owners.tsv"
-for exe in himitsu-bako xclip wl-copy wl-paste; do
-  python3 "$here/components.py" observe-map --executable "$exe" --map "$maps/$exe.map" --owners "$work/owners.tsv" \
-    >> "$lic/OBSERVED.tsv" || die "cannot tell what is inside $exe"
-done
-# wl-clipboard also has code inside that its build generates from protocol descriptions of the system.
-# The linker does not see where that came from; the build's log names each description.
-descriptions=$(grep -oE '/usr/share/[^ "]+\.xml' "$work/build/wl-clipboard/meson-compile.log" | sort -u)
-while read -r description; do
-  awk -F'\t' -v OFS='\t' -v f="$description" '$1 == f { print "wl-copy", $2, $3; print "wl-paste", $2, $3; found = 1 }
-    END { exit !found }' "$work/owners.tsv" >> "$lic/OBSERVED.tsv" || die "nothing owns $description"
-done <<< "$descriptions"
+# wl-clipboard's build also makes libraries of code that it generates from protocol descriptions, the
+# system's and some in its own source. The linker does not see where that came from; the build's log names
+# the description of each library.
+python3 "$here/components.py" descriptions --log "$work/build/wl-clipboard/meson-compile.log" --build "$wl_build" \
+  --packages "$work/owners.tsv" --version "wl-clipboard-$WL_CLIPBOARD_VERSION" \
+  --reviewed <(sed '/^$/d' <<< "$WL_CLIPBOARD_DESCRIPTIONS" | awk -F'|' -v OFS='\t' '{ print $1, $2 }') > "$work/descriptions.tsv" \
+  || die "cannot tell where the generated code of wl-clipboard comes from"
+cat "$work/descriptions.tsv" >> "$work/owners.tsv"
+observe() { # EXECUTABLE [the directory it was linked in, for the paths that its map names relative to it]
+  python3 "$here/components.py" observe-map --executable "$1" --map "$maps/$1.map" --owners "$work/owners.tsv" \
+    ${2:+--directory "$2"} >> "$lic/OBSERVED.tsv" || die "cannot tell what is inside $1"
+}
+observe himitsu-bako
+observe xclip "$work/build/xclip"
+observe wl-copy "$wl_build"
+observe wl-paste "$wl_build"
+while IFS='|' read -r file component licence origin lines; do
+  # The tools are under the GPL: the description, as the source of the generated code, goes with them.
+  mkdir -p "$lic/sources/$component"
+  cp "$work/build/wl-clipboard/src/protocol/$file" "$lic/sources/$component/"
+  place=wl-clipboard
+  if [[ -n $lines ]]; then
+    place=$component
+    notice_text "$work/build/wl-clipboard/src/protocol/$file" "$lines" "$lic/$component/LICENSE"
+  fi
+  notice "$component" "wl-clipboard-$WL_CLIPBOARD_VERSION" "$licence" \
+    "$origin; copied by wl-clipboard (src/protocol/$file); the description is in licenses/sources/$component" "$place"
+done < <(sed '/^$/d' <<< "$WL_CLIPBOARD_DESCRIPTIONS")
 printf 'xclip\txclip\t%s\nwl-copy\twl-clipboard\t%s\nwl-paste\twl-clipboard\t%s\n' \
   "$XCLIP_VERSION" "$WL_CLIPBOARD_VERSION" "$WL_CLIPBOARD_VERSION" >> "$lic/OBSERVED.tsv"
 
 haskell_notices "$work/haskell/ghc"
 ghc_carried "$work/haskell/downloads" "$work/ghc-carried"
+inner_notices "$maps/himitsu-bako.map" "$platform" "$work/ghc-carried/source"
 mkdir -p "$lic/libffi-ghc"
 cp "$work/ghc-carried/libffi-tarballs/LICENSE" "$lic/libffi-ghc/"
 notice libffi-ghc "$GHC_LIBFFI_VERSION" "MIT" "libffi as GHC $GHC_VERSION's runtime system brings it along" libffi-ghc

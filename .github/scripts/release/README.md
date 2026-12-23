@@ -1,7 +1,7 @@
 # Portable release archives
 
 `.github/workflows/release-binaries.yml` builds one archive per platform that runs without anything else
-being installed:
+being installed. How a release is made with it, step by step, is in [`docs/releasing.md`](../../../docs/releasing.md).
 
 | Archive | Runner | Program | Bundled tools |
 | --- | --- | --- | --- |
@@ -33,12 +33,21 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, OBSERVED.tsv, C
 - **A launcher sets PATH.** The program looks its tools up on PATH, as with the Nix package, whose wrapper does the
   same. The cleaner inherits it. PATH cannot express a directory with `:` in its name, so the launcher refuses to
   run from one. macOS brings `pbcopy` and `pbpaste`; on Linux the bundled `wl-copy` runs the system's `cat`.
-- **Notices are observed, not listed.** `components.py` reads what is inside each executable from the linker's map or,
-  for an upstream executable, from the record its compiler wrote into it. The build fails when a component has no
-  notice, when a notice names something that is not inside, and when a library in one of the GPL tools has no source
-  in the archive. GMP's source is there too (LGPL). The compiler's runtime library is covered by its exception. The
-  texts and sources of Alpine's libraries come from Alpine's own recipes at the commit of the installed package.
-  This is an engineering reading of the licences, not legal advice.
+- **Notices are observed, as far as a build can show what is inside.** `components.py` reads the contents of each
+  executable from the linker's map or, for an upstream executable, from the record its compiler wrote into it. The
+  build fails when a component has no notice, when a notice names something that is not inside, when nothing owns a
+  file that was linked, and when a library in one of the GPL tools has no source in the archive. GMP's source is there
+  too (LGPL). The compiler's runtime library is covered by its exception. The texts and sources of Alpine's libraries
+  come from Alpine's own recipes at the commit of the installed package. This is an engineering reading of the
+  licences, not legal advice.
+- **Works inside other works are found by reading.** A library can hold a file that its authors copied from another
+  project, and neither the linker nor the compiler says so. For what is compiled here, the sources of GHC's libraries
+  that are linked, of xclip and of wl-clipboard were read for them, and `pins.sh` lists the finds with their notices
+  (`INNER_WORKS`, `WL_CLIPBOARD_DESCRIPTIONS`). It was a search by words and reading, not a proof: code copied without
+  a word about it is not found. The build ends when one of the three sources changes without a new reading, when an
+  entry names nothing that is linked, and when wl-clipboard generates code from a description that is not listed.
+  Alpine's libraries and the upstream executables were not read that way: the libraries come with the licence files of
+  their sources, the executables with a notice for each of their modules.
 
 The macOS executables are built for macOS 12, which is age's own minimum, and that minimum is checked in each file;
 they are run on macOS 15. They are signed ad hoc and not notarized. The Linux archives are run on Ubuntu 24.04 and,
@@ -78,6 +87,7 @@ The checks are checked too: `selftest.py` plants faults that need no archive and
 | `launcher.sh` | `bin/himitsu-bako`. |
 | `archive.sh` | Packs a tree, unpacks an archive after checking it. |
 | `components.py`, `checks.py`, `e2e.py`, `verify-installed.sh`, `other-linux.sh`, `blackbox.sh`, `selftest.py`, `controls.sh` | The checks above. |
+| `documented.py` | Takes the commands under a heading out of a document. The verification of a release runs those under "Imperative (mise)" in the README, and under "mise (imperative)" and "Release archive (by hand)" in the installation guide. Every run first checks that the three are there. |
 | `release.py` | Finds the draft release, attaches the files, compares them after a new download. |
 | `lib.sh` | Downloads, notices. |
 

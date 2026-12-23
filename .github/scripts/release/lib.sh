@@ -114,15 +114,60 @@ haskell_notices() {
   done 3< "$LICENCE_DIR/OBSERVED.tsv"
 }
 
-# ghc_carried DOWNLOAD_DIR DEST: GHC's own copies of GMP and libffi from its source release, in
-# DEST/gmp-tarballs and DEST/libffi-tarballs.
+# ghc_carried DOWNLOAD_DIR DEST: from GHC's source release its own copies of GMP and libffi, in
+# DEST/gmp-tarballs and DEST/libffi-tarballs, and the files that INNER_WORKS (pins.sh) names, in DEST/source.
 ghc_carried() {
-  local top=${GHC_SOURCE_ASSET%-src.tar.xz}
+  local top=${GHC_SOURCE_ASSET%-src.tar.xz} text paths=()
+  while IFS='|' read -r _ _ _ _ _ _ _ text; do
+    [[ $text != ghc:* ]] || paths+=("$top/$(cut -d: -f2 <<< "$text")")
+  done <<< "$INNER_WORKS"
   fetch "$GHC_URL_BASE/$GHC_SOURCE_ASSET" "$GHC_SOURCE_SHA256" "$1/$GHC_SOURCE_ASSET"
   rm -rf "$2" && mkdir -p "$2"
-  tar -xJf "$1/$GHC_SOURCE_ASSET" -C "$2" "$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$top/libffi-tarballs"
+  tar -xJf "$1/$GHC_SOURCE_ASSET" -C "$2" "$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$top/libffi-tarballs" "${paths[@]}"
   mv "$2/$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$2/$top/libffi-tarballs" "$2/"
-  rm -rf "${2:?}/$top"
+  mv "$2/$top" "$2/source"
+}
+
+# reviewed PIN: the source that PIN names is the one that was read for the works of others inside it (pins.sh).
+reviewed() {
+  local was=REVIEWED_$1
+  [[ ${!1:-none} == "${!was:-}" ]] || die "$1 is not the source that was read for the works of others inside it (REVIEWED_$1 in pins.sh)"
+}
+
+# notice_text FILE FIRST-LAST DEST: these lines of FILE as a licence text.
+notice_text() {
+  mkdir -p "$(dirname "$3")"
+  sed -n "${2%-*},${2#*-}p" "$1" > "$3"
+  grep -qiE 'copyright|public domain' "$3" || die "lines $2 of $1 hold no notice"
+}
+
+# inner_notices MAP PLATFORM GHC_FILES: observations, texts and notices of the INNER_WORKS that are linked into
+# the program. GHC_FILES is DEST/source of ghc_carried.
+inner_notices() {
+  local here library objects platforms component version licence origin text file lines dest
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  reviewed GHC_SOURCE_SHA256
+  python3 "$here/components.py" observe-inner --executable himitsu-bako --map "$1" --platform "$2" \
+    --reviewed <(sed '/^$/d' <<< "$INNER_WORKS" | awk -F'|' -v OFS='\t' '{ print $1, $2, $3, $4, $5 }') > "$LICENCE_DIR/inner.tsv" \
+    || die "the list of works inside GHC's libraries does not fit the program"
+  while IFS='|' read -r -u 3 library objects platforms component version licence origin text; do
+    grep -qxF "$(printf 'himitsu-bako\t%s\t%s' "$component" "$version")" "$LICENCE_DIR/inner.tsv" || continue
+    dest=$LICENCE_DIR/$component/LICENSE
+    if [[ $text == ghc:* ]]; then
+      IFS=: read -r _ file lines <<< "$text"
+      if [[ -n $lines ]]; then
+        notice_text "$3/$file" "$lines" "$dest"
+      else
+        mkdir -p "$(dirname "$dest")"
+        cp "$3/$file" "$dest"
+      fi
+    else
+      get_verified "${text#* }" "${text%% *}" "$dest"
+    fi
+    notice "$component" "$version" "$licence" "$origin" "$component"
+  done 3< <(sed '/^$/d' <<< "$INNER_WORKS")
+  cat "$LICENCE_DIR/inner.tsv" >> "$LICENCE_DIR/OBSERVED.tsv"
+  rm "$LICENCE_DIR/inner.tsv"
 }
 
 # The machine this runs on, in the archives' terms (macos_arm64, linux_x64, ...).
