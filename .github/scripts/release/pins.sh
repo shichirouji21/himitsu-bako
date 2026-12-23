@@ -143,36 +143,60 @@ TEST_BASH_VERSION=5.2.37
 TEST_BASH_URL='https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz https://mirrors.kernel.org/gnu/bash/bash-5.2.37.tar.gz https://ftpmirror.gnu.org/gnu/bash/bash-5.2.37.tar.gz'
 TEST_BASH_SHA256=9599b22ecd1d5787ad7d3b7bf0c59f312b3396d1e281175dd1f8a4014da621ff
 
-# ---------------------------------------------------------------- works of others inside what is compiled here
-# A library can hold the work of somebody else in its own source: a copied file, a table made from another
-# project's data. The linker's map does not show that. These were found by reading the sources that the
-# three lines name; the build ends when a pin above names another source, until that one was read too.
+# ---------------------------------------------------------------- works of other projects inside a component
+# README.md beside this file defines what is listed ("Whose code is inside"). The linker's map does not show
+# that a library holds a file which its authors copied from elsewhere. For what is compiled here, such works
+# were found by reading the sources that these lines name; the build ends when a pin above names another
+# source, until that one was read too.
 REVIEWED_GHC_SOURCE_SHA256=d266864b9e0b7b741abe8c9d6a790d7c01c21cf43a1419839119255878ebc59a
 REVIEWED_XCLIP_COMMIT=9aa7090c3b8b437c6489edca32ae43d82e0c1281
 REVIEWED_WL_CLIPBOARD_COMMIT=67a7b937895bceec1ae5ccebb10216f63f70ca1b
+REVIEWED_LIBXAU_SHA256=74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb
+REVIEWED_LIBXT_SHA256=e0a774b33324f4d4c05b199ea45050f87206586d81655f8bef4dba434d931288
 # GHC's libraries that are linked into the program. Only these were read; the build ends when another one comes in.
 REVIEWED_GHC_LIBRARIES='base bytestring containers deepseq directory exceptions filepath ghc-bignum ghc-boot-th ghc-internal ghc-prim os-string process rts template-haskell time transformers unix'
 
-# What was found in GHC's libraries. The build looks for the objects of every entry on every platform. It ends when
+# In what GHC brings along. The build looks for the objects of every entry on every platform. It ends when
 # none is linked on a platform that the entry names, and when one is linked, with something of it left, on a
 # platform that the entry does not name. The entries for "none" are works that are not linked today.
-# Each line: library | objects | platforms, all or none | other platforms: why the object is linked there without the
+# Each line: archive | objects | platforms, all or none | other platforms: why the object is linked there without the
 # work | component | version | licence | what it is | text.
 # An object "symbol:PART" is known by a part of the name of its symbols: several have the same file name.
-# Text: "ghc:PATH", a file of GHC's source release; "ghc:PATH:FIRST-LAST", those lines of it; or "SHA-256 URL".
+# Text: "ghc:PATH", a file of GHC's source release or of the libffi in it; "ghc:PATH:FIRST-LAST", those lines of it;
+# or "SHA-256 URL".
 INNER_WORKS='
-rts|Hash|all||xxHash|0.8.3|BSD-2-Clause|the hash function of GHC'"'"'s runtime system (rts/xxhash.h), by Yann Collet|ghc:rts/xxhash.h:1-34
-ghc-internal|GeneralCategory SimpleLowerCaseMapping SimpleTitleCaseMapping SimpleUpperCaseMapping DerivedCoreProperties|all||unicode-character-database|15.1.0|Unicode-3.0|the Unicode Character Database 15.1.0, as tables in GHC'"'"'s library ghc-internal. Unicode, Inc. gives its data files out under the Unicode License v3; its text is taken from the licence list of SPDX, version 3.25.0|f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1 https://raw.githubusercontent.com/spdx/license-list-data/d685a936bed3dbdd9b668c51f5e0f467ed5d1bd5/text/Unicode-3.0.txt
-ghc-internal|GeneralCategory SimpleLowerCaseMapping SimpleTitleCaseMapping SimpleUpperCaseMapping DerivedCoreProperties|all||unicode-data|ghc-9.10.3|BSD-3-Clause|the modules of GHC'"'"'s library ghc-internal around those tables, by Composewell Technologies and contributors|ghc:libraries/ghc-internal/tools/ucd2haskell/LICENSE
-ghc-internal|UTF8|all||text|ghc-9.10.3|BSD-2-Clause|UTF-8 routines of the package text in GHC'"'"'s library ghc-internal, by Tom Harper, Bryan O'"'"'Sullivan and Duncan Coutts|ghc:libraries/text/LICENSE
-base|Byte|all||primitive|ghc-9.10.3|BSD-3-Clause|byte arrays derived from the package primitive in GHC'"'"'s library base (Data.Array.Byte), by Roman Leshchinskiy|cd6b51ecce7bc97a7bbd8500797c350a72f2f9c8e3aaf9d7154b9064d16316ea https://raw.githubusercontent.com/haskell/primitive/0b64fae48295f566fc6fec8e86f268924eb27683/LICENSE
-ghc-internal|md5|all||md5|ghc-9.10.3|public domain|the MD5 code in GHC'"'"'s library ghc-internal (cbits/md5.c), written by Colin Plumb; the text is the statement in that file|ghc:libraries/ghc-internal/cbits/md5.c:1-16
-rts|Elf|linux_arm64 linux_x64||llvm-elf-relocations|ghc-9.10.3|NCSA|the numbers of ELF relocations in GHC'"'"'s runtime system (rts/linker/ELFRelocs), from the LLVM project|ghc:rts/linker/ELFRelocs/LICENSE-LLVM.TXT
-unix|execvpe|macos_arm64|linux_arm64 linux_x64: the C library has execvpe, and the object is one jump to it|bsd-execvp|ghc-9.10.3|BSD-4-Clause-UC|a derivative of BSD'"'"'s execvp in the library unix (cbits/execvpe.c), by the Regents of the University of California. SPDX says of this licence that it "captures the retroactive deletion of the third (advertising) clause", which the file still prints, and names the notice of the University: ftp://ftp.cs.berkeley.edu/pub/4bsd/README.Impt.License.Change (its licence list 3.25.0, BSD-4-Clause-UC)|ghc:libraries/unix/cbits/execvpe.c:32-67
-ghc-internal|Generics|linux_arm64 linux_x64 macos_arm64||singletons|ghc-9.10.3|BSD-3-Clause|class declarations copied from the package singletons in GHC'"'"'s library ghc-internal, by Richard Eisenberg|0570e5dff3a7f66dfdf19a9b59bc08fda5453f9a1a93ef2ddabd844ec7ad9038 https://raw.githubusercontent.com/goldfirere/singletons/fa0006a7984f84a97d9e17fbe02e7d3f4d5cdb0a/LICENSE
-containers|symbol:DataziIntMapziInternal_|none||lens|-|BSD-2-Clause|alterF of Data.IntMap, taken from the package lens (Control.Lens.At), by Edward Kmett|-
-unix|symbol:SystemziPosixziDynamicLinkerziModule symbol:SystemziPosixziDynamicLinkerziPrim_|none||c2hs|-|not read|the old interface to the dynamic linker, derived from a module of c2hs by M. Weber and M. Chakravarty|-
-bytestring|symbol:DataziByteStringziBuilderziRealFloat|none||ryu|-|not read|floating-point numbers as text by the algorithm Ryu, by Lawrence Wu|-
+libHSrts|Hash|all||xxHash|0.8.3|BSD-2-Clause|the hash function of GHC'"'"'s runtime system (rts/xxhash.h), by Yann Collet|ghc:rts/xxhash.h:1-34
+libHSghc-internal|GeneralCategory SimpleLowerCaseMapping SimpleTitleCaseMapping SimpleUpperCaseMapping DerivedCoreProperties|all||unicode-character-database|15.1.0|Unicode-3.0|the Unicode Character Database 15.1.0, as tables in GHC'"'"'s library ghc-internal. Unicode, Inc. gives its data files out under the Unicode License v3; its text is taken from the licence list of SPDX, version 3.25.0|f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1 https://raw.githubusercontent.com/spdx/license-list-data/d685a936bed3dbdd9b668c51f5e0f467ed5d1bd5/text/Unicode-3.0.txt
+libHSghc-internal|GeneralCategory SimpleLowerCaseMapping SimpleTitleCaseMapping SimpleUpperCaseMapping DerivedCoreProperties|all||unicode-data|ghc-9.10.3|BSD-3-Clause|the modules of GHC'"'"'s library ghc-internal around those tables, by Composewell Technologies and contributors|ghc:libraries/ghc-internal/tools/ucd2haskell/LICENSE
+libHSghc-internal|UTF8|all||text|ghc-9.10.3|BSD-2-Clause|UTF-8 routines of the package text in GHC'"'"'s library ghc-internal, by Tom Harper, Bryan O'"'"'Sullivan and Duncan Coutts|ghc:libraries/text/LICENSE
+libHSbase|Byte|all||primitive|ghc-9.10.3|BSD-3-Clause|byte arrays derived from the package primitive in GHC'"'"'s library base (Data.Array.Byte), by Roman Leshchinskiy|cd6b51ecce7bc97a7bbd8500797c350a72f2f9c8e3aaf9d7154b9064d16316ea https://raw.githubusercontent.com/haskell/primitive/0b64fae48295f566fc6fec8e86f268924eb27683/LICENSE
+libHSghc-internal|md5|all||md5|ghc-9.10.3|public domain|the MD5 code in GHC'"'"'s library ghc-internal (cbits/md5.c), written by Colin Plumb; the text is the statement in that file|ghc:libraries/ghc-internal/cbits/md5.c:1-16
+libHSrts|Elf|linux_arm64 linux_x64||llvm-elf-relocations|ghc-9.10.3|NCSA|the numbers of ELF relocations in GHC'"'"'s runtime system (rts/linker/ELFRelocs), from the LLVM project|ghc:rts/linker/ELFRelocs/LICENSE-LLVM.TXT
+libHSunix|execvpe|macos_arm64|linux_arm64 linux_x64: the C library has execvpe, and the object is one jump to it|bsd-execvp|ghc-9.10.3|BSD-4-Clause-UC|a derivative of BSD'"'"'s execvp in the library unix (cbits/execvpe.c), by the Regents of the University of California. SPDX says of this licence that it "captures the retroactive deletion of the third (advertising) clause", which the file still prints, and names the notice of the University: ftp://ftp.cs.berkeley.edu/pub/4bsd/README.Impt.License.Change (its licence list 3.25.0, BSD-4-Clause-UC)|ghc:libraries/unix/cbits/execvpe.c:32-67
+libHSghc-internal|Generics|linux_arm64 linux_x64 macos_arm64||singletons|ghc-9.10.3|BSD-3-Clause|class declarations copied from the package singletons in GHC'"'"'s library ghc-internal, by Richard Eisenberg|0570e5dff3a7f66dfdf19a9b59bc08fda5453f9a1a93ef2ddabd844ec7ad9038 https://raw.githubusercontent.com/goldfirere/singletons/fa0006a7984f84a97d9e17fbe02e7d3f4d5cdb0a/LICENSE
+libCffi|closures|linux_arm64 linux_x64||dlmalloc-ghc|libffi-3.4.6|public domain|the memory allocator of Doug Lea in libffi (src/dlmalloc.c), as GHC'"'"'s runtime system brings libffi along; the text is the statement in that file|ghc:libffi-3.4.6/src/dlmalloc.c:2-5
+libHScontainers|symbol:DataziIntMapziInternal_|none||lens|-|BSD-2-Clause|alterF of Data.IntMap, taken from the package lens (Control.Lens.At), by Edward Kmett|-
+libHSunix|symbol:SystemziPosixziDynamicLinkerziModule symbol:SystemziPosixziDynamicLinkerziPrim_|none||c2hs|-|not read|the old interface to the dynamic linker, derived from a module of c2hs by M. Weber and M. Chakravarty|-
+libHSbytestring|symbol:DataziByteStringziBuilderziRealFloat|none||ryu|-|not read|floating-point numbers as text by the algorithm Ryu, by Lawrence Wu|-
+'
+
+# In the libraries that are linked into the clipboard tools for Linux. An entry applies where one of its objects is
+# linked. Alpine's libraries have no pin, so this comes from one search of their sources and not from a reading of
+# each version. But the build ends when an object of any of these libraries was made from something that the
+# library's own source does not have, and no entry here names it.
+# Each line: archive | objects | component | where it is from | licence | what it is.
+# Where from: "package", an Alpine package that is installed for the build, with its own notice and source;
+# "FILE~WORD", a file of the library's source, and a word of the comment in it that serves as the text.
+# Component "-": the library made the object from its own source, which is no C file.
+LIBRARY_WORKS='
+libICE|icetrans|xtrans|package||the code for connections in libICE
+libX11|xim_trans|xtrans|package||the code for connections in libX11
+libX11|KeysymStr StrKeysym|xorgproto|package||the names of the keys in libX11, a table made from keysymdef.h
+libxcb|xproto bigreq xc_misc|xcb-proto|package||the functions for the X protocol in libxcb, generated from its descriptions
+libffi|closures|dlmalloc|dlmalloc.c~Doug Lea|public domain|the memory allocator of Doug Lea in libffi
+libXdmcp|Wraphelp|des-eay|Wraphelp.c~eay|none named in the file|DES routines written by eay@psych.psy.uq.oz.au, in a version derived from OpenBSD, in libXdmcp, whose own licence is in licenses/libxdmcp
+libXt|StringDefs|-|||
+libwayland-client|meson-generated_.._wayland-protocol|-|||
 '
 
 # In wl-clipboard: protocol descriptions of other projects in its own source (src/protocol), from which its

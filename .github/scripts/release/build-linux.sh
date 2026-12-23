@@ -80,6 +80,7 @@ build_xlib() { # name version url sha256 [configure args]
   cp "$work/downloads/$name-$version.tar.xz" "$lic/sources/$name/"
   notice "$name" "$version" "MIT" "$url" "$name"
 }
+reviewed LIBXAU_SHA256
 build_xlib libXau "$LIBXAU_VERSION" "$LIBXAU_URL" "$LIBXAU_SHA256"
 # libXt's compiled-in data paths are the usual system ones (as in Alpine's own
 # build), not this build directory.
@@ -89,6 +90,7 @@ for d in /etc /usr/share /usr/lib; do
     xt_search=${xt_search:+$xt_search:}$d/X11/$p
   done
 done
+reviewed LIBXT_SHA256
 build_xlib libXt "$LIBXT_VERSION" "$LIBXT_URL" "$LIBXT_SHA256" --disable-specs --without-xmlto --without-fop \
   --without-xsltproc --sysconfdir=/etc --datadir=/usr/share --with-appdefaultdir=/usr/share/X11/app-defaults \
   --with-xfile-search-path="$xt_search"
@@ -154,7 +156,7 @@ awk -F: -v OFS='\t' '
   { value = substr($0, 3) }
   $1 == "P" { dir = "" } $1 == "V" { version = value } $1 == "L" { licence = value }
   $1 == "o" { origin = value } $1 == "c" { commit = value } $1 == "F" { dir = value }
-  $1 == "R" && value ~ /\.(a|o|xml)$/ { print "/" dir "/" value, origin, version, commit, licence }
+  $1 == "R" && (value ~ /\.(a|o|xml)$/ || value == "transport.c" || value == "keysymdef.h") { print "/" dir "/" value, origin, version, commit, licence }
 ' /lib/apk/db/installed > "$apk_files"
 wl_build=$work/build/wl-clipboard/build
 {
@@ -181,6 +183,17 @@ observe himitsu-bako
 observe xclip "$work/build/xclip"
 observe wl-copy "$wl_build"
 observe wl-paste "$wl_build"
+# Works of other projects inside the libraries of the tools (pins.sh). A package has its own version, any other work
+# that of the library it is in.
+library_works() { sed '/^$/d' <<< "$LIBRARY_WORKS"; }
+library_works | awk -F'|' -v OFS='\t' -v db="$apk_files" '
+  BEGIN { while ((getline line < db) > 0) { split(line, f, "\t"); n = split(f[1], p, "/"); version[f[2]] = f[3]; library[p[n]] = f[2] "-" f[3] } }
+  $3 != "-" { print $1, $2, "any", "", $3, ($4 == "package" ? version[$3] : library[$1 ".a"]) }' > "$work/library-works.tsv"
+! awk -F'\t' '$6 == ""' "$work/library-works.tsv" | grep . || die "no version for a work inside a library (LIBRARY_WORKS in pins.sh)"
+for exe in xclip wl-copy wl-paste; do
+  python3 "$here/components.py" observe-inner --executable "$exe" --map "$maps/$exe.map" --platform "$platform" \
+    --reviewed "$work/library-works.tsv" >> "$lic/OBSERVED.tsv" || die "cannot tell what is inside the libraries of $exe"
+done
 while IFS='|' read -r file component licence origin lines; do
   # The tools are under the GPL: the description, as the source of the generated code, goes with them.
   mkdir -p "$lic/sources/$component"
@@ -201,6 +214,8 @@ ghc_carried "$work/haskell/downloads" "$work/ghc-carried"
 inner_notices "$maps/himitsu-bako.map" "$platform" "$work/ghc-carried/source"
 mkdir -p "$lic/libffi-ghc"
 cp "$work/ghc-carried/libffi-tarballs/LICENSE" "$lic/libffi-ghc/"
+notices_in_source "libffi $GHC_LIBFFI_VERSION, as GHC brings it along" "libffi-$GHC_LIBFFI_VERSION.tar.gz in GHC's $GHC_SOURCE_ASSET" \
+  "$lic/libffi-ghc" "$work/ghc-carried/libffi-tarballs/libffi-$GHC_LIBFFI_VERSION.tar.gz"
 notice libffi-ghc "$GHC_LIBFFI_VERSION" "MIT" "libffi as GHC $GHC_VERSION's runtime system brings it along" libffi-ghc
 
 # The recipe of an Alpine package is read from Alpine's own repository at the commit the package
@@ -213,7 +228,7 @@ git init --quiet --bare "$aports"
 git -C "$aports" remote add mirror https://github.com/alpinelinux/aports.git
 git -C "$aports" remote add alpine https://gitlab.alpinelinux.org/alpine/aports.git
 collect_alpine() { # origin version commit licence
-  local origin=$1 version=$2 commit=$3 licence=$4 remote section dir=$work/recipes/$1 packages top f where
+  local origin=$1 version=$2 commit=$3 licence=$4 remote section dir=$work/recipes/$1 packages top f where inside
   for remote in mirror alpine; do
     git -C "$aports" fetch --quiet --depth 1 --filter=tree:0 "$remote" "$commit" && break
   done
@@ -239,6 +254,9 @@ collect_alpine() { # origin version commit licence
     git -C "$aports" archive "$commit:$section/$origin" | tar -x -C "$lic/sources/$origin/aports"
     where="$where; source, Alpine's patches and recipe in licenses/sources/$origin"
   fi
+  # Inside a library that Alpine built, and Alpine does not say with which version of this.
+  inside=$(library_works | awk -F'|' -v c="$origin" '$3 == c { text = text (text ? "; " : "") $6 } END { print text }')
+  [[ -z $inside ]] || where="$inside. The version is the one installed for this build; Alpine may have built the library with an earlier one. $where"
   notice "$origin" "$version" "$licence" "$where" "$origin"
 }
 # Source goes with every library inside a GPL tool, and with GMP (LGPL).
@@ -255,6 +273,30 @@ while IFS=$'\t' read -r -u 3 origin version commit licence; do
   fi
 done 3< <(awk -F'\t' -v OFS='\t' 'NR == FNR { inside[$2] = 1; next }
   (($2 == "gcc" ? "libgcc" : $2) in inside) { print $2, $3, $4, $5 }' "$lic/OBSERVED.tsv" "$apk_files" | sort -u)
+
+# The works that are no package: what their file says of itself, and the file as their source.
+while IFS=$'\t' read -r -u 3 library component version; do
+  grep -q "^[^h][^$(printf '\t')]*$(printf '\t')$component$(printf '\t')$version\$" "$lic/OBSERVED.tsv" || continue
+  IFS='|' read -r _ _ _ from licence what <<< "$(library_works | grep "^$library|.*|$component|")"
+  [[ $from != package ]] || continue
+  file=$(find "$work/recipes" -name "${from%%~*}" | head -n 1)
+  mkdir -p "$lic/$component" "$lic/sources/$component"
+  python3 "$here/components.py" statement --file "$file" --word "${from#*~}" > "$lic/$component/LICENSE" || die "$component: no statement in $file"
+  cp "$file" "$lic/sources/$component/"
+  notice "$component" "$version" "$licence" "$what (${from%%~*}); the text is the statement in that file, which is in licenses/sources/$component" "$component"
+done 3< <(cut -f1,5,6 "$work/library-works.tsv")
+
+# Every object of a library in the tools was made from that library's own source, or an entry says from what.
+{
+  for dir in "$work"/recipes/*/; do printf '%s\t%s\n' "$(basename "$dir")" "$dir"; done
+  printf '%s\t%s\n' libXau "$work/build/libXau-$LIBXAU_VERSION" libXt "$work/build/libXt-$LIBXT_VERSION"
+} > "$work/trees.tsv"
+for exe in xclip wl-copy wl-paste; do
+  directory=$wl_build
+  [[ $exe != xclip ]] || directory=$work/build/xclip
+  python3 "$here/components.py" sources --executable "$exe" --map "$maps/$exe.map" --owners "$work/owners.tsv" --trees "$work/trees.tsv" \
+    --reviewed <(library_works | awk -F'|' -v OFS='\t' '{ print $1, $2 }') || die "an object in $exe was made from something that is in no source"
+done
 
 # The scripts that built the GPL tools belong to their source.
 mkdir -p "$lic/sources/build-scripts"

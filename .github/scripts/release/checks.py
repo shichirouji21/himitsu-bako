@@ -175,11 +175,11 @@ def check_components(root, target_os):
     """Every component inside an executable has its notice and, where needed, its source; no other
     has. Returns the version of each component noticed."""
     try:
-        observed, notices, texts, sources = components.read_archive(root)
+        observed, notices, texts, sources, extracts = components.read_archive(root)
     except (OSError, ValueError) as e:
         check(False, "the notices are readable", str(e))
         return {}
-    found = components.problems(components.EXECUTABLES[target_os], observed, notices, texts, sources)
+    found = components.problems(components.EXECUTABLES[target_os], observed, notices, texts, sources, extracts)
     # What an upstream executable says about itself is read again here, from the archive's own copy.
     tools = os.path.join(root, "libexec", "himitsu-bako", "tools")
     for exe in ("age", "age-keygen", "fzf"):

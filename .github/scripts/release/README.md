@@ -36,28 +36,46 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, OBSERVED.tsv, C
 - **A launcher sets PATH.** The program looks its tools up on PATH, as with the Nix package, whose wrapper does the
   same. The cleaner inherits it. PATH cannot express a directory with `:` in its name, so the launcher refuses to
   run from one. macOS brings `pbcopy` and `pbpaste`; on Linux the bundled `wl-copy` runs the system's `cat`.
-- **Notices are observed, as far as a build can show what is inside.** `components.py` reads the contents of each
-  executable from the linker's map or, for an upstream executable, from the record its compiler wrote into it. The
-  build fails when a component has no notice, when a notice names something that is not inside, when nothing owns a
-  file that was linked, and when a library in one of the GPL tools has no source in the archive. GMP's source is there
-  too (LGPL). The compiler's runtime library is covered by its exception. The texts and sources of Alpine's libraries
-  come from Alpine's own recipes at the commit of the installed package. This is an engineering reading of the
-  licences, not legal advice.
-- **Works inside other works are found by reading.** A library can hold a file that its authors copied from another
-  project, and neither the linker nor the compiler says so. For what is compiled here, the sources of GHC's libraries
-  that are linked, of xclip and of wl-clipboard were read for them, and `pins.sh` lists the finds with their notices
-  (`INNER_WORKS`, `WL_CLIPBOARD_DESCRIPTIONS`). It was a search by words and reading, not a proof: code copied without
-  a word about it is not found. Phrases of origin ("taken from", "borrowed from") were searched only in the files of
-  what 2.0.2 links; an object that a later version links for the first time was read for notices and not for such
-  phrases. The build ends when one of the three sources changes without a new reading, when a library of GHC comes in
-  that was not read, when a work is linked on a platform that its entry does not name or is missing on one that it
-  names, and when wl-clipboard generates code from a description that is not listed.
-  Alpine's libraries and the upstream executables were not read that way: the libraries come with the licence files of
-  their sources, the executables with a notice for each of their modules.
 
 The macOS executables are built for macOS 12, which is age's own minimum, and that minimum is checked in each file;
 they are run on macOS 15. They are signed ad hoc and not notarized. The Linux archives are run on Ubuntu 24.04 and,
 without a clipboard, in the containers that `pins.sh` lists.
+
+## Whose code is inside
+
+Four statements define what the archives say about code of other projects. `components.py`, the lists in `pins.sh` and
+the build scripts carry them out. All of it is an engineering reading of the licences, not legal advice.
+
+1. **Projects.** Every project whose code is inside a shipped executable is in `COMPONENTS.tsv` and `NOTICE.md`, with
+   the licence file that the project ships or, for a file that has none, what the file says of itself. Inside means:
+   linked; compiled into a library from another project's code files, as xtrans is into libX11; or generated from
+   another project's descriptions, headers or data, as libxcb is from xcb-proto.
+2. **Sources.** For xclip, wl-copy and wl-paste, which are under the GPL, the archive has the source of every project
+   inside them and the scripts that built them. The compiler's runtime library is covered by its exception. GMP's
+   source is there too (LGPL).
+3. **Notices of single files.** A project's licence file stands for the project, and its files can have further
+   notices of contributors. Where the source is in the archive, `NOTICES-IN-SOURCE.txt` beside the licence file holds
+   the comments with a copyright line from that source. This is an extract by search and does not claim to be
+   complete; the source is the authority. Where the source is not in the archive (GHC's libraries, libgcc, the modules
+   inside age and fzf), the archive has the licence files alone, and for GHC's libraries the works of other projects
+   that were found in them. For libffi as GHC brings it along, the extract comes from GHC's source release.
+4. **How it is known, and where it ends.**
+   - The build detects what the linker's maps, the compilers' records and the generators' logs show. It ends when
+     nothing owns a file that was linked, when an observed project has no notice or a notice names something that is
+     not inside, when a source that is owed is missing, and when an object of a library in the clipboard tools was
+     made from something that the library's own source does not have and no entry says from what.
+   - Works of other projects inside what is compiled here were found by reading. That is the program with GHC's
+     libraries, xclip, wl-clipboard, libXau and libXt. `pins.sh` lists them (`INNER_WORKS`,
+     `WL_CLIPBOARD_DESCRIPTIONS`) and has a pin for each of the five sources; the build ends when one changes without
+     a new reading, and when a listed work is linked where its entry does not say so. It was a search by words and
+     reading, not a proof: code copied without a word about it is not found. In GHC's libraries, phrases of origin
+     ("taken from", "borrowed from") were searched only in the files of what 2.0.2 links.
+   - Works of other projects inside Alpine's libraries (`LIBRARY_WORKS`) were found by one search in December 2026:
+     the source files of the linked objects, for phrases of origin and for code files included from elsewhere.
+     Alpine's packages have no pin here, so a library can come in at a later version that nobody searched.
+   - Headers of other projects that a file includes are not counted, unless code or a table is generated from them.
+
+Alpine's licence files, sources and recipes come from Alpine's own repository at the commit of the installed package.
 
 ## How they are verified
 

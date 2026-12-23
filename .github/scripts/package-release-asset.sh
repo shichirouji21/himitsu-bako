@@ -148,6 +148,14 @@ cp "$source_dir/LICENSE" "$lic/himitsu-bako.LICENSE"
 printf 'himitsu-bako\thimitsu-bako\t%s\n' "$version" >> "$lic/OBSERVED.tsv"
 notice himitsu-bako "$version" "BSD-2-Clause" "https://github.com/shichirouji21/himitsu-bako ($source_commit, $source_name)" \
   himitsu-bako.LICENSE
+# Beside the licence of every project whose source is in the archive, the notices in its source files.
+for dir in "$lic"/sources/*/; do
+  name=$(basename "$dir")
+  [[ $name != build-scripts ]] || continue
+  files=()
+  while IFS= read -r file; do files+=("$file"); done < <(find "$dir" -type f | sort)
+  notices_in_source "$name" "in licenses/sources/$name" "$lic/$name" "${files[@]}"
+done
 for table in OBSERVED COMPONENTS; do sort -u -o "$lic/$table.tsv" "$lic/$table.tsv"; done
 
 bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
@@ -166,13 +174,20 @@ bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
 {
   printf '# Third-party software in himitsu-bako %s (%s-%s)\n\n' "$version" "$target_os" "$target_arch"
   printf 'This archive bundles the programs and libraries below, with the licence text of each in\n'
-  printf '`licenses/`. Where a licence asks for the source, it is in `licenses/sources/`. Which of them is\n'
-  printf 'inside which executable is listed in `licenses/OBSERVED.tsv`, as read from the linker or from\n'
-  printf 'the executable. Some components are parts of others, such as a file that a library copied from\n'
-  printf 'another project. The build does not detect those; they were found by reading the sources of what\n'
-  printf 'is compiled for this archive. The modules inside age, age-keygen and fzf are named as in the\n'
-  printf 'record that their compiler wrote into them, without the host in front: x/sys is the module that\n'
-  printf 'the record calls HOST/x/sys. "runtime" is the language runtime and standard library.\n\n'
+  printf '`licenses/` or, for a file that has none, what the file says of itself. Every project whose code\n'
+  printf 'is inside an executable has an entry: a library that is linked, a file that a library took over\n'
+  printf 'from another project, or a description or table that code was generated from. Which is inside\n'
+  printf 'which executable is in `licenses/OBSERVED.tsv`.\n\n'
+  printf 'Where a licence asks for the source, it is in `licenses/sources/`. Beside the licence of each of\n'
+  printf 'these projects, `NOTICES-IN-SOURCE.txt` has the comments with a copyright line from its source\n'
+  printf 'files. It is an extract by search and does not claim to be complete; the source is the authority.\n\n'
+  printf 'Most entries come from the linker and from what the compilers wrote into the executables. Works of\n'
+  printf 'other projects inside a component do not show there. They were found by reading the sources of\n'
+  printf 'what is compiled for this archive and by a search in the sources of the Linux libraries that come\n'
+  printf 'ready-made from Alpine. A work that no word in the source points to would have been missed.\n\n'
+  printf 'The modules inside age, age-keygen and fzf are named as in the record that their compiler wrote\n'
+  printf 'into them, without the host in front: x/sys is the module that the record calls HOST/x/sys.\n'
+  printf '"runtime" is the language runtime and standard library.\n\n'
   printf 'These notices are an engineering reading of the licences, not legal advice.\n\n'
   printf '| Component | Version | Licence | Origin | Licence text |\n| --- | --- | --- | --- | --- |\n'
   awk -F'\t' '{ printf "| %s | %s | %s | %s | `licenses/%s` |\n", $1, $2, $3, $4, $5 }' "$lic/COMPONENTS.tsv"

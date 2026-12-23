@@ -117,17 +117,19 @@ haskell_notices() {
 }
 
 # ghc_carried DOWNLOAD_DIR DEST: from GHC's source release its own copies of GMP and libffi, in
-# DEST/gmp-tarballs and DEST/libffi-tarballs, and the files that INNER_WORKS (pins.sh) names, in DEST/source.
+# DEST/gmp-tarballs and DEST/libffi-tarballs, and the files that INNER_WORKS (pins.sh) names, in DEST/source,
+# with that libffi unpacked beside them.
 ghc_carried() {
   local top=${GHC_SOURCE_ASSET%-src.tar.xz} text paths=()
   while IFS='|' read -r _ _ _ _ _ _ _ _ text; do
-    [[ $text != ghc:* ]] || paths+=("$top/$(cut -d: -f2 <<< "$text")")
+    [[ $text != ghc:* || $text == ghc:libffi-* ]] || paths+=("$top/$(cut -d: -f2 <<< "$text")")
   done <<< "$INNER_WORKS"
   fetch "$GHC_URL_BASE/$GHC_SOURCE_ASSET" "$GHC_SOURCE_SHA256" "$1/$GHC_SOURCE_ASSET"
   rm -rf "$2" && mkdir -p "$2"
   tar -xJf "$1/$GHC_SOURCE_ASSET" -C "$2" "$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$top/libffi-tarballs" "${paths[@]}"
   mv "$2/$top/libraries/ghc-bignum/gmp/gmp-tarballs" "$2/$top/libffi-tarballs" "$2/"
   mv "$2/$top" "$2/source"
+  tar -xzf "$2/libffi-tarballs/libffi-$GHC_LIBFFI_VERSION.tar.gz" -C "$2/source"
 }
 
 # reviewed PIN: the source that PIN names is the one that was read for the works of others inside it (pins.sh).
@@ -141,6 +143,16 @@ notice_text() {
   mkdir -p "$(dirname "$3")"
   sed -n "${2%-*},${2#*-}p" "$1" > "$3"
   grep -qiE 'copyright|public domain' "$3" || die "lines $2 of $1 hold no notice"
+}
+
+# notices_in_source NAME AUTHORITY DEST FILE...: the comments with a copyright line in these sources, as
+# DEST/NOTICES-IN-SOURCE.txt.
+notices_in_source() {
+  local here name=$1 authority=$2 dest=$3
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  shift 3
+  python3 "$here/components.py" extract --name "$name" --authority "$authority" --output "$dest/NOTICES-IN-SOURCE.txt" "$@" \
+    || die "cannot read the notices in the source of $name"
 }
 
 # inner_notices MAP PLATFORM GHC_FILES: observations, texts and notices of the INNER_WORKS that are linked into

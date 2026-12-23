@@ -46,8 +46,8 @@ TEXTS = {n[4] for n in NOTICES}
 SOURCES = {"gmp", "xclip", "libx11", "musl"}
 
 
-def found(executables=EXES, observed=OBSERVED, notices=NOTICES, texts=TEXTS, sources=SOURCES):
-    return C.problems(executables, observed, notices, texts, sources)
+def found(executables=EXES, observed=OBSERVED, notices=NOTICES, texts=TEXTS, sources=SOURCES, extracts=SOURCES):
+    return C.problems(executables, observed, notices, texts, sources, extracts)
 
 
 def notices_control(name, words, **change):
@@ -63,6 +63,9 @@ notices_control("a notice for something that is not inside", "a notice for zlib 
 notices_control("a notice without its text", "no licence text for musl 2", texts=TEXTS - {"musl"})
 notices_control("a library in a GPL executable without its source", "libx11 needs its source", sources=SOURCES - {"libx11"})
 notices_control("GMP without its source", "gmp needs its source", sources=SOURCES - {"gmp"})
+notices_control("a source without the extract of its notices", "the source of musl is there, and no notice of it in licenses/musl/NOTICES-IN-SOURCE.txt",
+                extracts=SOURCES - {"musl"})
+control("a source that is known to have no notice", not found(sources=SOURCES | {"gtk-shell"}))
 notices_control("an executable with nothing observed inside", "nothing was observed inside fzf", executables=EXES + ("fzf",))
 control("a notice of another version", len(found(notices=[(c, "7" if c == "musl" else v, a, b, d) for c, v, a, b, d in NOTICES])) == 2)
 
@@ -152,25 +155,58 @@ refuses("a log without generated code", lambda: descriptions(log=""), "names no 
 MEMBERS = {("/ghc/libHSrts-1.0.2_thr.a", "Hash.thr_o"), ("/ghc/libHSunix-2.8.7.0-a.a", "execvpe.o")}
 
 
-def inner(objects, platforms, others="", library="unix", platform="linux_x64", symbols="(unixzm2_SystemziPosixziFiles_x_info)"):
+def inner(objects, platforms, others="", library="libHSunix", platform="linux_x64", symbols="(unixzm2_SystemziPosixziFiles_x_info)"):
     return C.inner_works(MEMBERS, symbols, [(library, objects, platforms, others, "work", "0")], platform)
 
 
-control("a work inside a library that is linked", inner("Hash", "all", library="rts") == [("work", "0")])
+control("a work inside a library that is linked", inner("Hash", "all", library="libHSrts") == [("work", "0")])
 control("the same on a platform that its entry names", inner("execvpe", "macos_x64 linux_x64") == [("work", "0")])
 control("a work that is not linked here, and its entry says so", inner("Gone", "macos_arm64") == [])
+control("a work that counts where it is linked", inner("execvpe", "any") == [("work", "0")] and inner("Gone", "any") == [])
 refuses("an entry whose object is not linked", lambda: inner("Gone Lost", "all"),
-        "work was reviewed as part of unix on linux_x64, and no such object is linked")
+        "work was reviewed as part of libHSunix on linux_x64, and no such object is linked")
 refuses("an object that is linked on a platform its entry does not name", lambda: inner("execvpe", "macos_arm64"),
-        "execvpe of unix is linked on linux_x64, and the entry of work does not name that platform")
+        "execvpe of libHSunix is linked on linux_x64, and the entry of work does not name that platform")
 control("the same when the entry says that the object is there without the work", inner("execvpe", "macos_arm64", "linux_x64") == [])
 control("a work that no platform links, known by its symbols", inner("symbol:SystemziPosixziDynamicLinkerziModule", "none") == [])
 refuses("the same on the day it is linked", lambda: inner("symbol:SystemziPosixziFiles", "none"),
-        "symbol:SystemziPosixziFiles of unix is linked on linux_x64, and the entry of work does not name that platform")
+        "symbol:SystemziPosixziFiles of libHSunix is linked on linux_x64, and the entry of work does not name that platform")
 control("the symbols of what is linked, in GNU ld's map and in Apple's",
         "(XSync)" in C.linked_symbols(GNU) and "_main" in C.linked_symbols(APPLE) and "_unused" not in C.linked_symbols(APPLE))
 control("an object that Apple's linker removed again is not linked",
         C.linked_members(APPLE, "himitsu-bako", removed=False) == {("/b/Main.o", "")}, repr(C.linked_members(APPLE, "himitsu-bako", removed=False)))
+
+# ---------------------------------------------------------------- objects made elsewhere, and notices in a source
+
+TREE = {"one.c": ["int one;"], "two.c": ['#include "three.c"\n  #  include <X11/other/transport.c>\n'], "three.c": [""], "four.S": [""]}
+
+
+def elsewhere(*members, reviewed=()):
+    owners = [("/usr/lib/libq.a", "q", "1"), ("/usr/lib/libgcc.a", "libgcc", "1")]
+    return C.made_elsewhere({("/usr/lib/libq.a", m) for m in members} | {("/usr/lib/libgcc.a", "x.o")}, owners, {"q": TREE}, set(reviewed))
+
+
+control("objects whose source is there, and a library whose source is not at hand", elsewhere("one.o", "libq_la-four.o", "") == [])
+control("an object without a source file", elsewhere("gen.lo") == ["gen.lo of libq has no source file in the source of q"])
+control("an object that includes a code file of another project",
+        elsewhere("two.c.o") == ["two.c.o of libq includes X11/other/transport.c, which the source of q does not have"], repr(elsewhere("two.c.o")))
+control("both, with their entries", elsewhere("gen.lo", "two.c.o", reviewed=[("libq", "gen"), ("libq", "two")]) == [])
+
+GRANT = "\n *\n * Do as you like.\n"
+FILES = [("a.c", "/*\n * Copyright (c) 1988 by Planted Holder" + GRANT + " */\nint a;"),
+         ("b.c", "/* Copyright 1990, 1991,\n * 1992 Second Holder" + GRANT + " * Copyright 1993 Third Holder\n *\n * Ask first. */"),
+         ("c.S", "# (C) Copyright 1994 Fourth Holder\n# Ask first.\nnop\n"), ("d.h", "/* nothing */ char *s = \"Copyright 1999 In A String\";"),
+         ("e.xml", "<copyright>\n  Copyright \u00a9 2015 Fifth Holder\n\n  Ask first.\n</copyright>")]
+control("the notices in a source: each holder with its own text",
+        C.notices_in(FILES) == [(["Copyright (c) 1988 by Planted Holder", "Copyright 1990, 1991, 1992 Second Holder"], "Do as you like.", ["a.c", "b.c"]),
+                                (["Copyright 1993 Third Holder", "(C) Copyright 1994 Fourth Holder", "Copyright \u00a9 2015 Fifth Holder"], "Ask first.", ["b.c", "c.S", "e.xml"])],
+        repr(C.notices_in(FILES)))
+control("the extract says what it is, and names the authority",
+        all(w in C.extract("q", "in licenses/sources/q", FILES) for w in ("extract by search", "does not claim to be complete", "in licenses/sources/q", "Planted Holder")))
+control("a source without a notice says so", "No such comment was found." in C.extract("q", "there", [("d.h", "int d;")]))
+control("what a file says of itself, up to the first empty line",
+        C.statement("/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */", "x.c", "Somebody") == "A thing by Somebody.\nFree.\n")
+refuses("a file that does not say it", lambda: C.statement("/* first */", "x.c", "Somebody"), "no comment in x.c has 'Somebody' in it")
 
 
 def shell(script, *args):
@@ -180,7 +216,7 @@ def shell(script, *args):
     return p.returncode, p.stderr.strip()
 
 
-pins = ("GHC_SOURCE_SHA256", "XCLIP_COMMIT", "WL_CLIPBOARD_COMMIT")
+pins = ("GHC_SOURCE_SHA256", "XCLIP_COMMIT", "WL_CLIPBOARD_COMMIT", "LIBXAU_SHA256", "LIBXT_SHA256")
 control("the sources that are pinned are those that were read", shell("; ".join("reviewed " + p for p in pins)) == (0, ""))
 for name in pins:
     got = shell("%s=another; reviewed %s" % (name, name))
@@ -225,7 +261,7 @@ refuses("a module that is named like the runtime", lambda: C.embedded_modules(up
 observed = [("fzf", c, v) for c, v in C.embedded_modules(upstream())]
 listed = [(c, v, "licence", "origin", "t") for _, c, v in observed if c != "hpke"]
 control("a module list that lacks one embedded module",
-        C.problems(("fzf",), observed, listed, {"t"}, set()) == ["hpke v0.2.0 is inside fzf and has no notice"])
+        C.problems(("fzf",), observed, listed, {"t"}, set(), set()) == ["hpke v0.2.0 is inside fzf and has no notice"])
 
 # ---------------------------------------------------------------- the release that is filled
 

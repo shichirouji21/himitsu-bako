@@ -1,5 +1,5 @@
-"""Which third-party components are inside each executable of a release archive, and whether every one
-of them has its notice, and where needed its source, in the archive.
+"""Whose code is inside each executable of a release archive, and whether every project has its notice,
+and where needed its source, in the archive.
 
   python3 components.py observe-map  --executable NAME --map FILE --owners FILE [--directory DIR]
                                      [--symbol PREFIX COMPONENT VERSION]        >> OBSERVED.tsv
@@ -7,38 +7,43 @@ of them has its notice, and where needed its source, in the archive.
                                                                                 >> OWNERS.tsv
   python3 components.py observe-inner --executable NAME --map FILE --reviewed FILE --platform PLATFORM
                                                                                 >> OBSERVED.tsv
+  python3 components.py sources --executable NAME --map FILE --owners FILE --trees FILE --reviewed FILE
+  python3 components.py statement --file FILE --word WORD                       >> LICENSE
+  python3 components.py extract --name NAME --authority TEXT --output FILE SOURCE...
   python3 components.py observe-upstream --executable NAME BINARY               >> OBSERVED.tsv
   python3 components.py check --root ARCHIVE_ROOT --os macos|linux
 
-What is inside comes from the build or the binary:
-- an executable linked here: the linker's map names every archive a member was taken from and every
-  object file; --owners says what each path belongs to (written by the build, see build-linux.sh and
-  build-haskell.sh), and a path that nothing owns ends the build, also one that the map names relative
-  to the directory of the link (--directory). --symbol finds a library that has no archive of its own,
-  because another one contains it, by the names of its functions;
-- code that wl-clipboard's build generates from protocol descriptions: the build's log names the
-  description of each library (`descriptions`), and one that belongs to no package and has no
-  reviewed entry ends the build;
-- a bundled upstream executable (age, age-keygen, fzf): the module list and the toolchain version
-  that its compiler wrote into it.
+What counts as inside, what goes into the archive for it, how it is known and where that ends is defined in
+README.md beside this file ("Whose code is inside"). The parts here:
 
-One kind cannot be seen that way: the work of others that lies inside the source of a library, a
-copied file for instance. Reading the sources finds it, and pins.sh lists it (INNER_WORKS) with the object
-that brings it in. `observe-inner` compares each entry with what is linked: it takes over the work on a
-platform that the entry names, and ends the build when the object is missing there, or is linked on
-another platform and the entry does not say why the work is not in it. What the review overlooked is
-not detected.
+- observe-map reads a linker's map: every archive a member was taken from and every object file. --owners
+  says what each path belongs to (written by the build, see build-linux.sh and build-haskell.sh), and a path
+  that nothing owns ends the build, also one that the map names relative to the directory of the link
+  (--directory). --symbol finds a library that has no archive of its own, because another one contains it, by
+  the names of its functions.
+- descriptions reads the log of wl-clipboard's build, which names the protocol description that each library
+  of generated code came from. One that belongs to no package and has no reviewed entry ends the build.
+- observe-inner takes over works of other projects inside a library, by the object that brings each in
+  (pins.sh: INNER_WORKS, LIBRARY_WORKS).
+- sources ends the build when an object of a library was made from something that the library's own source
+  does not have, and no entry says what.
+- statement prints what a single file says of itself, for a work that has no licence file.
+- extract writes the comments with a copyright line of a project's source files into one text.
+- observe-upstream reads the module list and the toolchain version that the compiler of an upstream
+  executable (age, age-keygen, fzf) wrote into it.
 
 licenses/OBSERVED.tsv holds the result: executable, component, version. licenses/COMPONENTS.tsv holds
-the notices: component, version, licence, origin, and where in licenses/ the text is (a file or a directory). `check` requires the
-two sets of (component, version) to be equal, an observation for every executable, a text for every
-notice, and, for every library inside an executable under a copyleft licence, its source.
+the notices: component, version, licence, origin, and where in licenses/ the text is (a file or a directory). `check`
+requires the two sets of (component, version) to be equal, an observation for every executable, a text for
+every notice, for every project inside an executable under a copyleft licence its source, and for every
+source in the archive its extract.
 """
 
 import argparse
 import os
 import re
 import sys
+import tarfile
 
 PROGRAM = "himitsu-bako"
 # Executables under the GPL, linked statically: everything inside them needs its source in the archive.
@@ -47,6 +52,10 @@ COPYLEFT = ("wl-copy", "wl-paste", "xclip")
 RUNTIME_EXCEPTION = ("libgcc",)
 # Libraries whose own licence asks for their source, whatever they are linked into.
 SOURCE_ALWAYS = ("gmp",)
+# The extract of the notices in a project's source files, beside its licence text.
+EXTRACT = "NOTICES-IN-SOURCE.txt"
+# Sources without a copyright line in them (see their entries in pins.sh).
+WITHOUT_NOTICE = ("des-eay", "dlmalloc", "gtk-shell")
 EXECUTABLES = {
     "macos": (PROGRAM, "age", "age-keygen", "fzf"),
     "linux": (PROGRAM, "age", "age-keygen", "fzf", "wl-copy", "wl-paste", "xclip"),
@@ -136,6 +145,12 @@ def description_owners(log, build, packages, reviewed, version):
     return found
 
 
+def object_name(member):
+    """The name of the source file that an archive's member was made from, as far as the member's name says it:
+    without the endings that compilers and build systems add, and without libtool's prefix."""
+    return re.sub(r"(\.c)?\.(l|thr_)?o$", "", member).rpartition("_la-")[2]
+
+
 def linked_symbols(text):
     """The part of a linker map that names symbols of what is linked: in GNU ld's the one for which each member
     was taken, in Apple's all that are left."""
@@ -148,16 +163,20 @@ def inner_works(members, symbols, reviewed, platform):
     """The (component, version) pairs of the reviewed works of others that are linked on this platform.
 
     members: linked_members(); symbols: linked_symbols(); reviewed: rows of library, objects, platforms,
-    other platforms, component, version. An object is named by its file, or as "symbol:PART" by a part of the
-    name of its symbols, where several objects have the same file name. The platforms are those where the
-    object brings the work in ("all", or "none" for a work that is not linked today); the other platforms
-    those where it is linked without the work. Several of a kind are separated by spaces."""
-    linked = {(os.path.basename(f), m.partition(".")[0]) for f, m in members}
+    other platforms, component, version. The library is the name of its archive, without a version. An object
+    is named by its file, or as "symbol:PART" by a part of the name of its symbols, where several objects have
+    the same file name. The platforms are those where the object brings the work in: "all", or "none" for a work
+    that is not linked today, or "any" for one that counts where it is linked and need not be. The other
+    platforms are those where it is linked without the work. Several of a kind are separated by spaces."""
+    linked = {(os.path.basename(f), object_name(m)) for f, m in members}
     found = []
     for library, objects, platforms, others, component, version in reviewed:
         here = [o for o in objects.split() if (o[len("symbol:"):] in symbols if o.startswith("symbol:") else any(
-            m == o and re.match(r"libHS%s-\d" % re.escape(library), f) for f, m in linked))]
-        if platforms == "all" or platform in platforms.split():
+            m == o and re.match(r"%s(-\d.*)?\.a$" % re.escape(library), f) for f, m in linked))]
+        if platforms == "any":
+            if here:
+                found.append((component, version))
+        elif platforms == "all" or platform in platforms.split():
             if not here:
                 raise ValueError("%s was reviewed as part of %s on %s, and no such object is linked" % (component, library, platform))
             found.append((component, version))
@@ -165,6 +184,97 @@ def inner_works(members, symbols, reviewed, platform):
             raise ValueError("%s of %s is linked on %s, and the entry of %s does not name that platform"
                              % (", ".join(here), library, platform, component))
     return found
+
+
+def made_elsewhere(members, owners, trees, reviewed):
+    """The objects of libraries that were made from something which the library's own source does not have, and
+    that no entry explains, as a list of sentences.
+
+    members: linked_members(); owners: as in owner_of; trees: component -> {file name: [text of each .c file of
+    that name]}, for every component whose source is at hand; reviewed: {(library, object)}, with the library as
+    the name of its archive."""
+    found = []
+    for path, member in sorted(m for m in members if m[1]):
+        component, _ = owner_of(path, owners)
+        library, name = os.path.basename(path)[:-len(".a")], object_name(member)
+        if component not in trees or (library, name) in reviewed:
+            continue
+        files = trees[component]
+        texts = [t for end in (".c", ".S", ".s") for t in files.get(name + end, ())]
+        if not texts:
+            found.append("%s of %s has no source file in the source of %s" % (member, library, component))
+        for code in sorted({c for t in texts for c in re.findall(r'^\s*#\s*include\s+[<"]([^>"]+\.c)[>"]', t, re.M)}):
+            if os.path.basename(code) not in files:
+                found.append("%s of %s includes %s, which the source of %s does not have" % (member, library, code, component))
+    return found
+
+
+HOLDER = re.compile(r"copyright\s*(?:\(c\)|©|\d{4}|by\b)|\(c\)\s*(?:copyright|\d{4})|©\s*\d{4}", re.I)
+
+
+def comments(text, name):
+    """The comments of a C, assembly or XML file, without the marks around them."""
+    if name.endswith(".xml"):
+        found = re.findall(r"<copyright>(.*?)</copyright>|<!--(.*?)-->", text, re.S)
+        blocks = [a or b for a, b in found]
+    else:
+        blocks = re.findall(r"/\*(.*?)\*/", text, re.S)
+        marks = r"//" if name.endswith((".c", ".h")) else r"(?://|#|;|@|!|dnl\b|C\b)"
+        blocks += [m.group(0) for m in re.finditer(r"(?:^[ \t]*%s.*\n?)+" % marks, text, re.M)]
+    lines = [[re.sub(r"^\s*(?:\*+|//+|#+|;+|@+|!+|dnl\b|C\b)?\s?|[\s*]+$", "", line) for line in b.splitlines()] for b in blocks]
+    return [re.sub(r"^\n+|\n+$", "", "\n".join(b)) for b in lines]
+
+
+def statement(text, name, word):
+    """The first paragraph of the first comment that has this word in it."""
+    for comment in comments(text, name):
+        if word in comment:
+            return comment.partition("\n\n")[0] + "\n"
+    raise ValueError("no comment in %s has %r in it" % (name, word))
+
+
+def notices_in(files):
+    """[(copyright lines, text, files)] for the notices in (name, text) pairs. A notice begins with lines that name
+    a holder and goes on to the next such lines or to the end of its comment; those with the same text are one."""
+    groups = {}
+    for name, text in files:
+        for comment in comments(text, name):
+            holders, body = [], []
+
+            def close():
+                if holders:
+                    key = re.sub(r"\W+", " ", " ".join(body)).strip().lower()
+                    group = groups.setdefault(key, ([], re.sub(r"^\n+|\n+$", "", "\n".join(body)), []))
+                    group[0].extend(h for h in holders if h not in group[0])
+                    if name not in group[2]:
+                        group[2].append(name)
+            for line in comment.splitlines():
+                if HOLDER.search(line):
+                    if [b for b in body if b]:
+                        close()
+                        holders, body = [], []
+                    holders.append(line.strip())
+                elif holders and not body and line.strip() and re.search(r"(?:,|-|\band|\bby)$", holders[-1]):
+                    holders[-1] += " " + line.strip()
+                elif holders:
+                    body.append(line.rstrip())
+            close()
+    return list(groups.values())
+
+
+def extract(name, authority, files):
+    """The text of NOTICES-IN-SOURCE.txt for a project."""
+    out = ["Notices in the source files of %s" % name, "",
+           "This is an extract by search, made when the archive was built: the comments with a copyright line in the",
+           "C, assembly, header and description files of this project, without its tests, manuals and build system.",
+           "It does not claim to be complete. The authority is the source itself, %s." % authority]
+    found = notices_in(files)
+    if not found:
+        out += ["", "No such comment was found."]
+    for holders, text, where in found:
+        out += ["", "=" * 20 + " " + ", ".join(where[:3]) + (" and %d more" % (len(where) - 3) if len(where) > 3 else ""), ""]
+        out += holders + ([""] + text.split("\n") if text else [])
+    return "\n".join(out) + "\n"
 
 
 def uvarint(data, at):
@@ -207,12 +317,12 @@ def embedded_modules(data):
     return sorted(found) + [("runtime", toolchain.lstrip("abcdefghijklmnopqrstuvwxyz"))]
 
 
-def problems(executables, observed, notices, texts, sources):
+def problems(executables, observed, notices, texts, sources, extracts):
     """What is wrong with an archive's notices, as a list of sentences.
 
     observed: (executable, component, version) rows; notices: (component, version, licence, origin,
     place) rows; texts: the places that hold a licence text; sources: the components whose
-    source the archive holds."""
+    source the archive holds; extracts: those whose NOTICES-IN-SOURCE.txt has a notice in it."""
     found = []
     for exe in executables:
         if not any(row[0] == exe for row in observed):
@@ -235,6 +345,8 @@ def problems(executables, observed, notices, texts, sources):
     owed = {c for e, c, _ in observed if (e in COPYLEFT and c not in RUNTIME_EXCEPTION) or c in SOURCE_ALWAYS}
     for c in sorted(owed - set(sources)):
         found.append("%s needs its source in licenses/sources and has none" % c)
+    for c in sorted(set(sources) - set(extracts) - set(WITHOUT_NOTICE)):
+        found.append("the source of %s is there, and no notice of it in licenses/%s/%s" % (c, c, EXTRACT))
     return found
 
 
@@ -260,8 +372,49 @@ def read_archive(root):
     notices = rows(os.path.join(lic, "COMPONENTS.tsv"), 5)
     texts = {n[4] for n in notices if n[4] and holds_text(os.path.join(lic, n[4]))}
     src = os.path.join(lic, "sources")
-    sources = {d for d in (os.listdir(src) if os.path.isdir(src) else ()) if holds_text(os.path.join(src, d))}
-    return rows(os.path.join(lic, "OBSERVED.tsv"), 3), notices, texts, sources
+    sources = {d for d in (os.listdir(src) if os.path.isdir(src) else ()) if holds_text(os.path.join(src, d)) and d != "build-scripts"}
+    extracts = set()
+    for c in sources:
+        place = os.path.join(lic, c, EXTRACT)
+        if os.path.isfile(place):
+            with open(place, encoding="utf-8") as f:
+                if "\n====" in f.read():
+                    extracts.add(c)
+    return rows(os.path.join(lic, "OBSERVED.tsv"), 3), notices, texts, sources, extracts
+
+
+def source_files(places):
+    """(name, text) of the C, assembly, header and description files in directories, archives and single files,
+    without tests, manuals and what belongs to a build system."""
+    apart = re.compile(r"(^|/)(tests?|testsuite|docs?|man|specs|demos?|examples?|benchmarks?|m4|tune|msvc_build)/")
+    for place in places:
+        if tarfile.is_tarfile(place):
+            with tarfile.open(place) as t:
+                for m in sorted((m for m in t if m.isfile()), key=lambda m: m.name):
+                    name = m.name.partition("/")[2] or m.name
+                    if re.search(r"\.(c|h|h\.in|S|s|asm|xml)$", name) and not apart.search(name):
+                        yield name, decoded(t.extractfile(m).read())
+        elif re.search(r"\.(c|h|S|s|asm|xml)$", place):
+            with open(place, "rb") as f:
+                yield os.path.basename(place), decoded(f.read())
+
+
+def decoded(data):
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
+def tree(directory):
+    """{file name: [text, ...]} of the C and assembly files below a directory."""
+    found = {}
+    for d, _, names in os.walk(directory):
+        for name in names:
+            if name.endswith((".c", ".S", ".s")):
+                with open(os.path.join(d, name), "rb") as f:
+                    found.setdefault(name, []).append(decoded(f.read()))
+    return found
 
 
 def main():
@@ -279,6 +432,16 @@ def main():
     p = sub.add_parser("observe-inner")
     for name in ("--executable", "--map", "--reviewed", "--platform"):
         p.add_argument(name, required=True)
+    p = sub.add_parser("sources")
+    for name in ("--executable", "--map", "--owners", "--trees", "--reviewed"):
+        p.add_argument(name, required=True)
+    p = sub.add_parser("statement")
+    p.add_argument("--file", required=True)
+    p.add_argument("--word", required=True)
+    p = sub.add_parser("extract")
+    for name in ("--name", "--authority", "--output"):
+        p.add_argument(name, required=True)
+    p.add_argument("source", nargs="+")
     p = sub.add_parser("observe-upstream")
     p.add_argument("--executable", required=True)
     p.add_argument("binary")
@@ -298,15 +461,32 @@ def main():
             for row in description_owners(log, a.build, rows(a.packages, 3), {r[0]: r[1] for r in rows(a.reviewed, 2)}, a.version):
                 print("%s\t%s\t%s" % row)
             return 0
-        if a.command in ("observe-map", "observe-inner"):
+        if a.command == "statement":
+            with open(a.file, "rb") as f:
+                sys.stdout.write(statement(decoded(f.read()), os.path.basename(a.file), a.word))
+            return 0
+        if a.command == "extract":
+            os.makedirs(os.path.dirname(a.output), exist_ok=True)
+            with open(a.output, "w", encoding="utf-8") as f:
+                f.write(extract(a.name, a.authority, source_files(a.source)))
+            return 0
+        if a.command in ("observe-map", "observe-inner", "sources"):
             with open(a.map, encoding="utf-8", errors="surrogateescape") as f:
                 text = f.read()
+        if a.command in ("observe-map", "sources"):
+            owners = [(os.path.realpath(p) + ("/" if p.endswith("/") else ""), c, v) for p, c, v in rows(a.owners, 3)]
+        if a.command == "sources":
+            members = {(os.path.realpath(f), m) for f, m in linked_members(text, a.executable) if m}
+            trees = {c: tree(d) for c, d in rows(a.trees, 2)}
+            found = made_elsewhere(members, owners, trees, {(r[0], o) for r in rows(a.reviewed, 2) for o in r[1].split()})
+            for line in found:
+                print("components: " + line, file=sys.stderr)
+            return 1 if found else 0
         if a.command == "observe-inner":
             pairs = sorted(inner_works(linked_members(text, a.executable, removed=False), linked_symbols(text),
                                        rows(a.reviewed, 6), a.platform))
         elif a.command == "observe-map":
             linked = [os.path.realpath(p) for p in linked_files(text, a.executable, a.directory)]
-            owners = [(os.path.realpath(p) + ("/" if p.endswith("/") else ""), c, v) for p, c, v in rows(a.owners, 3)]
             pairs = {owner_of(p, owners) for p in linked}
             pairs |= {(c, v) for prefix, c, v in a.symbol if re.search(r"\s" + re.escape(prefix), text)}
             pairs = sorted(x for x in pairs if x[0] != "-")
