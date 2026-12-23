@@ -63,7 +63,8 @@ the build scripts carry them out. All of it is an engineering reading of the lic
    - The build detects what the linker's maps, the compilers' records and the generators' logs show. It ends when
      nothing owns a file that was linked, when an observed project has no notice or a notice names something that is
      not inside, when a source that is owed is missing, and when an object of a library in the clipboard tools was
-     made from something that the library's own source does not have and no entry says from what.
+     made from something that the library's own source does not have and no entry says from what. That last check goes
+     by the names of files and needs the source of every such library.
    - Works of other projects inside what is compiled here were found by reading. That is the program with GHC's
      libraries, xclip, wl-clipboard, libXau and libXt. `pins.sh` lists them (`INNER_WORKS`,
      `WL_CLIPBOARD_DESCRIPTIONS`) and has a pin for each of the five sources; the build ends when one changes without

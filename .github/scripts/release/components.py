@@ -8,7 +8,7 @@ and where needed its source, in the archive.
   python3 components.py observe-inner --executable NAME --map FILE --reviewed FILE --platform PLATFORM
                                                                                 >> OBSERVED.tsv
   python3 components.py sources --executable NAME --map FILE --owners FILE --trees FILE --reviewed FILE
-  python3 components.py statement --file FILE --word WORD                       >> LICENSE
+  python3 components.py statement --file FILE WORD...                           >> LICENSE
   python3 components.py extract --name NAME --authority TEXT --output FILE SOURCE...
   python3 components.py observe-upstream --executable NAME BINARY               >> OBSERVED.tsv
   python3 components.py check --root ARCHIVE_ROOT --os macos|linux
@@ -188,16 +188,23 @@ def inner_works(members, symbols, reviewed, platform):
 
 def made_elsewhere(members, owners, trees, reviewed):
     """The objects of libraries that were made from something which the library's own source does not have, and
-    that no entry explains, as a list of sentences.
+    that no entry explains, as a list of sentences; and every library whose source is not at hand, since its
+    objects cannot be looked at. The executable's own code and the compiler's runtime library are left out.
 
     members: linked_members(); owners: as in owner_of; trees: component -> {file name: [text of each .c file of
-    that name]}, for every component whose source is at hand; reviewed: {(library, object)}, with the library as
+    that name]}; reviewed: {(library, object)}, with the library as
     the name of its archive."""
     found = []
     for path, member in sorted(m for m in members if m[1]):
         component, _ = owner_of(path, owners)
         library, name = os.path.basename(path)[:-len(".a")], object_name(member)
-        if component not in trees or (library, name) in reviewed:
+        if component == "-" or component in RUNTIME_EXCEPTION:
+            continue
+        if component not in trees:
+            unseen = "the source of %s is not at hand, so nobody looked at what %s was made from" % (component, library)
+            found += [unseen] if unseen not in found else []
+            continue
+        if (library, name) in reviewed:
             continue
         files = trees[component]
         texts = [t for end in (".c", ".S", ".s") for t in files.get(name + end, ())]
@@ -225,12 +232,16 @@ def comments(text, name):
     return [re.sub(r"^\n+|\n+$", "", "\n".join(b)) for b in lines]
 
 
-def statement(text, name, word):
-    """The first paragraph of the first comment that has this word in it."""
-    for comment in comments(text, name):
-        if word in comment:
-            return comment.partition("\n\n")[0] + "\n"
-    raise ValueError("no comment in %s has %r in it" % (name, word))
+def statement(text, name, words):
+    """What a file says of itself: the first paragraph of the first comment that has the first of the words in it,
+    and for each further word the first comment with it, whole."""
+    parts = []
+    for word in words:
+        comment = next((c for c in comments(text, name) if word in c), None)
+        if comment is None:
+            raise ValueError("no comment in %s has %r in it" % (name, word))
+        parts.append(comment if parts else comment.partition("\n\n")[0])
+    return "\n\n".join(parts) + "\n"
 
 
 def notices_in(files):
@@ -437,7 +448,7 @@ def main():
         p.add_argument(name, required=True)
     p = sub.add_parser("statement")
     p.add_argument("--file", required=True)
-    p.add_argument("--word", required=True)
+    p.add_argument("words", nargs="+")
     p = sub.add_parser("extract")
     for name in ("--name", "--authority", "--output"):
         p.add_argument(name, required=True)
@@ -463,7 +474,7 @@ def main():
             return 0
         if a.command == "statement":
             with open(a.file, "rb") as f:
-                sys.stdout.write(statement(decoded(f.read()), os.path.basename(a.file), a.word))
+                sys.stdout.write(statement(decoded(f.read()), os.path.basename(a.file), a.words))
             return 0
         if a.command == "extract":
             os.makedirs(os.path.dirname(a.output), exist_ok=True)

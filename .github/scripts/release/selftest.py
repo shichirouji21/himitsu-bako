@@ -181,12 +181,15 @@ control("an object that Apple's linker removed again is not linked",
 TREE = {"one.c": ["int one;"], "two.c": ['#include "three.c"\n  #  include <X11/other/transport.c>\n'], "three.c": [""], "four.S": [""]}
 
 
-def elsewhere(*members, reviewed=()):
-    owners = [("/usr/lib/libq.a", "q", "1"), ("/usr/lib/libgcc.a", "libgcc", "1")]
-    return C.made_elsewhere({("/usr/lib/libq.a", m) for m in members} | {("/usr/lib/libgcc.a", "x.o")}, owners, {"q": TREE}, set(reviewed))
+def elsewhere(*members, reviewed=(), trees=(("q", TREE),)):
+    owners = [("/usr/lib/libq.a", "q", "1"), ("/usr/lib/libgcc.a", "libgcc", "1"), ("/b/libown.a", "-", "-")]
+    others = {("/usr/lib/libgcc.a", "x.o"), ("/b/libown.a", "y.o")}
+    return C.made_elsewhere({("/usr/lib/libq.a", m) for m in members} | others, owners, dict(trees), set(reviewed))
 
 
-control("objects whose source is there, and a library whose source is not at hand", elsewhere("one.o", "libq_la-four.o", "") == [])
+control("objects whose source is there, beside the runtime library and the tool's own code", elsewhere("one.o", "libq_la-four.o", "") == [])
+control("a library whose source is not at hand", elsewhere("one.o", "gen.lo", reviewed=[("libq", "gen")], trees=())
+        == ["the source of q is not at hand, so nobody looked at what libq was made from"], repr(elsewhere("one.o", trees=())))
 control("an object without a source file", elsewhere("gen.lo") == ["gen.lo of libq has no source file in the source of q"])
 control("an object that includes a code file of another project",
         elsewhere("two.c.o") == ["two.c.o of libq includes X11/other/transport.c, which the source of q does not have"], repr(elsewhere("two.c.o")))
@@ -205,8 +208,10 @@ control("the extract says what it is, and names the authority",
         all(w in C.extract("q", "in licenses/sources/q", FILES) for w in ("extract by search", "does not claim to be complete", "in licenses/sources/q", "Planted Holder")))
 control("a source without a notice says so", "No such comment was found." in C.extract("q", "there", [("d.h", "int d;")]))
 control("what a file says of itself, up to the first empty line",
-        C.statement("/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */", "x.c", "Somebody") == "A thing by Somebody.\nFree.\n")
-refuses("a file that does not say it", lambda: C.statement("/* first */", "x.c", "Somebody"), "no comment in x.c has 'Somebody' in it")
+        C.statement("/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */", "x.c", ["Somebody"]) == "A thing by Somebody.\nFree.\n")
+control("the same with a second comment, whole",
+        C.statement("/* By Somebody.\n\n More. */ int x; /* Terms.\n\n All of them. */", "x.c", ["Somebody", "Terms"]) == "By Somebody.\n\nTerms.\n\nAll of them.\n")
+refuses("a file that does not say it", lambda: C.statement("/* first */", "x.c", ["Somebody"]), "no comment in x.c has 'Somebody' in it")
 
 
 def shell(script, *args):

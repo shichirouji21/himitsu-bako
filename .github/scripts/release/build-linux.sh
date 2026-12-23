@@ -281,7 +281,8 @@ while IFS=$'\t' read -r -u 3 library component version; do
   [[ $from != package ]] || continue
   file=$(find "$work/recipes" -name "${from%%~*}" | head -n 1)
   mkdir -p "$lic/$component" "$lic/sources/$component"
-  python3 "$here/components.py" statement --file "$file" --word "${from#*~}" > "$lic/$component/LICENSE" || die "$component: no statement in $file"
+  IFS='~' read -r -a words <<< "${from#*~}"
+  python3 "$here/components.py" statement --file "$file" "${words[@]}" > "$lic/$component/LICENSE" || die "$component: no statement in $file"
   cp "$file" "$lic/sources/$component/"
   notice "$component" "$version" "$licence" "$what (${from%%~*}); the text is the statement in that file, which is in licenses/sources/$component" "$component"
 done 3< <(cut -f1,5,6 "$work/library-works.tsv")
@@ -295,7 +296,7 @@ for exe in xclip wl-copy wl-paste; do
   directory=$wl_build
   [[ $exe != xclip ]] || directory=$work/build/xclip
   python3 "$here/components.py" sources --executable "$exe" --map "$maps/$exe.map" --owners "$work/owners.tsv" --trees "$work/trees.tsv" \
-    --reviewed <(library_works | awk -F'|' -v OFS='\t' '{ print $1, $2 }') || die "an object in $exe was made from something that is in no source"
+    --reviewed <(library_works | awk -F'|' -v OFS='\t' '{ print $1, $2 }') || die "cannot tell what every object of the libraries in $exe was made from"
 done
 
 # The scripts that built the GPL tools belong to their source.

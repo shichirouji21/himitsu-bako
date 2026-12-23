@@ -186,7 +186,8 @@ libHSbytestring|symbol:DataziByteStringziBuilderziRealFloat|none||ryu|-|not read
 # library's own source does not have, and no entry here names it.
 # Each line: archive | objects | component | where it is from | licence | what it is.
 # Where from: "package", an Alpine package that is installed for the build, with its own notice and source;
-# "FILE~WORD", a file of the library's source, and a word of the comment in it that serves as the text.
+# "FILE~WORD", a file of the library's source, and a word of the comment in it whose first paragraph serves as the
+# text. The comments that have the words after a further "~" are added whole.
 # Component "-": the library made the object from its own source, which is no C file.
 LIBRARY_WORKS='
 libICE|icetrans|xtrans|package||the code for connections in libICE
@@ -194,7 +195,7 @@ libX11|xim_trans|xtrans|package||the code for connections in libX11
 libX11|KeysymStr StrKeysym|xorgproto|package||the names of the keys in libX11, a table made from keysymdef.h
 libxcb|xproto bigreq xc_misc|xcb-proto|package||the functions for the X protocol in libxcb, generated from its descriptions
 libffi|closures|dlmalloc|dlmalloc.c~Doug Lea|public domain|the memory allocator of Doug Lea in libffi
-libXdmcp|Wraphelp|des-eay|Wraphelp.c~eay|none named in the file|DES routines written by eay@psych.psy.uq.oz.au, in a version derived from OpenBSD, in libXdmcp, whose own licence is in licenses/libxdmcp
+libXdmcp|Wraphelp|des-eay|Wraphelp.c~eay~Export Requirements|none named in the file|DES routines written by eay@psych.psy.uq.oz.au, in a version derived from OpenBSD: the DES code of the X authorization XDM-AUTHORIZATION-1 in libXdmcp, whose own licence is in licenses/libxdmcp. The X.org Foundation gives the file out in libXdmcp with a notice on the export and import of cryptography, which is in the text
 libXt|StringDefs|-|||
 libwayland-client|meson-generated_.._wayland-protocol|-|||
 '
