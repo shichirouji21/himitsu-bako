@@ -1,7 +1,5 @@
 # Installation and dependencies
 
-Detailed installation, build, and runtime requirements for Himitsu Bako.
-
 ## Install
 
 ### mise (imperative)

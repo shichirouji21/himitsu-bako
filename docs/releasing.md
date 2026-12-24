@@ -3,8 +3,8 @@
 How a maintainer turns a commit on `master` into a published release with its three archives. How the archives are
 built and checked is in [the packaging notes](../.github/scripts/release/README.md).
 
-Nothing is public until step 6 but the tag, and until then every step can be repeated. After it the files of the release are
-final: nothing is replaced or removed.
+Until step 6 only the tag is public, and steps 2 to 5 can be repeated. After it the files of the release are final: nothing is
+replaced or removed.
 
 ## Before
 
@@ -31,13 +31,12 @@ REPO=shichirouji21/himitsu-bako &&
 
 Put `tested.tsv` into that directory.
 
-Each block below is one chain: it stops at the first command that fails, and what comes after it is then not said. A block that
-stopped has not done its step.
+Each block below stops at the first command that fails. A block that stopped has not done its step.
 
 ## 1. Check the commit and tag it
 
-This prints the same commit twice, and that commit is the accepted one; then that the version is the same everywhere and that
-every control holds; and at the end that the tag is free.
+This prints the same commit twice, which must be the accepted one. Then it says that the version is the same everywhere, that
+no control failed, and last that the tag is free.
 
 ```bash
 git fetch origin && git rev-parse HEAD origin/master &&
@@ -77,8 +76,9 @@ rm -f "$KEEP/run" &&
 ```
 
 This starts the run and prints its number, which GitHub returns to `gh` (tried with 2.108.0). If it prints no number,
-check on the repository's Actions page whether the run has started; if it has, write the number at the end of its address into
-the file `run` in `KEEP` and start with the first block of this page again. Do not take the number from `gh run list`: for some seconds the newest run there is still the one before.
+check on the repository's Actions page whether the run has started. If it has, write the number at the end of its address into
+the file `run` in `KEEP` and start with the first block of this page again. Do not take the number from `gh run list`: for some
+seconds the newest run there is still the one before.
 
 It takes 30 to 45 minutes. The run finds the draft first, builds and verifies the three archives, attaches them with
 `SHA256SUMS`, downloads them again and compares. Wait for it:
@@ -87,13 +87,13 @@ It takes 30 to 45 minutes. The run finds the draft first, builds and verifies th
 gh run watch "${RUN:?no run}" -R "$REPO" --exit-status
 ```
 
-If the watching breaks off, for example with a network error, start it again; the run goes on without it. What counts is the result
-that GitHub shows for the run, not how the watching ended.
+If this command breaks off, for example with a network error, start it again; the run goes on without it. What counts is the
+result that GitHub shows for the run.
 
 ## 4. Compare what was built with what was tested
 
-What the run built and what it found out about the notices, from the run itself. The files of a run lie in a directory with its
-number, so those of another run are never looked at:
+This downloads what the run built and what it found out about the notices. The files of each run lie in a directory with its
+number, so they cannot be mixed up with another run's:
 
 ```bash
 mkdir "$KEEP/${RUN:?no run}" &&
@@ -104,10 +104,10 @@ mkdir "$KEEP/${RUN:?no run}" &&
   python3 .github/scripts/release/release.py tested --tag "$TAG" --bundle "$KEEP/$RUN/bundle" --tested "$KEEP/tested.tsv"
 ```
 
-When it says that the directory exists, this run was looked at before. Rename the directory to do it again.
+If it says that the directory exists, you have looked at this run before. Rename the directory to do it again.
 
 The first check says `OK` three times. The second says that the notices of these three archives were compared with their
-projects' own sources without a fault, that every planted fault was found, and that all these receipts are of these archives.
+projects' own sources without a fault and that every planted fault was found. It accepts only receipts of these archives.
 
 The third says that each program is one that was tested and that Alpine's packages have the versions of the accepted archives.
 An archive's own checksum always differs from the candidate's, because it names another run. The program's does not have to: the
@@ -168,8 +168,8 @@ On each of the three platforms this downloads the archive without credentials by
 
 By default mise offers a release to a command without a version only 24 hours after its publication. For a younger
 release the run lifts that limit for this one command and says `NOT AS WRITTEN` in its log: it shows which release and which
-archive mise takes, not that the README's command works as a reader types it. That check is still owed. A day after step 6,
-dispatch the same verification again; its log then says how old the release is and has no `NOT AS WRITTEN`.
+archive mise takes, not that the README's command works as a reader types it. To check that, dispatch the same verification
+again a day after step 6. Its log then says how old the release is and has no `NOT AS WRITTEN`.
 
 ## When a step fails
 
@@ -192,7 +192,7 @@ Before step 6 the draft stays unpublished, and what to do depends on why the run
   archive has. When the archive is wrong, or the record, the correction is a new version.
 - **The workflow or its scripts have a defect.** Correct them on `master`, update the clone, empty the draft, and dispatch step 3
   again. The tag stays: the source comes from the tag, the scripts from `master`. The new run has a number and a directory of its
-  own, and steps 4 and 5 are done again for it.
+  own; do steps 4 and 5 again for it.
 - **A test fails, or something in the tagged tree is wrong.** Do not run it again to get a pass. The tag cannot be
   corrected from `master`: leave this version unpublished and release the correction under the next number.
 - **The release is given up.** The README's badge, the installation guide, its section on Intel Macs and the changelog speak of

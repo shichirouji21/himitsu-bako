@@ -1,7 +1,5 @@
 # Security and limitations
 
-Clipboard behavior, secret recovery, and known safety limitations.
-
 ## Auto-clear
 
 After a reveal, `himitsu-bako` starts a background cleaner and prints `Clipboard will be cleared in 30s.` Override the delay with `--timeout=N` (seconds), or pass `--timeout=0` to disable auto-clear.

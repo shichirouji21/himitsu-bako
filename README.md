@@ -13,10 +13,10 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 
 ## ✨ Why Himitsu Bako?
 
-- **Encrypted by default** — keep text secrets encrypted on disk using `age`.
-- **Clipboard-first workflow** — save or reveal a secret without opening an editor.
-- **Quick retrieval** — search interactively with `fzf` or reveal a secret by name.
-- **Automatic cleanup** — clear a revealed secret after a configurable delay when the clipboard is unchanged.
+- **Encrypted by default:** text secrets are encrypted on disk with `age`.
+- **Clipboard-first workflow:** save or reveal a secret without opening an editor.
+- **Quick retrieval:** search interactively with `fzf` or reveal a secret by name.
+- **Automatic cleanup:** a revealed secret is cleared after a configurable delay if the clipboard is unchanged.
 
 ## ⚙️ Tech Stack
 
@@ -26,16 +26,16 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 
 ## 🔗 Dependencies
 
-- **`age` and `age-keygen`** — encryption, decryption, and identity creation.
-- **`fzf`** — interactive selection; not needed for exact-name reveal.
-- **Clipboard tools** — built-in `pbcopy` / `pbpaste` on macOS; `wl-clipboard` or `xclip` / `xsel` on Linux.
+- **`age` and `age-keygen`:** encryption, decryption, and identity creation.
+- **`fzf`:** interactive selection; not needed for exact-name reveal.
+- **Clipboard tools:** built-in `pbcopy` / `pbpaste` on macOS; `wl-clipboard` or `xclip` / `xsel` on Linux.
 
 The release archives (which mise installs) and the Nix package bundle the external tools. See [installation details](docs/installation.md) for other setups.
 
 ## 🖥️ Supported Platforms
 
-- **macOS** — Apple Silicon (ARM64).
-- **Linux** — ARM64 and x86-64.
+- **macOS:** Apple Silicon (ARM64)
+- **Linux:** ARM64 and x86-64
 
 Version 2.0.2 is the last one with an archive for Intel Macs; see [installation details](docs/installation.md#intel-macs).
 
@@ -47,7 +47,7 @@ Version 2.0.2 is the last one with an archive for Intel Macs; see [installation 
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-mise 2026.1.9 or later is needed; an older one fails to extract the archive. This release has an archive for each platform above; to install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
+You need mise 2026.1.9 or later; an older one fails to extract the archive. This release has an archive for each platform above. To install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
 
 ### Declarative (Nix)
 
@@ -89,14 +89,14 @@ himitsu-bako -d            # delete a secret
 
 ## 📚 Documentation
 
-- [Installation and dependencies](docs/installation.md) — release archives, Nix options, development commands, runtime requirements.
-- [Command reference](docs/usage.md) — complete workflows, flags, and version information.
-- [Storage and encryption](docs/storage-and-encryption.md) — store location, identity, encrypted files.
-- [Security and limitations](docs/security-and-limitations.md) — backups, clipboard cleanup, and caveats.
-- [Compatibility contract](docs/contract.md) — preserved behavior and intentional differences from 1.1.0.
-- [Maintainer notes](docs/maintainer.md) — architecture, trade-offs, and automated checks.
-- [Manual smoke checklist](docs/smoke-checklist.md) — real-desktop verification procedure.
-- [Changelog](CHANGELOG.md) — releases, upgrades, and rollback notes.
+- [Installation and dependencies](docs/installation.md): release archives, Nix options, development commands, runtime requirements.
+- [Command reference](docs/usage.md): complete workflows, flags, and version information.
+- [Storage and encryption](docs/storage-and-encryption.md): store location, identity, encrypted files.
+- [Security and limitations](docs/security-and-limitations.md): backups, clipboard cleanup, and caveats.
+- [Compatibility contract](docs/contract.md): preserved behavior and intentional differences from 1.1.0.
+- [Maintainer notes](docs/maintainer.md): architecture, trade-offs, and automated checks.
+- [Manual smoke checklist](docs/smoke-checklist.md): real-desktop verification procedure.
+- [Changelog](CHANGELOG.md): releases, upgrades, and rollback notes.
 
 ## ⚖️ License
 

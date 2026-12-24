@@ -1,7 +1,5 @@
 # Storage and encryption
 
-How Himitsu Bako locates its store, manages its identity, and represents encrypted secrets.
-
 ## Storage
 
 By default the tool stores data in:
