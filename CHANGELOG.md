@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+## 2.0.3
+
+* Fixed: licence notices in the release archives. In 2.0.2 the notices of 16 of GHC's libraries (`bytestring`, `containers`, `time` and others) held the text of the compiler's licence instead of the library's own, and `time` was named BSD-3-Clause where it is BSD-2-Clause.
+* macOS on Intel is retired. From this version on there is no release archive for it, and the flake has no output for `x86_64-darwin`; the package's metadata does not list it either. 2.0.2 is the last release with an archive for Intel Macs. It stays available as it is, with the notices described above, and is not supported. `docs/installation.md` says what to do on an Intel Mac.
+* `src/HimitsuBako/Core/Bech32.hs` now carries the MIT notice of age's bech32 package, from which it is derived.
+* Unchanged: the command line, the messages and the store format are those of 2.0.2. Upgrading or rolling back is installing the other version.
+
 ## 2.0.2
 
 * Release archives: this and later releases carry one archive for each supported platform (macOS on Apple silicon and Intel, Linux on ARM64 and x86-64) with `SHA256SUMS`. An archive needs nothing else installed: it brings `age`, `age-keygen` and `fzf`, and on Linux `wl-clipboard` and `xclip`. `mise use -g github:shichirouji21/himitsu-bako` installs it; `docs/installation.md` has the commands for installing by hand, what was tested and the limits. Earlier releases have no such archives.

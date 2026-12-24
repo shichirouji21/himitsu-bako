@@ -10,10 +10,10 @@ Detailed installation, build, and runtime requirements for Himitsu Bako.
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-Releases from v2.0.2 on carry an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`. By default mise offers a release only 24 hours after its publication (seen with mise 2026.12.14). To have it at once, or to stay on it, name the version:
+Every release has an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`. By default mise offers a release only 24 hours after its publication (seen with mise 2026.12.14). To have it at once, or to stay on it, name the version:
 
 ```bash
-mise use -g github:shichirouji21/himitsu-bako@2.0.2
+mise use -g github:shichirouji21/himitsu-bako@2.0.3
 ```
 
 ### Release archive (by hand)
@@ -21,24 +21,27 @@ mise use -g github:shichirouji21/himitsu-bako@2.0.2
 This downloads the archive for your machine from the [releases](https://github.com/shichirouji21/himitsu-bako/releases), checks it against the release's checksums and unpacks it into a directory of its own:
 
 ```bash
-version=2.0.2
-os=$(uname -s | sed 's/Darwin/macos/;s/Linux/linux/')
-arch=$(uname -m | sed 's/aarch64/arm64/;s/x86_64/x64/')
-archive=himitsu-bako-v$version-$os-$arch.tar.gz
+version=2.0.3
+platform=$(uname -sm | sed -n 's/^Darwin arm64$/macos-arm64/p;s/^Linux aarch64$/linux-arm64/p;s/^Linux x86_64$/linux-x64/p')
+[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2> /dev/null)" != 1 ] || platform=macos-arm64
+archive=himitsu-bako-v$version-$platform.tar.gz
 release=https://github.com/shichirouji21/himitsu-bako/releases/download/v$version
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-curl -fLO "$release/$archive" && curl -fLO "$release/SHA256SUMS" &&
+[ -n "$platform" ] || echo "himitsu-bako $version has no archive for this machine: $(uname -sm)"
+[ -n "$platform" ] && curl -fLO "$release/$archive" && curl -fLO "$release/SHA256SUMS" &&
   grep " $archive\$" SHA256SUMS | sha256 -c - &&
   mkdir -p ~/.local/opt/himitsu-bako-$version &&
   tar -xzf "$archive" -C ~/.local/opt/himitsu-bako-$version &&
   ~/.local/opt/himitsu-bako-$version/bin/himitsu-bako --version
 ```
 
+On a machine without an archive the commands say so and download nothing. In a shell that runs under Rosetta on Apple silicon, which calls itself `x86_64`, they take the archive for Apple silicon.
+
 To have it on your `PATH`, link it into a directory that is, for example:
 
 ```bash
 mkdir -p ~/.local/bin
-ln -sf ~/.local/opt/himitsu-bako-2.0.2/bin/himitsu-bako ~/.local/bin/himitsu-bako
+ln -sf ~/.local/opt/himitsu-bako-2.0.3/bin/himitsu-bako ~/.local/bin/himitsu-bako
 ```
 
 ### What a release archive holds
@@ -47,13 +50,19 @@ The archives bring the program, `age`, `age-keygen` and `fzf`, and on Linux also
 
 | Platform | Tested on every release | Declared, not tested |
 | --- | --- | --- |
-| macOS, Apple Silicon and Intel | macOS 15 | macOS 12 to 14: the executables are built for 12 or later |
+| macOS, Apple Silicon | macOS 15 | macOS 12 to 14: the executables are built for 12 or later |
 | Linux, ARM64 and x86-64 | Ubuntu 24.04 with X11 and Wayland; without a clipboard also Alpine 3.23, Debian 10 and Ubuntu 16.04 | other distributions: the executables are static and need no C library of the system |
 
 - The archive can be unpacked anywhere, moved, and reached through symbolic links, with one exception: a directory whose path contains `:` is refused, because `PATH` cannot express it.
 - The macOS executables are not notarized. Downloads with `curl` and with mise, as above, are tested on every release. A browser marks its downloads as quarantined, and macOS may then refuse to run them; that route is not tested.
 - On Linux the program in the archive is linked against musl, which words some system errors differently: `symbolic link loop`, for example, where the Nix package says `too many levels of symbolic links`. The program's own text before that is the same.
 - On Linux you need a running X11 or Wayland session, and `wl-copy` runs the system's `cat`.
+
+### Intel Macs
+
+Intel Macs are not supported from version 2.0.3 on: there is no archive for them, and the flake has no package for `x86_64-darwin`. Version 2.0.2 is the last release with an archive for Intel Macs. It stays on its [release page](https://github.com/shichirouji21/himitsu-bako/releases/tag/v2.0.2) as it is and gets no corrections. Some licence notices in the archives of 2.0.2 are wrong: for most of the Haskell libraries they give the text of the compiler's licence. The stores of 2.0.2 and later versions are the same.
+
+With mise, name version 2.0.2 on an Intel Mac, also before `mise upgrade`: `mise use -g github:shichirouji21/himitsu-bako@2.0.2`. Without a version, mise from 2026.1.3 on finds no archive of a later release for the machine and says so; an older mise takes the one for Apple silicon, which an Intel Mac cannot run.
 
 ### Nix
 

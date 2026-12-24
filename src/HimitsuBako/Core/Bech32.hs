@@ -1,3 +1,28 @@
+-- This module is derived from internal/bech32/bech32.go of age, at commit
+-- b8564adb6d58329b8a3e267360ca2b0abc4efe1d of https://github.com/FiloSottile/age
+-- (age 1.3.1), which carries this notice:
+--
+-- Copyright (c) 2017 Takatoshi Nakagawa
+-- Copyright (c) 2019 The age Authors
+--
+-- Permission is hereby granted, free of charge, to any person obtaining a copy
+-- of this software and associated documentation files (the "Software"), to deal
+-- in the Software without restriction, including without limitation the rights
+-- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-- copies of the Software, and to permit persons to whom the Software is
+-- furnished to do so, subject to the following conditions:
+--
+-- The above copyright notice and this permission notice shall be included in
+-- all copies or substantial portions of the Software.
+--
+-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+-- THE SOFTWARE.
+
 -- | Bech32 decoding (BIP 173), as age's own bech32 package uses it for keys.
 -- An encoding, not cryptography: it lets the port check an identity line
 -- before any age process sees it (A2).

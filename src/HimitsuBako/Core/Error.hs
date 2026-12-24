@@ -140,7 +140,7 @@ usage prog =
     ]
 
 versionLine :: ByteString
-versionLine = BC.pack "himitsu-bako 2.0.2\n"
+versionLine = BC.pack "himitsu-bako 2.0.3\n"
 
 -- | The whole stderr text of an error, "Error: ...\n" included; a flag error
 -- carries the flag package's line and the usage before it.

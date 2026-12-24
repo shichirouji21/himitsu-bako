@@ -71,7 +71,7 @@ the build scripts carry them out. All of it is an engineering reading of the lic
      `WL_CLIPBOARD_DESCRIPTIONS`) and has a pin for each of the five sources; the build ends when one changes without
      a new reading, and when a listed work is linked where its entry does not say so. It was a search by words and
      reading, not a proof: code copied without a word about it is not found. In GHC's libraries, phrases of origin
-     ("taken from", "borrowed from") were searched only in the files of what 2.0.2 links.
+     ("taken from", "borrowed from") were searched only in the files of what is linked.
    - Works of other projects inside Alpine's libraries (`LIBRARY_WORKS`) were found by one search in December 2026:
      the source files of the linked objects, for phrases of origin and for code files included from elsewhere.
      Alpine's packages have no pin here, so a library can come in at a later version that nobody searched.
@@ -115,6 +115,7 @@ The checks are checked too: `selftest.py` plants faults that need no archive and
 | `archive.sh` | Packs a tree, unpacks an archive after checking it. |
 | `components.py`, `checks.py`, `e2e.py`, `verify-installed.sh`, `other-linux.sh`, `blackbox.sh`, `selftest.py`, `controls.sh` | The checks above. |
 | `documented.py` | Takes the commands under a heading out of a document. The verification of a release runs those under "Imperative (mise)" in the README, and under "mise (imperative)" and "Release archive (by hand)" in the installation guide. Every run first checks that the three are there. |
+| `version.py` | Fails before anything is built when a declaration of the version, a documented command or the changelog was forgotten, wherever it is. |
 | `test-bash.sh` | Builds the bash that the smoke checklist runs in on macOS. Not shipped. |
 | `release.py` | Finds the draft release, attaches the files, compares them after a new download. |
 | `lib.sh` | Downloads, notices. |

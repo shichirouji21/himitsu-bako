@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               himitsu-bako
-version:            2.0.2
+version:            2.0.3
 synopsis:           Encrypted clipboard-backed secret storage using age
 description:
   A small terminal helper that saves the clipboard as an age-encrypted secret

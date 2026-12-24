@@ -140,7 +140,7 @@ lands, files left after SIGKILL, and the others there).
   <cause>`, status 1. Both tools' stderr is captured and never passed through; `<cause>` may quote the tool's own
   error line. Other new failures use the same `Error: <text>` form and are listed in the ledger with their
   trigger.
-- **D10** Version `2.0.2` in `--version`, the Cabal file, the flake and the changelog.
+- **D10** Version `2.0.3` in `--version`, the Cabal file, the flake and the changelog.
 - **D11** The usage synopsis puts `[--timeout=N]` before the action or name, `Usage: himitsu-bako [--timeout=N]
   [-s|-d|-r|name]`, because the baseline's synopsis describes an order that fails. It shows the program's base
   name where the baseline shows argv[0]: GHC's standard call gives the base name, and the invoked path would need
@@ -369,7 +369,7 @@ for the product code, and E2 checks them mechanically:
   against code written to evade them, and there is no system-call trace on macOS.
 - **E8** Cleaner behaviour (INV-05, CL1–CL8): through the hidden entry with sub-second delays and end to end,
   including the instants t0, t1, t2 and t4 of a cleaner's start (CL6).
-- **E9** Build and packaging: the package builds, every output evaluates for the four systems, the runtime
+- **E9** Build and packaging: the package builds, every output evaluates for the three systems and none exists for `x86_64-darwin`, the runtime
   closure holds neither GHC nor Go, `flake.lock` is unchanged from 1.1.0's, and the wrapped binary answers
   `--help` and `--version` (`test/e9/run.sh`, `nix/class-i.nix`).
 - **E10** Clipboard paths with the real tools (D3, D15), in isolated Linux builds with a display server the test

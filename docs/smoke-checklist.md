@@ -24,10 +24,10 @@ HB="$PWD/result/bin/himitsu-bako"
 HB_SMOKE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hb-smoke.XXXXXX")"
 export SECRET_STORE_DIR="$HB_SMOKE_DIR/store"
 touch "$HB_SMOKE_DIR/started"
-"$HB" --version | grep -qx 'himitsu-bako 2.0.2' && echo 'OK: testing himitsu-bako 2.0.2' || echo 'STOP: this is not himitsu-bako 2.0.2'
+"$HB" --version | grep -qx 'himitsu-bako 2.0.3' && echo 'OK: testing himitsu-bako 2.0.3' || echo 'STOP: this is not himitsu-bako 2.0.3'
 ```
 
-Expected: `OK: testing himitsu-bako 2.0.2`. If it prints `STOP`, stop here: the binary under test is not 2.0.2
+Expected: `OK: testing himitsu-bako 2.0.3`. If it prints `STOP`, stop here: the binary under test is not 2.0.3
 (a `himitsu-bako` installed earlier is not used; only `./result` is). The throwaway directory is made in your
 temporary directory, `$TMPDIR` (on macOS a directory of your own under `/var/folders`), or `/tmp` when `TMPDIR` is
 not set; its name begins with `hb-smoke.`.

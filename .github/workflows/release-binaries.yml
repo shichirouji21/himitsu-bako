@@ -51,10 +51,6 @@ defaults:
 
 env:
   CLI_NAME: himitsu-bako
-  # The sections of the README and of the installation guide whose commands the verification of a release runs.
-  README_MISE: "### Imperative (mise)"
-  GUIDE_MISE: "### mise (imperative)"
-  GUIDE_BY_HAND: "### Release archive (by hand)"
 
 jobs:
   preflight:
@@ -85,10 +81,9 @@ jobs:
         run: |
           # verify-published runs what stands under these headings, after the release is public. A heading
           # that was renamed, or has no commands any more, must fail here.
-          documented() { python3 tooling/.github/scripts/release/documented.py "tooling/$1" "$2"; }
-          documented README.md "$README_MISE"
-          documented docs/installation.md "$GUIDE_MISE"
-          documented docs/installation.md "$GUIDE_BY_HAND"
+          for section in readme-mise guide-mise guide-by-hand; do
+            python3 tooling/.github/scripts/release/documented.py tooling "$section"
+          done
       - name: Resolve what is built
         id: resolve
         env:
@@ -110,6 +105,8 @@ jobs:
           ref: ${{ steps.resolve.outputs.source_sha }}
           path: source
           persist-credentials: false
+      - name: Check that the source declares one version everywhere, the documented commands included
+        run: python3 -I -B tooling/.github/scripts/release/version.py source
       - name: Name the version the source declares
         id: identity
         env:
@@ -332,8 +329,7 @@ jobs:
       - name: Install by hand with the guide's own commands, without credentials, and verify
         run: |
           version=${RELEASE_TAG#v} home=$RUNNER_TEMP/by-hand
-          python3 tooling/.github/scripts/release/documented.py tooling/docs/installation.md "$GUIDE_BY_HAND" \
-            --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/by-hand.sh"
+          python3 tooling/.github/scripts/release/documented.py tooling guide-by-hand --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/by-hand.sh"
           cat "$RUNNER_TEMP/by-hand.sh"
           grep -qx "version=$version" "$RUNNER_TEMP/by-hand.sh" || { echo "The guide at this commit is not for $version"; exit 1; }
           mkdir -p "$home/downloads" && cd "$home/downloads"
@@ -352,8 +348,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           mise --version
-          documented() { python3 tooling/.github/scripts/release/documented.py "tooling/$1" "$2" --repo "$GITHUB_REPOSITORY"; }
-          { documented README.md "$README_MISE"; documented docs/installation.md "$GUIDE_MISE"; } | sort -ru > "$RUNNER_TEMP/mise-commands"
+          documented() { python3 tooling/.github/scripts/release/documented.py tooling "$1" --repo "$GITHUB_REPOSITORY"; }
+          { documented readme-mise; documented guide-mise; } | sort -ru > "$RUNNER_TEMP/mise-commands"
           cat "$RUNNER_TEMP/mise-commands"
           grep -q "@${RELEASE_TAG#v}\$" "$RUNNER_TEMP/mise-commands" || { echo "The guide at this commit is not for $RELEASE_TAG"; exit 1; }
           # mise offers a release to a command that names no version only when it is a day old (its

@@ -19,6 +19,7 @@ import documented as D  # noqa: E402
 import e2e as E  # noqa: E402
 import record as K  # noqa: E402
 import release as R  # noqa: E402
+import version as N  # noqa: E402
 
 failed = []
 
@@ -459,6 +460,51 @@ DOC = "# T\n## A\n```bash\none\n```\ntext\n### Sub\n```bash\n# two\n## three\n``
 control("a section's bash blocks, sub-sections included", D.commands(DOC, "## A") == ["one\n", "# two\n## three\n"], repr(D.commands(DOC, "## A")))
 refuses("a heading that is not there", lambda: D.commands(DOC, "## D"), "0 headings")
 refuses("a section without commands", lambda: D.commands(DOC, "## C"), "no commands")
+
+# ---------------------------------------------------------------- one version everywhere
+
+TREE_NOW = N.read(os.path.join(HERE, "../../.."))
+VERSION, BEFORE = N.headings(TREE_NOW["CHANGELOG.md"])[:2]
+control("this tree declares one version everywhere", N.faults(TREE_NOW) == [], "; ".join(N.faults(TREE_NOW))[:300])
+
+
+def with_line(path, line):
+    return dict(TREE_NOW, **{path: TREE_NOW.get(path, "") + line + "\n"})
+
+
+for path in ("docs/usage.md", "src/HimitsuBako/Core/Args.hs", "a/new/file.txt", "docs/installation.md"):
+    got = N.faults(with_line(path, "himitsu-bako %s" % BEFORE))
+    control("the version before in a place that nobody listed: " + path, len(got) == 1 and got[0].startswith(path + ":") and "still says" in got[0], "; ".join(got)[:160])
+control("a longer number that only contains it", N.faults(with_line("docs/usage.md", "1%s and %s1" % (BEFORE, BEFORE))) == [])
+for path in sorted({d[0] for d in N.DECLARED[1:]}):
+    got = N.faults(dict(TREE_NOW, **{path: TREE_NOW[path].replace(VERSION, "9.9.9", 1)}))
+    control("another version declared in " + path, any(g.startswith(path) for g in got), "; ".join(got)[:140])
+    got = N.faults({p: t for p, t in TREE_NOW.items() if p != path})
+    control("a declaration that is not found: " + path, any(g.startswith(path + ": 0 of ") for g in got), "; ".join(got)[:140])
+got = N.faults(dict(TREE_NOW, **{"README.md": TREE_NOW["README.md"].replace("```bash\nmise use", "```bash\necho planted\nmise use", 1)}))
+control("a documented command that the verification of a release does not expect", len(got) == 1 and "the commands are" in got[0], "; ".join(got)[:160])
+got = N.faults(dict(TREE_NOW, **{"CHANGELOG.md": TREE_NOW["CHANGELOG.md"].replace("## Unreleased\n\n", "", 1)}))
+control("a changelog without its Unreleased part", got == ["CHANGELOG.md does not begin with an Unreleased part"], "; ".join(got))
+
+# The commands for installing by hand, on every kind of machine: which file they ask for. uname, sysctl and curl are
+# stand-ins; the first curl fails, so nothing goes on.
+BY_HAND = "".join(D.commands(TREE_NOW["docs/installation.md"], D.SECTIONS["guide-by-hand"][1])[:1])
+for machine, silicon, wanted in (("Darwin arm64", "1", "macos-arm64"), ("Darwin x86_64", "1", "macos-arm64"), ("Darwin x86_64", "", None), ("Darwin x86_64", "0", None),
+                                 ("Linux aarch64", "", "linux-arm64"), ("Linux x86_64", "", "linux-x64"), ("Linux riscv64", "", None)):
+    with tempfile.TemporaryDirectory() as tmp:
+        for tool, body in (("uname", "echo '%s'" % machine), ("sysctl", "[ -z '%s' ] && exit 1; echo '%s'" % (silicon, silicon)), ("curl", 'echo "$@" >> "%s/asked"; exit 22' % tmp)):
+            with open(os.path.join(tmp, tool), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(tmp, tool), 0o755)
+        p = subprocess.run(["bash", "-eo", "pipefail", "-c", BY_HAND.replace("/usr/sbin/sysctl", os.path.join(tmp, "sysctl"))], cwd=tmp, capture_output=True, text=True,
+                           env={"PATH": tmp + ":/usr/bin:/bin", "HOME": tmp})
+        asked = open(os.path.join(tmp, "asked")).read().split() if os.path.exists(os.path.join(tmp, "asked")) else []
+        says = "himitsu-bako %s has no archive for this machine: %s" % (VERSION, machine)
+        if wanted:
+            holds = asked == ["-fLO", "https://github.com/%s/releases/download/v%s/himitsu-bako-v%s-%s.tar.gz" % (D.REAL, VERSION, VERSION, wanted)] and says not in p.stdout
+        else:
+            holds = not asked and says in p.stdout and p.returncode != 0
+        control("installing by hand on %s%s" % (machine, ", Apple silicon" if silicon == "1" else ""), holds, " ".join(asked)[-60:] or p.stdout.strip())
 
 # ---------------------------------------------------------------- the real clipboard
 

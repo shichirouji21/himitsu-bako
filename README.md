@@ -2,7 +2,7 @@
 
 # Himitsu Bako
 
-[![Version](https://img.shields.io/badge/version-2.0.2-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.0.3-blue)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-BSD--2--Clause-green)](LICENSE)
 
 **Encrypted secrets, one clipboard away.**
@@ -34,8 +34,10 @@ The release archives (which mise installs) and the Nix package bundle the extern
 
 ## 🖥️ Supported Platforms
 
-- **macOS** — Apple Silicon (ARM64) and Intel (x86-64).
+- **macOS** — Apple Silicon (ARM64).
 - **Linux** — ARM64 and x86-64.
+
+Version 2.0.2 is the last one with an archive for Intel Macs; see [installation details](docs/installation.md#intel-macs).
 
 ## 📦 Install
 
@@ -45,7 +47,7 @@ The release archives (which mise installs) and the Nix package bundle the extern
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-Releases from v2.0.2 on carry an archive for each platform above; to install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
+Every release has an archive for each platform above; to install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
 
 ### Declarative (Nix)
 
@@ -98,4 +100,4 @@ himitsu-bako -d            # delete a secret
 
 ## ⚖️ License
 
-`himitsu-bako` is released under the BSD 2-Clause License. See [LICENSE](LICENSE) for the full text.
+`himitsu-bako` is released under the BSD 2-Clause License. See [LICENSE](LICENSE) for the full text. One module, `src/HimitsuBako/Core/Bech32.hs`, is derived from [age](https://github.com/FiloSottile/age) and carries the MIT notice of its authors.

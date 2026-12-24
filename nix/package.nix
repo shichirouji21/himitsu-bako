@@ -20,7 +20,7 @@ let
      , QuickCheck, tasty, tasty-hunit, tasty-quickcheck }:
       mkDerivation {
         pname = "himitsu-bako";
-        version = "2.0.2";
+        version = "2.0.3";
         inherit src;
         isLibrary = false;
         isExecutable = true;
@@ -40,10 +40,10 @@ let
     [ pkgs.fzf pkgs.age ]
     ++ lib.optionals pkgs.stdenv.isLinux [ pkgs.wl-clipboard pkgs.xclip ];
 in
-pkgs.runCommand "himitsu-bako-2.0.2"
+pkgs.runCommand "himitsu-bako-2.0.3"
   {
     pname = "himitsu-bako";
-    version = "2.0.2";
+    version = "2.0.3";
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     passthru = { inherit unwrapped executable runtimeDeps; exePath = "/bin/himitsu-bako"; };
     meta = {
@@ -51,7 +51,7 @@ pkgs.runCommand "himitsu-bako-2.0.2"
       homepage = "https://github.com/shichirouji21/himitsu-bako";
       license = lib.licenses.bsd2;
       mainProgram = "himitsu-bako";
-      platforms = lib.platforms.linux ++ lib.platforms.darwin;
+      platforms = lib.platforms.linux ++ [ "aarch64-darwin" ];
     };
   }
   ''

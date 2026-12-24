@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # E9 on one machine (docs/contract.md): package builds, evaluation of every
-# output for the four systems without import-from-derivation, the closure
+# output for the three systems without import-from-derivation, nothing for
+# x86_64-darwin, the closure
 # without GHC or Go, flake.lock against the base, and what a plain
 # `nix flake check` would build.
 # from the repository root; prints one line per check and exits non-zero if
@@ -33,8 +34,8 @@ prog=$(nix eval --raw "$F#apps.$sys.default.program")
 say "     apps.default.program = $prog"
 check "apps.default program is $out/bin/himitsu-bako" [ "$prog" = "$out/bin/himitsu-bako" ]
 
-# Every output kind for the four systems, with import-from-derivation disabled.
-for s in x86_64-linux aarch64-linux x86_64-darwin aarch64-darwin; do
+# Every output kind for the three systems, with import-from-derivation disabled.
+for s in x86_64-linux aarch64-linux aarch64-darwin; do
   for attr in "packages.$s.default.drvPath" "packages.$s.himitsu-bako.drvPath" "apps.$s.default.program" \
               "devShells.$s.default.drvPath" "checks.$s.unit.drvPath" "checks.$s.e2.drvPath" "checks.$s.blackbox.drvPath"; do
     if v=$(nix eval --option allow-import-from-derivation false --raw "$F#$attr" 2>"$W/e9-eval.err"); then
@@ -46,6 +47,15 @@ for s in x86_64-linux aarch64-linux x86_64-darwin aarch64-darwin; do
   n=$(nix eval --option allow-import-from-derivation false --json "$F#checks.$s" --apply builtins.attrNames)
   say "     checks.$s = $n"
 done
+# macOS on Intel is retired: no output exists for it, and the package's metadata does not list it. The same questions
+# about a system that is there must be answered with yes.
+has_system() { nix eval --json "$F#$1" --apply "builtins.hasAttr \"$2\""; }
+for kind in packages apps devShells checks legacyPackages; do
+  check "$kind has $sys and nothing for x86_64-darwin" [ "$(has_system "$kind" "$sys")$(has_system "$kind" x86_64-darwin)" = truefalse ]
+done
+listed() { nix eval --json "$F#packages.$sys.default.meta.platforms" --apply "builtins.elem \"$1\""; }
+check "meta.platforms lists the three systems and not x86_64-darwin" \
+  [ "$(for s in x86_64-linux aarch64-linux aarch64-darwin x86_64-darwin; do listed "$s"; done | tr '\n' ' ')" = "true true true false " ]
 o=$(nix eval --option allow-import-from-derivation false --raw "$F#legacyPackages.$sys.hbtest.overlayed.drvPath")
 check "overlays.default applied to the pinned nixpkgs evaluates ($o)" [ -n "$o" ]
 oo=$(nix build --no-link --print-out-paths "$F#legacyPackages.$sys.hbtest.overlayed")
