@@ -82,15 +82,16 @@ How the set is known, and where that ends:
 | works inside a component | reading and searching the sources; the object or file that brings the work in | code that was copied without a word about it |
 
 The search for works inside a component (`marks.py`) reads the comments of the sources of what is inside: GHC's libraries and
-runtime system, the files that the upstream executables name, and xclip, wl-clipboard, libXau, libXt and GHC's libffi. It looks for licence
-files and vendored directories below a project's own top, terms of a licence, the names of other projects' data, and phrases of
-origin. Every hit is explained by an entry or by a line of the reviewed list `dismissed` in the record; a line that explains nothing
-any more is a fault. It cannot show that no work is missing. Two works in the record have no word that it finds, and rest on
-reading, on the build's own evidence and on the pins alone: `gtk-shell`, and `ryu`, which is not linked. A file with another
-holder under the same terms is no hit either, as `plugin/client.go` in age; the extracts show such holders. The sources that were
+runtime system, the files that the upstream executables name, and xclip, wl-clipboard, libXau, libXt and GHC's libffi. It
+looks for licence files and vendored directories below a project's own top, terms of a licence, the names of other projects'
+data, and phrases of origin. Every hit is explained by an entry or by a line of the reviewed list `dismissed` in the record; a
+line that explains nothing any more is a fault. It cannot show that no work is missing. Two works in the record have no word
+that it finds, and rest on reading, on the build's own evidence and on the pins alone: `gtk-shell`, and `ryu`, which is not
+linked. The record lists them (`search`), and a search that finds fewer works, or more, fails. A file with another holder
+under the same terms is no hit either, as `plugin/client.go` in age; the extracts show such holders. The sources that were
 read are named in the record (`reviewed`), and another version fails until it was read too. For Alpine's other libraries the
-build checks that each linked object was made from the library's own source, by the names of files, or that the record says from
-what; their sources were searched once, in December 2026, and a later version can come in that nobody searched.
+build checks that each linked object was made from the library's own source, by the names of files, or that the record says
+from what; their sources were searched once, in December 2026, and a later version can come in that nobody searched.
 
 ## How they are verified
 
@@ -118,26 +119,41 @@ check must name its fault.
 
 ### The notices, at two levels
 
-`provenance.py` takes nothing from the packaging but the record, the pins, and two modules that both use: `sources.py`, which
-fetches and authenticates, and `readers.py`, which reads linkers' maps and executables' records and is tested on both in every run.
-It runs nothing from the archive, so one machine can check the archives of all platforms.
+`provenance.py` takes from the packaging the record, the pins, the words of `NOTICE.md` and of an extract's head
+(`record.py`), and two modules that both use: `sources.py`, which fetches and authenticates, and `readers.py`, which reads
+linkers' maps and executables' records and is tested on both in every run. What is filled into the words, which text belongs
+to which component and which version is inside it works out itself. It runs nothing from the archive, so one machine can check
+the archives of all platforms.
 
-- **Archive only** needs the archive and the network. Each text is the project's own, by its own metadata where it has some; the
-  licence name and the version are those that the source declares; the modules, compilers and commits are those that the upstream
-  executables record, and these executables are upstream's; the works inside them are where their tables of functions show them;
-  the sources and scripts are complete and authentic; the source that the tables name for a text is the one that the check found
-  authentic; nothing is there that no entry explains. It takes from the archive's own words: an Alpine package's version and
-  commit, and the commits of the program and of the scripts. It cannot tell whether the executable `himitsu-bako` and the Linux
-  tools were built from the sources beside them.
-- **With build evidence** adds what the tools of the build wrote: the libraries and objects in the linkers' maps, the build plan and
-  the generators' log are those of the entries, in both directions; the compiler is built from the source release that the texts
-  come from; Alpine's versions and commits are those of its package database. The evidence is bound to its archive and program by
-  their checksums, which the same job wrote.
+- **Archive only** needs the archive and the network. The check works out from the authenticated sources what `licenses/` must
+  hold, and compares the whole in both directions: each text, chosen by the project's own metadata where it has some; every
+  line of `COMPONENTS.tsv` and `OBSERVED.tsv`; `NOTICE.md` and `BUILD-INFO.txt` word for word; the head, the holders and the
+  quotations of each extract; the sources and scripts that are carried, by name and content. Versions and licence names are
+  those that the sources, Alpine's recipes and the upstream executables state themselves, and these executables are
+  upstream's. Nothing is there that no entry explains.
+
+  Some things are the archive's own word, because nothing else says them: the commit of the program, whether that is a tag or
+  a candidate, the commit of the scripts, the commit of each Alpine package's recipe, the number of Alpine's build of gcc, the
+  list of the container's packages, and the run that built it. This level cannot tell whether the executable `himitsu-bako`
+  and the Linux tools were built from the sources beside them. A component that neither the archive nor the record names it
+  finds only when an upstream executable records it.
+- **With build evidence** adds what the tools of the build wrote: the libraries and objects in the linkers' maps, the build
+  plan and the generators' log are those of the entries, in both directions; the compiler is built from the source release
+  that the texts come from; Alpine's versions and commits and the list of the container's packages are those of its package
+  database. The evidence is bound to its archive and program by their checksums, which the same job wrote.
+
+With `--archive` the unpacked tree is compared with the packed file, and the receipt names that file with its checksum.
+Without it the receipt says that a tree was checked and names no archive. A source that was fetched before is checked again
+before it is used: files by their checksum, modules by the hash over their files, repositories by Git's own check of every
+object.
+
+A control holds only when the check reports exactly the kinds of fault that were planted, and about nothing else. For each way
+in which a source is authenticated there is one that serves a changed source.
 
 The build job runs both and keeps their receipts (`notice-receipts-*`) and the evidence (`build-evidence-*`). For a downloaded archive:
 
 ```bash
-python3 .github/scripts/release/provenance.py --root UNPACKED --platform linux_x64 --work WORK_DIR --receipt RECEIPT
+python3 .github/scripts/release/provenance.py --root UNPACKED --archive ARCHIVE --platform linux_x64 --work WORK_DIR --receipt RECEIPT
 ```
 
 A receipt names the record that the check went by and says whether the archive carries the same one. A newer record may judge an

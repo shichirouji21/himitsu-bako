@@ -17,34 +17,41 @@ archives without a tag. Its hand-over has `tested.tsv`: the checksum of the prog
 the versions of Alpine's packages in the accepted ones. (`release.py identities` prints such lines for a set of archives.)
 
 The steps below run in a fresh clone of the repository, on `master`, with `gh` signed in as someone who may write to it. All
-of them use these values. `KEEP` is a directory that nothing clears: what the release is compared with later stays there.
+of them use these values. `KEEP` is a directory that nothing clears: what the release is compared with later stays there. In a
+new terminal, start with this block again; `RUN` is then the run of step 3.
 
 ```bash
-REPO=shichirouji21/himitsu-bako
-TAG=v$(sed -n 's/^version: *//p' himitsu-bako.cabal)
-COMMIT=$(git rev-parse HEAD)
-KEEP=~/himitsu-bako-releases/$TAG
-mkdir -p "$KEEP"
+REPO=shichirouji21/himitsu-bako &&
+  TAG=v$(sed -n 's/^version: *//p' himitsu-bako.cabal) &&
+  COMMIT=$(git rev-parse HEAD) &&
+  KEEP=~/himitsu-bako-releases/$TAG &&
+  mkdir -p "$KEEP" &&
+  { RUN=$(cat "$KEEP/run" 2> /dev/null) || echo "$TAG, no run yet"; }
 ```
 
 Put `tested.tsv` into that directory.
 
+Each block below is one chain: it stops at the first command that fails, and what comes after it is then not said. A block that
+stopped has not done its step.
+
 ## 1. Check the commit and tag it
 
-The first command prints the same commit twice, and that commit is the accepted one. The second prints nothing. The third
-says that the version is the same everywhere, the fourth that every control holds.
+This prints the same commit twice, and that commit is the accepted one; then that the version is the same everywhere and that
+every control holds; and at the end that the tag is free.
 
 ```bash
-git fetch origin && git rev-parse HEAD origin/master
-git tag --list "$TAG"; git ls-remote origin "refs/tags/$TAG"
-python3 .github/scripts/release/version.py
-python3 -I -B .github/scripts/release/selftest.py | tail -n 1
+git fetch origin && git rev-parse HEAD origin/master &&
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] &&
+  python3 .github/scripts/release/version.py &&
+  python3 -I -B .github/scripts/release/selftest.py > "$KEEP/selftest" && tail -n 1 "$KEEP/selftest" &&
+  { git tag --list "$TAG" && git ls-remote origin "refs/tags/$TAG"; } > "$KEEP/tags" &&
+  [ ! -s "$KEEP/tags" ] && echo "$TAG is free"
 ```
 
 ```bash
-git tag -a "$TAG" -m "himitsu-bako $TAG" "$COMMIT"
-git push origin "refs/tags/$TAG"
-python3 .github/scripts/release/release.py commit --repo "$REPO" --tag "$TAG"
+git tag -a "$TAG" -m "himitsu-bako $TAG" "$COMMIT" &&
+  git push origin "refs/tags/$TAG" &&
+  python3 .github/scripts/release/release.py commit --repo "$REPO" --tag "$TAG"
 ```
 
 The last command asks GitHub and prints the commit again.
@@ -54,8 +61,9 @@ The last command asks GitHub and prints the commit again.
 The notes are the version's section of the changelog.
 
 ```bash
-awk -v v="## ${TAG#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$KEEP/notes.md"
-gh release create "$TAG" -R "$REPO" --draft --verify-tag --title "himitsu-bako $TAG" --notes-file "$KEEP/notes.md"
+awk -v v="## ${TAG#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$KEEP/notes.md" &&
+  [ -s "$KEEP/notes.md" ] &&
+  gh release create "$TAG" -R "$REPO" --draft --verify-tag --title "himitsu-bako $TAG" --notes-file "$KEEP/notes.md"
 ```
 
 GitHub lists a new draft only after a few seconds.
@@ -63,35 +71,40 @@ GitHub lists a new draft only after a few seconds.
 ## 3. Build, verify and attach
 
 ```bash
-RUN=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=build-and-attach |
-  grep -oE '[0-9]+$') && echo "$RUN" | tee "$KEEP/run"
+rm -f "$KEEP/run" &&
+  RUN=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=build-and-attach |
+    grep -oE '[0-9]+$') && echo "$RUN" | tee "$KEEP/run"
 ```
 
 This starts the run and prints its number, which GitHub returns to `gh` (tried with 2.108.0). If it prints no number,
-check on the repository's Actions page whether the run has started; if it has, set `RUN` to the number at the end of its
-address. Do not take the number from `gh run list`: for some seconds the newest run there is still the one before.
+check on the repository's Actions page whether the run has started; if it has, write the number at the end of its address into
+the file `run` in `KEEP` and start with the first block of this page again. Do not take the number from `gh run list`: for some seconds the newest run there is still the one before.
 
 It takes about 45 minutes. The run finds the draft first, builds and verifies the three archives, attaches them with
 `SHA256SUMS`, downloads them again and compares. Wait for it:
 
 ```bash
-gh run watch "$RUN" -R "$REPO" --exit-status
+gh run watch "${RUN:?no run}" -R "$REPO" --exit-status
 ```
 
 ## 4. Compare what was built with what was tested
 
-What the run built and what it found out about the notices, from the run itself:
+What the run built and what it found out about the notices, from the run itself. The files of a run lie in a directory with its
+number, so those of another run are never looked at:
 
 ```bash
-gh run download "$RUN" -R "$REPO" -n release-bundle -D "$KEEP/bundle"
-gh run download "$RUN" -R "$REPO" -p 'notice-receipts-*' -D "$KEEP/receipts"
-(cd "$KEEP/bundle" && shasum -a 256 -c SHA256SUMS)
-python3 .github/scripts/release/release.py receipts --tag "$TAG" --bundle "$KEEP/bundle" --receipts "$KEEP/receipts"
-python3 .github/scripts/release/release.py tested --tag "$TAG" --bundle "$KEEP/bundle" --tested "$KEEP/tested.tsv"
+mkdir "$KEEP/${RUN:?no run}" &&
+  gh run download "$RUN" -R "$REPO" -n release-bundle -D "$KEEP/$RUN/bundle" &&
+  gh run download "$RUN" -R "$REPO" -p 'notice-receipts-*' -D "$KEEP/$RUN/receipts" &&
+  (cd "$KEEP/$RUN/bundle" && shasum -a 256 -c SHA256SUMS) &&
+  python3 .github/scripts/release/release.py receipts --tag "$TAG" --bundle "$KEEP/$RUN/bundle" --receipts "$KEEP/$RUN/receipts" &&
+  python3 .github/scripts/release/release.py tested --tag "$TAG" --bundle "$KEEP/$RUN/bundle" --tested "$KEEP/tested.tsv"
 ```
 
+When it says that the directory exists, this run was looked at before. Rename the directory to do it again.
+
 The first check says `OK` three times. The second says that the notices of these three archives were compared with their
-projects' own sources without a fault, and that every planted fault was found.
+projects' own sources without a fault, that every planted fault was found, and that all these receipts are of these archives.
 
 The third says that each program is one that was tested and that Alpine's packages have the versions of the accepted archives.
 An archive's own checksum always differs from the candidate's, because it names another run. The program's does not have to: the
@@ -106,20 +119,22 @@ builds repeat it, on Linux x86-64 in one of two forms. When the command says `DI
 ## 5. Read the draft again
 
 ```bash
-gh release view "$TAG" -R "$REPO" --json isDraft,assets --jq '"draft: \(.isDraft)", (.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)")' | tee "$KEEP/draft"
-grep -v -e SHA256SUMS -e '^draft: true$' "$KEEP/draft" | sort | diff - <(sort "$KEEP/bundle/SHA256SUMS") && echo "the draft has the archives of the run"
-python3 .github/scripts/release/release.py commit --repo "$REPO" --tag "$TAG"
+gh release view "$TAG" -R "$REPO" --json isDraft,assets \
+  --jq '"draft: \(.isDraft)", (.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)")' > "$KEEP/${RUN:?no run}/draft" &&
+  cat "$KEEP/$RUN/draft" &&
+  { echo "draft: true" && (cd "$KEEP/$RUN/bundle" && shasum -a 256 ./* | sed 's|  \./|  |'); } > "$KEEP/$RUN/expected" &&
+  diff <(sort "$KEEP/$RUN/expected") <(sort "$KEEP/$RUN/draft") && echo "the draft has the files of the run" &&
+  python3 .github/scripts/release/release.py commit --repo "$REPO" --tag "$TAG"
 ```
 
-It is a draft and holds exactly four files, its three archives are those of the run's own `SHA256SUMS`, and the tag still names
-the commit.
+It is a draft and holds exactly four files, the three archives and `SHA256SUMS` of the run, and the tag still names the commit.
 
 ## 6. Publish
 
 ```bash
-gh release edit "$TAG" -R "$REPO" --draft=false
-gh release view "$TAG" -R "$REPO" --json isDraft,publishedAt,url
-gh api "repos/$REPO/releases/latest" --jq .tag_name
+gh release edit "$TAG" -R "$REPO" --draft=false &&
+  gh release view "$TAG" -R "$REPO" --json isDraft,publishedAt,url &&
+  gh api "repos/$REPO/releases/latest" --jq .tag_name
 ```
 
 GitHub shows the release as published, and it is now the latest one: the last command prints the tag.
@@ -129,19 +144,20 @@ GitHub shows the release as published, and it is now the latest one: the last co
 The public files, downloaded without credentials, against the checksums kept in step 4:
 
 ```bash
-mkdir "$KEEP/public" && (cd "$KEEP/public" &&
-  for file in SHA256SUMS $(awk '{ print $2 }' "$KEEP/bundle/SHA256SUMS"); do
-    curl -fsSLO "https://github.com/$REPO/releases/download/$TAG/$file" || exit 1
-  done
-  cmp SHA256SUMS "$KEEP/bundle/SHA256SUMS" && shasum -a 256 -c "$KEEP/bundle/SHA256SUMS") && echo "the public files are the kept ones"
+PUBLIC=$(mktemp -d "$KEEP/public.XXXXXX") &&
+  (cd "$PUBLIC" && KEPT=$KEEP/${RUN:?no run}/bundle/SHA256SUMS && [ -s "$KEPT" ] &&
+    for file in SHA256SUMS $(awk '{ print $2 }' "$KEPT"); do
+      curl -fsSLO "https://github.com/$REPO/releases/download/$TAG/$file" || exit 1
+    done &&
+    cmp SHA256SUMS "$KEPT" && shasum -a 256 -c "$KEPT") && echo "the public files are the kept ones"
 ```
 
 Then the documented installation, on each platform:
 
 ```bash
-RUN=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=verify-published |
-  grep -oE '[0-9]+$') && echo "$RUN" | tee "$KEEP/verification"
-gh run watch "$RUN" -R "$REPO" --exit-status
+CHECK=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=verify-published |
+  grep -oE '[0-9]+$') && echo "$CHECK" | tee "$KEEP/verification" &&
+  gh run watch "$CHECK" -R "$REPO" --exit-status
 ```
 
 On each of the three platforms this downloads the archive without credentials by the commands of
@@ -160,18 +176,20 @@ Before step 6 the draft stays unpublished, and what to do depends on why the run
   `gh run rerun "$RUN" -R "$REPO" --failed`. Artifacts of the jobs that passed are kept.
 - **The draft is not empty**, and the run says so before it builds anything, or **the upload stopped half-way, or the files differ
   after the new download.** Write down what the draft holds and, for a difference, the file and both digests. Then empty the
-  draft and run the failed job again as above:
+  draft and run the failed job again as above. The block does nothing to a release that is public:
 
   ```bash
-  gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | while read -r name; do
-    gh release delete-asset "$TAG" "$name" -R "$REPO" --yes
-  done
+  [ "$(gh release view "$TAG" -R "$REPO" --json isDraft --jq .isDraft)" = true ] &&
+    gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | while read -r name; do
+      gh release delete-asset "$TAG" "$name" -R "$REPO" --yes
+    done
   ```
 
 - **The check of the notices fails.** Read the source that it names again. A record or a pin is never changed to what the
   archive has. When the archive is wrong, or the record, the correction is a new version.
-- **The workflow or its scripts have a defect.** Correct them on `master`, empty the draft, and dispatch step 3 again. The
-  tag stays: the source comes from the tag, the scripts from `master`.
+- **The workflow or its scripts have a defect.** Correct them on `master`, update the clone, empty the draft, and dispatch step 3
+  again. The tag stays: the source comes from the tag, the scripts from `master`. The new run has a number and a directory of its
+  own, and steps 4 and 5 are done again for it.
 - **A test fails, or something in the tagged tree is wrong.** Do not run it again to get a pass. The tag cannot be
   corrected from `master`: leave this version unpublished and release the correction under the next number.
 - **The release is given up.** The README's badge, the installation guide, its section on Intel Macs and the changelog speak of
