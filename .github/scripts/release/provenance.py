@@ -574,20 +574,23 @@ def check(archive, ref, evidence=None, searching=True):
 
 
 def compare_rows(rows, wanted, unsure, fail):
-    """The lines of COMPONENTS.tsv against those that they must be, every field of each. A line that differs is compared with the
-    nearest one of its name."""
+    """The lines of COMPONENTS.tsv against those that they must be, every field of each. Lines of one name that differ are paired so
+    that the most alike are compared."""
     left = list(rows)
     missing = [w for w in wanted if w not in left or left.remove(w)]
-    for w in missing:
-        near = sorted((r for r in left if len(r) == 5 and r[0] == w[0]), key=lambda r: sum(x != y for x, y in zip(r, w)))
-        if not near:
+    pairs = {}
+    for _, n, m in sorted((sum(x != y for x, y in zip(r, w)), n, m) for n, w in enumerate(missing) for m, r in enumerate(left) if len(r) == 5 and r[0] == w[0]):
+        if n not in pairs and m not in pairs.values():
+            pairs[n] = m
+    for n, w in enumerate(missing):
+        if n not in pairs:
             fail("entry", w[0], "COMPONENTS.tsv has no line for it, at licenses/%s" % w[4])
             continue
-        left.remove(near[0])
-        for kind, x, y in zip(("version", "licence", "origin", "place"), near[0][1:], w[1:]):
+        for kind, x, y in zip(("version", "licence", "origin", "place"), left[pairs[n]][1:], w[1:]):
             if x != y:
-                n = next((n for n, (a, b) in enumerate(zip(x, y)) if a != b), min(len(x), len(y)))
-                fail(kind, w[0], "the archive says %s, it is %s" % tuple(("... " if n > 30 else "") + z[max(0, n - 30):n + 120] for z in (x, y)))
+                at = next((k for k, (a, b) in enumerate(zip(x, y)) if a != b), min(len(x), len(y)))
+                fail(kind, w[0], "the archive says %s, it is %s" % tuple(("... " if at > 30 else "") + z[max(0, at - 30):at + 120] for z in (x, y)))
+    left = [r for m, r in enumerate(left) if m not in pairs.values()]
     for r in left:
         if r[0] not in unsure:
             fail("entry", r[0], "a line of COMPONENTS.tsv that no entry explains: %s" % " | ".join(r)[:200])

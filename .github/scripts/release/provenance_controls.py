@@ -530,6 +530,9 @@ def main():
     ap.add_argument("--program", default=P.REPOSITORY)
     ap.add_argument("--receipt", help="writes RECEIPT.json and RECEIPT.txt")
     a = ap.parse_args()
+    for kept in [a.receipt + x for x in (".json", ".txt") if a.receipt]:
+        if os.path.exists(kept):
+            os.remove(kept)  # an older receipt says nothing about this run
     b = Bench(a)
     differs = P.against(b.archive.whole, P.packed(a.archive), os.path.basename(a.archive))
     b.note("the tree is what the archive holds", not differs, "; ".join("%s: %s: %s" % f for f in differs[:5]) or "%d files" % len(b.archive.whole), "archive only")

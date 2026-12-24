@@ -297,6 +297,8 @@ for name, rows, wanted in (("the lines that must be there", [ROW, ROW2], []), ("
                            ("a line of something else", [ROW, ROW2, ("z", "1", "MIT", "there", "z")], [("entry", "z")]), ("a line with four fields", [ROW, ROW2, ("z", "1", "MIT", "there")], [("entry", "z")]), ("an empty line", [ROW, ROW2, ("",)], [("entry", "")]),
                            *(("another " + kind, [ROW[:n] + ("x",) + ROW[n + 1:], ROW2], [(kind, "q")]) for n, kind in enumerate(("version", "licence", "origin", "place"), 1))):
     control("the table of components: " + name, compared(rows) == wanted, repr(compared(rows)))
+NEXT = [("q", "1", "MIT", "here", "q-1"), ("q", "2", "MIT", "there", "q-2")]
+control("the table of components: of two lines of one name the missing one is named, not its neighbour", compared([("q", "2", "MIT", "over there", "q-2")], NEXT) == [("entry", "q"), ("origin", "q")], repr(compared([("q", "2", "MIT", "over there", "q-2")], NEXT)))
 control("the table of components: a line whose own source cannot tell is not a second fault", compared([ROW], [], ["q"]) == [])
 
 with tempfile.TemporaryDirectory() as tmp:
