@@ -259,6 +259,31 @@ control("a library's own Cabal file", P.cabal_file(LIBRARY, "l") == {"name": "q"
 refuses("a Cabal file whose licence file stands on the next line", lambda: P.cabal_file(dict(LIBRARY, **{"l/q.cabal": b"name: q\nversion: 1\nlicense: BSD2\nlicense-file:\n  COPYING\n"}), "l"), "stands on another line")
 refuses("a library with two Cabal files", lambda: P.cabal_file(dict(LIBRARY, **{"l/r.cabal": b""}), "l"), "2 Cabal files")
 
+
+
+def repo_archive(*members):
+    """A tar archive of (name, bytes, or the place that a link leads to)."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:gz") as t:
+        for name, data in members:
+            m = tarfile.TarInfo(name)
+            if isinstance(data, str):
+                m.type, m.linkname = tarfile.SYMTYPE, data
+            else:
+                m.size = len(data)
+            t.addfile(m, io.BytesIO(data) if isinstance(data, bytes) else None)
+    return {"q-1.tar.gz": out.getvalue()}
+
+
+COMMIT = {"a": b"1", "d/b": b"2", "d/c": b"2"}
+WHOLE = [("q-1/a", b"1"), ("q-1/d/b", b"2"), ("q-1/d/c", "b")]
+for name, files, words in (("as it must be", repo_archive(*WHOLE), None), ("a file with other bytes", repo_archive(("q-1/a", b"x"), *WHOLE[1:]), "q-1.tar.gz: a is not that of the commit"),
+                           ("a file that is missing", repo_archive(*WHOLE[1:]), "a is not"), ("a file more", repo_archive(*WHOLE, ("q-1/z", b"")), "z is not"), ("a file twice, the right one last", repo_archive(("q-1/a", b"x"), *WHOLE), "twice"),
+                           ("a link that leads nowhere", repo_archive(*WHOLE, ("q-1/z", "none")), "z is not"), ("a file beside its directory", repo_archive(*WHOLE, ("z", b"")), "beside its directory"), ("a directory beside its own", repo_archive(*WHOLE, ("q-10/z", b"")), "beside its directory"),
+                           ("no archive", {"q-1.tar.gz": b"nothing"}, "cannot be read"), ("another name", {"q.tar.gz": b""}, "alone"), ("a second file", dict(repo_archive(*WHOLE), z=b""), "alone"), ("nothing", {}, "has nothing")):
+    got = P.repository(files, "sources/q/", "q-1", COMMIT)
+    control("a carried repository: " + name, got == [] if words is None else len(got) == 1 and words in got[0], repr(got)[:200])
+
 ROW, ROW2 = ("q", "1", "MIT", "there", "q"), ("q", "2", "MIT", "there", "r")
 
 
@@ -578,7 +603,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for p in R.PLATFORMS:
             d = os.path.join(receipts, "notice-receipts-" + p)
             os.makedirs(d, exist_ok=True)
-            of = {"archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p]}
+            of = {"archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p], "record": {"compared": "the one that the archive carries"}}
             for name, body in (("archive-only", dict(of, level="archive only", faults=[], components=[1])), ("with-build-evidence", dict(of, level="with build evidence", faults=[], components=[1])),
                                ("controls", dict(of, controls=[{"control": "c", "holds": True}] * R.FEWEST_CONTROLS))):
                 if p == "linux-x64":
@@ -589,6 +614,7 @@ with tempfile.TemporaryDirectory() as tmp:
     write_receipts()
     control("receipts without a fault, for the archives of the bundle", R.receipt_faults(receipts, tmp, TAG) == [], "; ".join(R.receipt_faults(receipts, tmp, TAG)))
     for name, words, change in (("a receipt with a fault", "1 faults", {"archive_only": {"faults": [{"kind": "text"}]}}), *(("a receipt of another archive: " + k, "is of another archive", {k: {"sha256": "0" * 64}}) for k in ("archive_only", "with_build_evidence", "controls")),
+                                *(("a receipt by another record: " + k, "went by another record", {k: {"record": {"compared": "not the one that the archive carries"}}}) for k in ("archive_only", "with_build_evidence")),
                                 *(("a receipt that names no archive: " + k, "does not say of which archive", {k: {"archive": None, "sha256": None}}) for k in ("archive_only", "with_build_evidence", "controls")),
                                 ("a receipt of the wrong level", "is not of the level", {"with_build_evidence": {"level": "archive only"}}), ("a receipt that names no component", "names no component", {"archive_only": {"components": []}}),
                                 ("a control that does not hold", "does not hold: c", {"controls": {"controls": [{"control": "c", "holds": False}] * R.FEWEST_CONTROLS}}), ("too few controls", "3 controls", {"controls": {"controls": [{"control": "c", "holds": True}] * 3}})):

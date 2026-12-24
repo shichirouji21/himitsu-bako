@@ -65,7 +65,7 @@ it is an engineering reading of the licences, not legal advice.
    `NOTICES-IN-SOURCE.txt` beside the licence has the lines that name a holder, each with a file that has it, and the terms beside
    them. This is an extract by search and does not claim to be complete; the source is the authority. The check asks that each
    holder's line stands somewhere in the extract and that a cited file has it. It does not ask that every file with the same line
-   is cited.
+   is cited, nor whether the number of further files is right.
 4. **Materials.** The archive has the source of every project inside xclip, wl-copy and wl-paste, which are under the GPL. The
    compiler's runtime library is covered by its exception. It has GMP's source (LGPL), and what linking the program with
    another GMP needs besides: the program's own source and every script that the build of an archive reads. `NOTICE.md` names the

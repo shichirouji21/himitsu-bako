@@ -694,13 +694,19 @@ def repository(files, top, name, want):
     data = files[name + ".tar.gz"]
     try:
         with tarfile.open(fileobj=io.BytesIO(data or b"")) as t:
-            beside = [n for n in t.getnames() if n != name and not n.startswith(name + "/")]
+            members = list(t)
     except (tarfile.TarError, EOFError, OSError) as e:
         return ["licenses/%s%s.tar.gz cannot be read: %s" % (top, name, e)]
+    beside = [m.name for m in members if m.name != name and not m.name.startswith(name + "/")]
     if beside:
         return ["licenses/%s%s.tar.gz has %s beside its directory" % (top, name, beside[0])]
-    have = sources.tar(data)
-    return ["licenses/%s%s.tar.gz: %s is not that of the commit" % (top, name, n) for n in sorted(set(have) | set(want)) if have.get(n) != want.get(n)]
+    # Every member that is no directory counts, also a link that leads nowhere, of which there is no content to compare.
+    named = collections.Counter(m.name[len(name) + 1:] for m in members if not m.isdir())
+    twice = sorted(n for n, k in named.items() if k > 1)
+    if twice:
+        return ["licenses/%s%s.tar.gz has %s twice" % (top, name, twice[0])]
+    have = dict(dict.fromkeys(named), **sources.tar(data))
+    return ["licenses/%s%s.tar.gz: %s is not that of the commit" % (top, name, n) for n in sorted(set(have) | set(want)) if n not in have or n not in want or have[n] != want[n]]
 
 
 def check_materials(archive, ref, here, versions, unsure, expected, fail):

@@ -229,6 +229,8 @@ def receipt_faults(receipts, bundle, tag):
                 continue
             if r.get("level") != level or r.get("platform") != platform.replace("-", "_"):
                 found.append("%s: %s is not of the level %s for this platform" % (platform, name, level))
+            elif r.get("record", {}).get("compared") != "the one that the archive carries":
+                found.append("%s: %s went by another record than the archive carries" % (platform, name))
             elif not r.get("components"):
                 found.append("%s: %s names no component" % (platform, name))
             elif r.get("faults") != []:
