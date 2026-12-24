@@ -1050,6 +1050,10 @@ why = "The file names no holder and no terms. It is byte for byte gdk/wayland/pr
 # ---------------------------------------------------------------- looked at and left out
 
 [[excluded]]
+name = "array, mtl, pretty and stm"
+why = "Libraries of GHC that the build plan names, because a linked library depends on them. The linker took nothing from them."
+
+[[excluded]]
 name = "cabal-install, tasty, QuickCheck and what they need"
 why = "They build and test the program. The build plan of the executable names none of them, and the linker's map has no object of them."
 

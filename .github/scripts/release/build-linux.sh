@@ -303,5 +303,12 @@ done
 mkdir -p "$lic/sources/build-scripts"
 cp "$here"/{build-linux.sh,build-haskell.sh,components.py,lib.sh,pins.sh} "$lic/sources/build-scripts/"
 apk info -v 2> /dev/null | sort > "$lic/build-container-packages.txt"
+
+# What the tools of this build wrote themselves, for whoever checks the notices.
+rm -rf "$work/evidence" && mkdir -p "$work/evidence"
+cp "$work/haskell/evidence"/* "$maps"/*.map "$work/evidence/"
+cp /lib/apk/db/installed "$work/evidence/apk-installed.txt"
+cp "$work/build/wl-clipboard/meson-compile.log" "$work/evidence/wl-clipboard-compile.log"
+chmod -R a+rX "$work/evidence"
 chown -R "$owner" "$stage"
 log "Linux build done"

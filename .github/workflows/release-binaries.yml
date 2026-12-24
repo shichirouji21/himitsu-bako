@@ -191,9 +191,21 @@ jobs:
           echo "HB_SMOKE_BASH=$path" >> "$GITHUB_ENV"
       - name: Build and archive
         run: |
+          export EVIDENCE_DIR=$RUNNER_TEMP/build-evidence
           bash tooling/.github/scripts/package-release-asset.sh source stage "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
           bash tooling/.github/scripts/release/archive.sh pack stage "$ARCHIVE"
           rm -rf stage
+          # Which archive the evidence belongs to.
+          cp "$ARCHIVE.sha256" "$EVIDENCE_DIR/archive.sha256"
+      # Its name does not begin with release-: the archives' job takes everything that does.
+      - name: Keep what the tools of the build wrote (linker maps, build plan, package database)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-evidence-${{ matrix.target_os }}-${{ matrix.target_arch }}
+          path: ${{ runner.temp }}/build-evidence/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Verify what the archive holds
         run: |
           bash tooling/.github/scripts/release/archive.sh unpack "$ARCHIVE" "$RUNNER_TEMP/unpacked"

@@ -23,6 +23,9 @@
 # binaries. Every download is checked against release/pins.sh.
 #
 # PACKAGE_WORK_DIR (optional) holds downloads and build trees between runs.
+# EVIDENCE_DIR (optional) gets what the tools of this build wrote themselves: the linker's maps, Cabal's build plan,
+# the compiler's report of itself and, on Linux, Alpine's package database and the log of wl-clipboard's
+# generators; and the checksum of the program that they belong to. It must not exist or be empty.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -116,6 +119,17 @@ case $target_os in
     ;;
 esac
 [[ -x $libexec/himitsu-bako ]] || die "the program was not built"
+
+if [[ -n ${EVIDENCE_DIR:-} ]]; then
+  mkdir -p "$EVIDENCE_DIR"
+  [[ -z $(ls -A "$EVIDENCE_DIR") ]] || die "evidence directory $EVIDENCE_DIR is not empty"
+  if [[ $target_os == linux ]]; then
+    cp "$work/container/evidence"/* "$EVIDENCE_DIR/"
+  else
+    cp "$work/haskell/evidence"/* "$work/himitsu-bako.map" "$EVIDENCE_DIR/"
+  fi
+  sha256_of "$libexec/himitsu-bako" > "$EVIDENCE_DIR/program.sha256"
+fi
 
 # ---------------------------------------------------------------- age and fzf
 age_asset=$(pin AGE_ASSET "$platform")

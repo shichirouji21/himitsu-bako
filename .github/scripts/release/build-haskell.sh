@@ -6,6 +6,8 @@
 #
 # LINK_MAP is written by the linker: everything that went into the executable.
 # WORK_DIR/owners.tsv says what GHC's files in it belong to (components.py).
+# WORK_DIR/evidence has what the tools themselves say: the compiler's report of itself (ghc-info.txt) and
+# Cabal's build plan of the executable (plan.json).
 #
 # PLATFORM is macos_arm64, macos_x64, linux_arm64 or linux_x64 and must be
 # the machine this runs on (Linux: inside the Alpine build container). On
@@ -107,6 +109,9 @@ if [[ $platform == macos_arm64 ]]; then
   # signature valid; prove it.
   codesign --verify --strict "$out_exe"
 fi
+rm -rf "$work/evidence" && mkdir -p "$work/evidence"
+"$ghc" --info > "$work/evidence/ghc-info.txt"
+cp "$work/dist-release/cache/plan.json" "$work/evidence/plan.json"
 
 # What the files that a link may have taken belong to, for components.py: GHC's libraries, by the names
 # of their archives (libHSNAME-VERSION...a), and the libffi that the runtime system of GHC's Linux
