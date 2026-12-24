@@ -913,7 +913,7 @@ def check_evidence(archive, ref, here, versions, evidence, fail):
         if installed.get("gcc", (None,))[0] != versions.get("libgcc"):
             fail("installed", "libgcc", "the archive names %s, Alpine's database %s" % (versions.get("libgcc"), installed.get("gcc", ("nothing",))[0]))
         if sorted(archive.text(PACKAGES).split()) != sorted(packages):
-            fail("installed", PACKAGES, "it is not the list of what Alpine's database has")
+            fail("container", PACKAGES, "it is not the list of what Alpine's database has")
         log = dict((os.path.basename(code)[:-2], desc) for desc, code in re.findall(r"wayland-scanner private-code (\S+) (\S+\.c)\b", get("wl-clipboard-compile.log")))
     held = collections.defaultdict(set)
     for exe in (record.PROGRAM, *tools):
@@ -928,13 +928,13 @@ def check_evidence(archive, ref, here, versions, evidence, fail):
         for path, member in sorted(whole):
             who = owner(path, member, apk)
             if who is None:
-                fail("linked", exe, "nothing owns the linked file %s" % path)
+                fail("unowned", exe, "nothing owns the linked file %s" % path)
                 continue
             kind, thing = who
             if kind == "generated":
                 desc = log.get(thing)
                 if desc is None:
-                    fail("linked", exe, "the generators' log does not say what %s was made from" % path)
+                    fail("generated", exe, "the generators' log does not say what %s was made from" % path)
                 elif desc.startswith("/"):
                     shown.add("apk:" + apk.get(os.path.normpath("/" + desc.lstrip("/")), desc))
                 else:

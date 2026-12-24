@@ -372,6 +372,12 @@ def controls(b):
         b.patch(readers, "record_of", lambda x: real(x) if x != a.executables["age-keygen"] else (_ for _ in ()).throw(ValueError("no record in it")))
     b.case("an upstream executable without a record of its modules", no_table, ["source"], ["age-keygen", *{c["name"] for c in b.ref.entries if "age-keygen" in c["inside"]}], evidence=False)
 
+    def no_functions(a, r, e):
+        real = readers.function_table
+        r.memo = {k: v for k, v in r.memo.items() if k[0] != "table"}
+        b.patch(readers, "function_table", lambda x: real(x) if x != a.executables["age-keygen"] else (_ for _ in ()).throw(ValueError("no table in it")))
+    b.case("an upstream executable without a table of its functions", no_functions, ["source", "work"], ["age-keygen", *{c["name"] for c in b.ref.entries if "age-keygen" in c["inside"]}], evidence=False)
+
     def no_uniseg(a, r, e):
         real = readers.record_of
         b.patch(readers, "record_of", lambda x: dict(real(x), modules=[m for m in real(x)["modules"] if not m[0].endswith("/uniseg")]))
@@ -413,7 +419,7 @@ def controls(b):
         b.patch(readers, "linked_members", lambda *x, **k: {m for m in real(*x, **k) if "Hash" not in m[1]})
     b.case("a reader that misses an object of the linker's map", no_hash, ["reader", "linked", "dead"], ["the linker's map of the program", *{c["name"] for c in b.ref.entries if any(x.endswith(":Hash") for x in c["shown_by"])}])
     b.case("a compiler that was built from another source", lambda a, r, e: e.update({"ghc-info.txt": e["ghc-info.txt"].replace(b'commit id","3', b'commit id","4')}), ["compiler"], ["GHC"])
-    b.case("a linked file that nothing owns", lambda a, r, e: e.update({"himitsu-bako.map": e["himitsu-bako.map"].replace(b"/libHSdeepseq-1.5.0.0", b"/libplanted-1.0")}), ["linked", "dead"], ["himitsu-bako", "deepseq"])
+    b.case("a linked file that nothing owns", lambda a, r, e: e.update({"himitsu-bako.map": e["himitsu-bako.map"].replace(b"/libHSdeepseq-1.5.0.0", b"/libplanted-1.0")}), ["unowned", "linked", "dead"], ["himitsu-bako", "deepseq"])
     b.case("a library in the build plan that nothing names", lambda a, r, e: e.update({"plan.json": e["plan.json"].replace(b'"pkg-name":"deepseq"', b'"pkg-name":"planted"')}), ["plan"], ["deepseq", "planted"])
 
     # ---------------------------------------------------------------- the tree and the archive that a receipt names
@@ -439,6 +445,13 @@ def controls(b):
         if entry(b.ref, name) in [c for c in b.ref.entries if b.a.platform in record.platforms(c)]:
             b.case("a statement cut out of a comment with lines left out: " + name, shorter(name, keep), ["statement"], [name], evidence=False)
 
+    vdso = "src/runtime/vdso_linux.go"
+
+    def other_words(a, r, e):
+        files = r.files("toolchain-1_23_12")
+        r.got["toolchain-1_23_12"] = dict(files, **{vdso: b"\n".join(x + b" planted" if n in (12, 13) else x for n, x in enumerate(files[vdso].split(b"\n")))})
+    b.case("a work in two releases of a toolchain that says something else in one of them", other_words, ["source"], ["linux-vdso-parser"], evidence=False)
+
     def tampered_carried(a, r, e):
         r.got.pop("alpine:libsm", None), r.got.pop("recipe:libsm", None)
         for n in [n for n in a.files if n.startswith("sources/libsm/") and ".tar." in n]:
@@ -447,8 +460,8 @@ def controls(b):
     b.case("a patch of Alpine's that is missing", lambda a, r, e: a.files.pop(next(n for n in sorted(a.files) if n.startswith("sources/musl/aports/") and n.endswith(".patch"))), ["material"], ["musl"], evidence=False)
     commit = b.ref.package("musl")[1].encode()
     b.case("another commit of a package in Alpine's database", lambda a, r, e: e.update({"apk-installed.txt": e["apk-installed.txt"].replace(b"c:" + commit, b"c:" + b"0" * 40)}), ["installed"], ["musl"])
-    b.case("another version of gcc in Alpine's database", lambda a, r, e: e.update({"apk-installed.txt": re.sub(rb"(?m)^(P:(?:libgcc|gcc|libstdc\+\+[\w-]*|libgomp|libatomic|libquadmath|g\+\+)\nV:)[^\n]*", rb"\g<1>1-r0", e["apk-installed.txt"])}), ["installed"], ["libgcc", P.PACKAGES])
-    b.case("another list of the container's packages", lambda a, r, e: a.files.update({P.PACKAGES: a.files[P.PACKAGES] + b"zlib-planted-1\n"}), ["installed"], [P.PACKAGES])
+    b.case("another version of gcc in Alpine's database", lambda a, r, e: e.update({"apk-installed.txt": re.sub(rb"(?m)^(P:(?:libgcc|gcc|libstdc\+\+[\w-]*|libgomp|libatomic|libquadmath|g\+\+)\nV:)[^\n]*", rb"\g<1>1-r0", e["apk-installed.txt"])}), ["installed", "container"], ["libgcc", P.PACKAGES])
+    b.case("another list of the container's packages", lambda a, r, e: a.files.update({P.PACKAGES: a.files[P.PACKAGES] + b"zlib-planted-1\n"}), ["container"], [P.PACKAGES])
 
     def no_library_of_a_tool(a, r, e):
         without(a, "libsm", "libsm")
@@ -464,7 +477,7 @@ def controls(b):
         without(a, "gtk-shell", "gtk-shell")
         drop(r, "gtk-shell")
     b.case("a description that code was generated from, and neither archive nor record names it", no_description, ["linked"], ["gtk-shell.xml"])
-    b.case("a generator's log that does not say what code was made from", lambda a, r, e: e.update({"wl-clipboard-compile.log": b"nothing\n"}), ["linked", "dead"], ["wl-copy", "wl-paste", *{c["name"] for c in b.ref.entries}])
+    b.case("a generator's log that does not say what code was made from", lambda a, r, e: e.update({"wl-clipboard-compile.log": b"nothing\n"}), ["generated", "linked", "dead"], ["wl-copy", "wl-paste", *{c["name"] for c in b.ref.entries}])
 
 
 def searched(b):
