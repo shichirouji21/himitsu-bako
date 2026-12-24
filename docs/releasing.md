@@ -3,7 +3,7 @@
 How a maintainer turns a commit on `master` into a published release with its three archives. How the archives are
 built and checked is in [the packaging notes](../.github/scripts/release/README.md).
 
-Nothing is public until step 5, and until then every step can be repeated. After it the files of the release are
+Nothing is public until step 6 but the tag, and until then every step can be repeated. After it the files of the release are
 final: nothing is replaced or removed.
 
 ## Before
@@ -12,27 +12,33 @@ The commit to release declares the new version everywhere. `version.py` lists th
 the changelog among them, and fails when one was forgotten or when the version before it still stands somewhere else.
 The release workflow runs it before it builds anything.
 
-```bash
-python3 .github/scripts/release/version.py
-```
-
 The pull request that brought the commit had a green run of the release workflow, which builds and verifies the three
-archives without a tag. The steps below run in a clone of the repository, on `master`, with `gh` signed in as someone
-who may write to it. All of them use these three values:
+archives without a tag. Its hand-over has `tested.tsv`: the checksum of the program in every archive that was tested, and
+the versions of Alpine's packages in the accepted ones. (`release.py identities` prints such lines for a set of archives.)
+
+The steps below run in a fresh clone of the repository, on `master`, with `gh` signed in as someone who may write to it. All
+of them use these values. `KEEP` is a directory that nothing clears: what the release is compared with later stays there.
 
 ```bash
 REPO=shichirouji21/himitsu-bako
 TAG=v$(sed -n 's/^version: *//p' himitsu-bako.cabal)
 COMMIT=$(git rev-parse HEAD)
+KEEP=~/himitsu-bako-releases/$TAG
+mkdir -p "$KEEP"
 ```
+
+Put `tested.tsv` into that directory.
 
 ## 1. Check the commit and tag it
 
-The first command prints the same commit twice; the second prints nothing.
+The first command prints the same commit twice, and that commit is the accepted one. The second prints nothing. The third
+says that the version is the same everywhere, the fourth that every control holds.
 
 ```bash
 git fetch origin && git rev-parse HEAD origin/master
 git tag --list "$TAG"; git ls-remote origin "refs/tags/$TAG"
+python3 .github/scripts/release/version.py
+python3 -I -B .github/scripts/release/selftest.py | tail -n 1
 ```
 
 ```bash
@@ -48,8 +54,8 @@ The last command asks GitHub and prints the commit again.
 The notes are the version's section of the changelog.
 
 ```bash
-awk -v v="## ${TAG#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "/tmp/notes-$TAG.md"
-gh release create "$TAG" -R "$REPO" --draft --verify-tag --title "himitsu-bako $TAG" --notes-file "/tmp/notes-$TAG.md"
+awk -v v="## ${TAG#v}" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > "$KEEP/notes.md"
+gh release create "$TAG" -R "$REPO" --draft --verify-tag --title "himitsu-bako $TAG" --notes-file "$KEEP/notes.md"
 ```
 
 GitHub lists a new draft only after a few seconds.
@@ -58,7 +64,7 @@ GitHub lists a new draft only after a few seconds.
 
 ```bash
 RUN=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=build-and-attach |
-  grep -oE '[0-9]+$') && echo "$RUN"
+  grep -oE '[0-9]+$') && echo "$RUN" | tee "$KEEP/run"
 ```
 
 This starts the run and prints its number, which GitHub returns to `gh` (tried with 2.108.0). If it prints no number,
@@ -72,47 +78,89 @@ It takes about 45 minutes. The run finds the draft first, builds and verifies th
 gh run watch "$RUN" -R "$REPO" --exit-status
 ```
 
-## 4. Read the draft again
+## 4. Compare what was built with what was tested
+
+What the run built and what it found out about the notices, from the run itself:
 
 ```bash
-gh run download "$RUN" -R "$REPO" -n release-bundle -D "/tmp/bundle-$TAG"
-cat "/tmp/bundle-$TAG/SHA256SUMS"
-gh release view "$TAG" -R "$REPO" --json isDraft,assets --jq '"draft: \(.isDraft)", (.assets[] | "\(.digest) \(.name)")'
+gh run download "$RUN" -R "$REPO" -n release-bundle -D "$KEEP/bundle"
+gh run download "$RUN" -R "$REPO" -p 'notice-receipts-*' -D "$KEEP/receipts"
+(cd "$KEEP/bundle" && shasum -a 256 -c SHA256SUMS)
+python3 .github/scripts/release/release.py receipts --tag "$TAG" --bundle "$KEEP/bundle" --receipts "$KEEP/receipts"
+python3 .github/scripts/release/release.py tested --tag "$TAG" --bundle "$KEEP/bundle" --tested "$KEEP/tested.tsv"
+```
+
+The first check says `OK` three times. The second says that the notices of these three archives were compared with their
+projects' own sources without a fault, and that every planted fault was found.
+
+The third says that each program is one that was tested and that Alpine's packages have the versions of the accepted archives.
+An archive's own checksum always differs from the candidate's, because it names another run. The program's does not have to: the
+builds repeat it, on Linux x86-64 in one of two forms. When the command says `DIFFERS`, stop:
+
+- **A program that was not tested** is neither broken nor fine by that alone. The run has tested it once. Whether that is enough,
+  or its difference has to be explained first, is the maintainer's decision, written down with both checksums.
+- **Another version of an Alpine package**, or a package that is new or gone: Alpine's packages are not pinned. The run has
+  checked the notices and the sources of the new version. For a library with works of other projects inside it, which the
+  record of components names, or for a new package, nobody has read the new source: that is done before the release goes on.
+
+## 5. Read the draft again
+
+```bash
+gh release view "$TAG" -R "$REPO" --json isDraft,assets --jq '"draft: \(.isDraft)", (.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)")' | tee "$KEEP/draft"
+grep -v -e SHA256SUMS -e '^draft: true$' "$KEEP/draft" | sort | diff - <(sort "$KEEP/bundle/SHA256SUMS") && echo "the draft has the archives of the run"
 python3 .github/scripts/release/release.py commit --repo "$REPO" --tag "$TAG"
 ```
 
-The draft holds exactly four files, the digests of the three archives are those in `SHA256SUMS`, and the tag still names
-the commit. Keep `SHA256SUMS`.
+It is a draft and holds exactly four files, its three archives are those of the run's own `SHA256SUMS`, and the tag still names
+the commit.
 
-## 5. Publish
+## 6. Publish
 
 ```bash
 gh release edit "$TAG" -R "$REPO" --draft=false
+gh release view "$TAG" -R "$REPO" --json isDraft,publishedAt,url
+gh api "repos/$REPO/releases/latest" --jq .tag_name
 ```
 
-## 6. Verify what is public
+GitHub shows the release as published, and it is now the latest one: the last command prints the tag.
+
+## 7. Verify what is public
+
+The public files, downloaded without credentials, against the checksums kept in step 4:
 
 ```bash
-gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=verify-published
+mkdir "$KEEP/public" && (cd "$KEEP/public" &&
+  for file in SHA256SUMS $(awk '{ print $2 }' "$KEEP/bundle/SHA256SUMS"); do
+    curl -fsSLO "https://github.com/$REPO/releases/download/$TAG/$file" || exit 1
+  done
+  cmp SHA256SUMS "$KEEP/bundle/SHA256SUMS" && shasum -a 256 -c "$KEEP/bundle/SHA256SUMS") && echo "the public files are the kept ones"
+```
+
+Then the documented installation, on each platform:
+
+```bash
+RUN=$(gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=verify-published |
+  grep -oE '[0-9]+$') && echo "$RUN" | tee "$KEEP/verification"
+gh run watch "$RUN" -R "$REPO" --exit-status
 ```
 
 On each of the three platforms this downloads the archive without credentials by the commands of
 [the installation guide](installation.md), checks and runs it, and installs it with mise, with a version and without.
-The checksums it prints are those kept in step 4.
 
 By default mise offers a release to a command without a version only 24 hours after its publication. For a younger
-release the run lifts that limit for this one command and says `NOT AS WRITTEN` in its log. Whether the README's
-command, which names no version, works as a reader types it can be checked a day after step 5, by hand or by
-dispatching the same verification again.
+release the run lifts that limit for this one command and says `NOT AS WRITTEN` in its log: it shows which release and which
+archive mise takes, not that the README's command works as a reader types it. That check is still owed. A day after step 6,
+dispatch the same verification again; its log then says how old the release is and has no `NOT AS WRITTEN`.
 
 ## When a step fails
 
-Before step 5 the draft stays unpublished, and what to do depends on why the run failed:
+Before step 6 the draft stays unpublished, and what to do depends on why the run failed:
 
 - **A runner or a download host failed**, and the log says so: run the failed jobs again with
   `gh run rerun "$RUN" -R "$REPO" --failed`. Artifacts of the jobs that passed are kept.
-- **The upload stopped half-way, or the files differ after the new download.** Write down what the draft holds and, for
-  a difference, the file and both digests. Then empty the draft and run the failed job again as above:
+- **The draft is not empty**, and the run says so before it builds anything, or **the upload stopped half-way, or the files differ
+  after the new download.** Write down what the draft holds and, for a difference, the file and both digests. Then empty the
+  draft and run the failed job again as above:
 
   ```bash
   gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' | while read -r name; do
@@ -120,15 +168,18 @@ Before step 5 the draft stays unpublished, and what to do depends on why the run
   done
   ```
 
+- **The check of the notices fails.** Read the source that it names again. A record or a pin is never changed to what the
+  archive has. When the archive is wrong, or the record, the correction is a new version.
 - **The workflow or its scripts have a defect.** Correct them on `master`, empty the draft, and dispatch step 3 again. The
   tag stays: the source comes from the tag, the scripts from `master`.
 - **A test fails, or something in the tagged tree is wrong.** Do not run it again to get a pass. The tag cannot be
   corrected from `master`: leave this version unpublished and release the correction under the next number.
-- **The release is given up.** The README and the installation guide say that releases from this version on carry
-  archives. Take that back with a commit on `master`.
+- **The release is given up.** The README's badge, the installation guide, its section on Intel Macs and the changelog speak of
+  this version as released. Take that back with a commit on `master`.
 
-After step 5, if step 6 fails:
+After step 6, if step 7 fails:
 
-- **The verification itself has a defect.** Correct it on `master` and dispatch step 6 again.
+- **The verification itself has a defect.** Correct it on `master` and dispatch step 7 again.
 - **A published archive or a documented command does not work.** Leave the files as they are, correct the README, the
   installation guide and the release notes to say what does not work and where, and fix it in the next version.
+- **A public file is not the kept one.** Publish nothing else, change nothing, and find out who wrote it.

@@ -9,6 +9,15 @@
   python3 release.py platform OS ARCH
       nothing, or why a release has no archive for this platform
 
+Before a release is public, on a bundle that was downloaded (its archives and SHA256SUMS):
+
+  python3 release.py identities --tag vX.Y.Z --bundle DIR
+      the checksum of the program in each archive and the versions of Alpine's packages, one line each
+  python3 release.py tested     --tag vX.Y.Z --bundle DIR --tested FILE
+      whether each of them is in FILE, which has such lines for what was tested
+  python3 release.py receipts   --tag vX.Y.Z --bundle DIR --receipts DIR
+      whether the receipts of the notices are of these archives, without a fault, and every control holds
+
 The archives go only into an empty draft that nobody can see yet. A published or immutable release, and
 a draft that holds any file, whole or half uploaded, are refused before anything is written, with a list
 of what the release holds. When something fails after the first file was sent, the list is given again.
@@ -26,6 +35,7 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
 
 # The platforms of a release. The workflow, the record of components and the documents repeat them; selftest.py
 # fails when a copy differs.
@@ -37,7 +47,23 @@ class Refused(Exception):
     pass
 
 
+FEWEST_CONTROLS = 40  # of the notices, for each platform
+
 # ---------------------------------------------------------------- calculations
+
+def untested(lines, tested):
+    """What of a bundle's identities is not among the tested ones, as sentences. Several tested values of one kind are several
+    forms that were tested."""
+    known = {}
+    for platform, what, value in tested:
+        known.setdefault((platform, what), []).append(value)
+    for platform in PLATFORMS:
+        if (platform, "program") not in known:
+            raise Refused("the list of what was tested says nothing about %s" % platform)
+    found = ["%s: %s %s was not tested (tested: %s)" % (p, w, v, ", ".join(known.get((p, w), ["nothing of that name"]))) for p, w, v in lines if v not in known.get((p, w), ())]
+    here = {(p, w) for p, w, _ in lines}
+    return found + ["%s: %s is not in the archive, and was in the tested one" % k for k in sorted(set(known) - here)]
+
 
 def expected_names(tag):
     """The files of a release: an archive for each platform, and their checksums."""
@@ -160,6 +186,54 @@ def fill_and_compare(repo, tag, where, directory, digests):
         raise Refused("the draft of %s is not the bundle: %s" % (tag, "; ".join(found)))
 
 
+def identities(bundle, tag):
+    """[(platform, what, value)] for the archives in a directory."""
+    lines = []
+    for platform in PLATFORMS:
+        with tarfile.open(os.path.join(bundle, "himitsu-bako-%s-%s.tar.gz" % (tag, platform))) as t:
+            lines.append((platform, "program", hashlib.sha256(t.extractfile("./libexec/himitsu-bako/himitsu-bako").read()).hexdigest()))
+            table = t.extractfile("./licenses/COMPONENTS.tsv").read().decode()
+        for name, version, _, origin, _ in (row.split("\t") for row in table.splitlines()):
+            if re.match(r"Alpine \S+ \S+", origin):
+                lines.append((platform, "alpine " + name, version))
+    return sorted(lines)
+
+
+def receipt_faults(receipts, bundle, tag):
+    """What is wrong with the receipts of the notices for the archives in a bundle, as sentences."""
+    found = []
+    for platform in PLATFORMS:
+        def read(name):
+            path = os.path.join(receipts, "notice-receipts-" + platform, name + ".json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return json.load(f)
+            except (OSError, ValueError) as e:
+                found.append("%s: %s" % (platform, e))
+        archive = "himitsu-bako-%s-%s.tar.gz" % (tag, platform)
+        with open(os.path.join(bundle, archive), "rb") as f:
+            digest = hashlib.sha256(f.read()).hexdigest()
+        for name, level in (("archive-only", "archive only"), ("with-build-evidence", "with build evidence")):
+            r = read(name)
+            if r is None:
+                continue
+            if r.get("level") != level or r.get("platform") != platform.replace("-", "_"):
+                found.append("%s: %s is not of the level %s for this platform" % (platform, name, level))
+            elif not r.get("components"):
+                found.append("%s: %s names no component" % (platform, name))
+            elif r.get("faults") != []:
+                found.append("%s: %s has %d faults" % (platform, name, len(r.get("faults") or "?")))
+            elif level == "with build evidence" and (r.get("archive"), r.get("sha256")) != (archive, digest):
+                found.append("%s: %s is of another archive (%s %s)" % (platform, name, r.get("archive"), r.get("sha256")))
+        r = read("controls")
+        if r is not None:
+            controls = r.get("controls", [])
+            if len(controls) < FEWEST_CONTROLS:
+                found.append("%s: the receipt has %d controls, at least %d are wanted" % (platform, len(controls), FEWEST_CONTROLS))
+            found += ["%s: a control does not hold: %s" % (platform, c.get("control")) for c in controls if c.get("holds") is not True]
+    return found
+
+
 def main():
     if sys.argv[1:2] == ["platform"] and len(sys.argv) == 4:
         why = refused_platform("-".join(sys.argv[2:]))
@@ -167,15 +241,33 @@ def main():
             print("release: refused: " + why, file=sys.stderr)
         return 1 if why else 0
     ap = argparse.ArgumentParser()
-    ap.add_argument("command", choices=("commit", "draft", "attach"))
-    ap.add_argument("--repo", required=True)
+    ap.add_argument("command", choices=("commit", "draft", "attach", "identities", "tested", "receipts"))
+    ap.add_argument("--repo")
     ap.add_argument("--tag", required=True)
     ap.add_argument("--id")
     ap.add_argument("--commit")
     ap.add_argument("--bundle")
+    ap.add_argument("--tested")
+    ap.add_argument("--receipts")
     a = ap.parse_args()
+    if not (a.repo if a.command in ("commit", "draft", "attach") else a.bundle) or a.command in ("tested", "receipts") and not getattr(a, a.command):
+        ap.error("%s needs more than that" % a.command)
     try:
         expected_names(a.tag)
+        if a.command == "identities":
+            print("\n".join("\t".join(line) for line in identities(a.bundle, a.tag)))
+            return 0
+        if a.command == "tested":
+            with open(a.tested, encoding="utf-8") as f:
+                known = [tuple(line.rstrip("\n").split("\t")) for line in f if line.strip()]
+            lines = identities(a.bundle, a.tag)
+            found = untested(lines, known)
+            print("\n".join("DIFFERS " + x for x in found) or "all %d identities of the bundle were tested" % len(lines))
+            return 1 if found else 0
+        if a.command == "receipts":
+            found = receipt_faults(a.receipts, a.bundle, a.tag)
+            print("\n".join("FAULT " + x for x in found) or "the notices of the %d archives were checked against their sources: no fault, and every control holds" % len(PLATFORMS))
+            return 1 if found else 0
         if a.command == "commit":
             print(tag_commit(a.repo, a.tag))
         elif a.command == "draft":
@@ -184,7 +276,7 @@ def main():
             if not (a.id and a.commit and a.bundle):
                 ap.error("attach needs --id, --commit and --bundle")
             attach(a.repo, a.tag, a.id, a.commit, a.bundle)
-    except Refused as e:
+    except (Refused, OSError, KeyError, ValueError) as e:
         print("release: refused: %s" % e, file=sys.stderr)
         return 1
     return 0

@@ -8,10 +8,12 @@ import base64
 import contextlib
 import hashlib
 import io
+import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -493,6 +495,64 @@ for script, args in (("package-release-asset.sh", ("source", "stage", "macos", "
         p = subprocess.run(["bash", os.path.join(HERE, "..", script), *args], cwd=tmp, capture_output=True, text=True)
         control("macOS on Intel is refused by " + script, p.returncode == 1 and RETIRED in p.stderr and sorted(os.listdir(tmp)) == ["installed", "root", "source", "unpacked"],
                 p.stderr.strip()[:160])
+
+# ---------------------------------------------------------------- what is compared before a release is public
+
+
+def an_archive(directory, platform, program=b"p", alpine=(("musl", "1.2.5-r24"), ("gmp", "6.3.0-r4")), tag=TAG):
+    """A bundle's archive with the little that these comparisons read."""
+    rows = "".join("%s\t%s\tMIT\tAlpine %s %s (aports %s)\t%s\n" % (n, v, n, v, "a" * 40, n) for n, v in alpine) if platform.startswith("linux") else ""
+    path = os.path.join(directory, "himitsu-bako-%s-%s.tar.gz" % (tag, platform))
+    with tarfile.open(path, "w:gz") as t:
+        for name, data in (("libexec/himitsu-bako/himitsu-bako", program), ("licenses/COMPONENTS.tsv", rows.encode() + b"libgcc\t15.2.0-r2\tGPL\tAlpine gcc 15.2.0-r2; x\tlibgcc\n" * bool(rows))):
+            m = tarfile.TarInfo("./" + name)
+            m.size = len(data)
+            t.addfile(m, io.BytesIO(data))
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    sums = {p: an_archive(tmp, p) for p in R.PLATFORMS}
+    lines = R.identities(tmp, TAG)
+    digest = hashlib.sha256(b"p").hexdigest()
+    control("the identities of a bundle: each program, and Alpine's packages", lines == sorted(
+        [(p, "program", digest) for p in R.PLATFORMS] + [(p, "alpine " + n, v) for p in ("linux-arm64", "linux-x64") for n, v in (("gmp", "6.3.0-r4"), ("libgcc", "15.2.0-r2"), ("musl", "1.2.5-r24"))]), repr(lines)[:200])
+    control("a bundle whose identities were tested", R.untested(lines, lines) == [])
+    other = [("linux-x64", "program", "f" * 64)]
+    control("a second tested form of a program", R.untested([x for x in lines if x[:2] != ("linux-x64", "program")] + other, lines + other) == [])
+    got = R.untested([x for x in lines if x[:2] != ("linux-x64", "program")] + other, lines)
+    control("a program that was not tested", len(got) == 1 and "linux-x64: program " + "f" * 64 in got[0], "; ".join(got))
+    got = R.untested([(p, w, "1.2.6-r0" if w == "alpine musl" else v) for p, w, v in lines], lines)
+    control("another version of an Alpine package", len(got) == 2 and all("alpine musl 1.2.6-r0" in g and "tested: 1.2.5-r24" in g for g in got), "; ".join(got))
+    control("a new Alpine package", len(R.untested(lines + [("linux-x64", "alpine zlib", "1")], lines)) == 1)
+    control("an Alpine package that is gone", len(R.untested([x for x in lines if x[:2] != ("linux-x64", "alpine gmp")], lines)) == 1)
+    refuses("a list of tested identities with nothing for a platform", lambda: R.untested(lines, [x for x in lines if x[0] != "macos-arm64"]), "says nothing about macos-arm64")
+    receipts = os.path.join(tmp, "receipts")
+
+    def write_receipts(**change):
+        for p in R.PLATFORMS:
+            d = os.path.join(receipts, "notice-receipts-" + p)
+            os.makedirs(d, exist_ok=True)
+            for name, body in (("archive-only", {"level": "archive only", "faults": [], "components": [1]}),
+                               ("with-build-evidence", {"level": "with build evidence", "archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p], "faults": [], "components": [1]}),
+                               ("controls", {"controls": [{"control": "c", "holds": True}] * 40})):
+                if p == "linux-x64":
+                    body.update(change.get(name.replace("-", "_"), {}))
+                with open(os.path.join(d, name + ".json"), "w") as f:
+                    json.dump(dict(body, platform=p.replace("-", "_")), f)
+
+    write_receipts()
+    control("receipts without a fault, for the archives of the bundle", R.receipt_faults(receipts, tmp, TAG) == [], "; ".join(R.receipt_faults(receipts, tmp, TAG)))
+    for name, words, change in (("a receipt with a fault", "1 faults", {"archive_only": {"faults": [{"kind": "text"}]}}), ("a receipt of another archive", "is of another archive", {"with_build_evidence": {"sha256": "0" * 64}}),
+                                ("a receipt of the wrong level", "is not of the level", {"with_build_evidence": {"level": "archive only"}}), ("a receipt that names no component", "names no component", {"archive_only": {"components": []}}),
+                                ("a control that does not hold", "does not hold: c", {"controls": {"controls": [{"control": "c", "holds": False}] * 40}}), ("too few controls", "3 controls", {"controls": {"controls": [{"control": "c", "holds": True}] * 3}})):
+        write_receipts(**change)
+        got = R.receipt_faults(receipts, tmp, TAG)
+        control(name, bool(got) and all(words in g and "linux-x64" in g for g in got), "; ".join(got)[:160])
+    os.remove(os.path.join(receipts, "notice-receipts-macos-arm64", "controls.json"))
+    write = R.receipt_faults(receipts, tmp, TAG)
+    control("a receipt that is missing", any("macos-arm64" in g and "controls.json" in g for g in write), "; ".join(write)[:160])
 
 # ---------------------------------------------------------------- the documented commands
 

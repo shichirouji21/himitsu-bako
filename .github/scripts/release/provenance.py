@@ -789,9 +789,9 @@ def read_evidence(directory, archive_file):
     return evidence
 
 
-def summary(platform, level, program, found, receipt, search, told):
+def summary(platform, level, archive, program, found, receipt, search, told):
     """The readable receipt."""
-    out = ["Notices of the archive for %s, checked against their sources" % platform, "", "Level: %s" % level, "Program and scripts read from: %s" % program,
+    out = ["Notices of the archive for %s, checked against their sources" % platform, "", "Level: %s" % level] + (["Archive: %s, sha256 %s" % archive] if archive else []) + ["Program and scripts read from: %s" % program,
            "Result: %d components, %d faults" % (len(receipt), len(found)), ""]
     for r in receipt:
         out.append("%-5s%s %s  [%s]  in %s, at %s" % (r["result"], r["component"], r["version"], r["licence"], ", ".join(r["inside"]), r["place"]))
@@ -836,11 +836,12 @@ def main():
         print("FAIL %s: %s: %s" % f)
     print("provenance: %s, %s: %d components, %d faults" % (a.platform, level, len(receipt), len(found)))
     if a.receipt:
-        out = {"platform": a.platform, "level": level, "program read from": a.program, "components": receipt, "search": search, "sources": ref.told, "faults": [f._asdict() for f in found]}
+        name, digest = evidence["archive"] if evidence else (None, None)
+        out = {"platform": a.platform, "level": level, "archive": name, "sha256": digest, "program": sources.digest(archive.executables[record.PROGRAM]), "program read from": a.program, "components": receipt, "search": search, "sources": ref.told, "faults": [f._asdict() for f in found]}
         with open(a.receipt + ".json", "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1, ensure_ascii=False)
         with open(a.receipt + ".txt", "w", encoding="utf-8") as f:
-            f.write(summary(a.platform, level, a.program, found, receipt, search, ref.told))
+            f.write(summary(a.platform, level, evidence and evidence["archive"], a.program, found, receipt, search, ref.told))
     return 1 if found else 0
 
 
