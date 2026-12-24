@@ -128,24 +128,48 @@ the archives of all platforms.
 - **Archive only** needs the archive and the network. The check works out from the authenticated sources what `licenses/` must
   hold, and compares the whole in both directions: each text, chosen by the project's own metadata where it has some; every
   line of `COMPONENTS.tsv` and `OBSERVED.tsv`; `NOTICE.md` and `BUILD-INFO.txt` word for word; the head, the holders and the
-  quotations of each extract; the sources and scripts that are carried, by name and content. Versions and licence names are
-  those that the sources, Alpine's recipes and the upstream executables state themselves, and these executables are
-  upstream's. Nothing is there that no entry explains.
+  quotations of each extract; the sources and scripts that are carried, by name and content. Versions, and
+  licence names where the metadata has one, are those that the sources, Alpine's recipes and the upstream executables state
+  themselves, and these executables are upstream's. Nothing is there that no entry explains.
 
-  Some things are the archive's own word, because nothing else says them: the commit of the program, whether that is a tag or
-  a candidate, the commit of the scripts, the commit of each Alpine package's recipe, the number of Alpine's build of gcc, the
-  list of the container's packages, and the run that built it. This level cannot tell whether the executable `himitsu-bako`
-  and the Linux tools were built from the sources beside them. A component that neither the archive nor the record names it
-  finds only when an upstream executable records it.
-- **With build evidence** adds what the tools of the build wrote: the libraries and objects in the linkers' maps, the build
-  plan and the generators' log are those of the entries, in both directions; the compiler is built from the source release
-  that the texts come from; Alpine's versions and commits and the list of the container's packages are those of its package
-  database. The evidence is bound to its archive and program by their checksums, which the same job wrote.
+  This level cannot tell whether the executable `himitsu-bako` and the Linux tools were built from the sources beside them. A
+  component that neither the archive nor the record names it finds only when an upstream executable records it.
+- **With build evidence** adds what the tools of the build and the job wrote: the libraries and objects in the linkers' maps,
+  the build plan with its versions and the generators' log are those of the entries, in both directions; the compiler is built
+  from the source release that the texts come from; Alpine's versions and commits and the list of the container's packages are
+  those of its package database; the commits of the program and of the scripts, and whether a tag or a candidate was built,
+  are what the job was given. The evidence is bound to its archive and program by their checksums, which the same job wrote.
+
+Everything that an archive says under `licenses/`, and every choice that the record makes, rests on one of three things:
+
+- **Worked out and compared.** A component of its own says itself what it is: a module in its own file and by the hash that
+  the executables record, a toolchain by its version file, a library of GHC and the program by their Cabal files, an Alpine
+  package by its recipe, GMP, libffi, libXau, libXt, xclip and wl-clipboard by the file from which they are configured. For
+  these the record's version, its source, the number by which it calls that source, the files that it takes as the licence,
+  and whether there is an extract are compared with what the component or its source says. A Cabal file names its licence
+  file; elsewhere every licence file at the top of the source has to be among the texts, and nothing else. What several
+  upstream executables record of one component has to be alike. That a tool under the GPL needs the source of everything
+  inside it, and GMP what linking it again needs, is compared too.
+- **The record's reviewed word**, where nothing else says it. For a work inside another component: its name, `source`, `text`
+  and `licence`. For any component whose own metadata names no licence: `licence`. For a source that does not state its
+  version, as a single file from a repository: `what`, the words that name it; the checksum beside them is checked.
+  Everywhere: `place`, `asks` beyond the two rules above, `why`, `notice` and `elsewhere`. Besides the entries: `excluded`,
+  `dismissed`, `reviewed`, `rests_on_reading`, `own_objects`, `build_scripts` (the self-test looks whether a listed script uses
+  one that is not listed), and the words of `NOTICE.md` and of an extract's head but for what is filled in. The terms of GCC's library come from GCC's repository on its mirror, by checksum, with the version in the address.
+- **The archive's own word**, because nothing else says it: the number of Alpine's build of gcc without the evidence, and the
+  run that built it. Without the evidence also the commits of the program and of the scripts, whether a tag or a candidate was
+  built, the commit of each Alpine package's recipe, and what the list of the container's packages has.
 
 With `--archive` the unpacked tree is compared with the packed file, and the receipt names that file with its checksum.
 Without it the receipt says that a tree was checked and names no archive. A source that was fetched before is checked again
 before it is used: files by their checksum, modules by the hash over their files, repositories by Git's own check of every
 object.
+
+What the comparison does not ask: a commit counts as a project's when the project's address answers for it, and GitHub answers
+for the commits of forks under the address of their parent; for Alpine's recipes the evidence names the commit, and for the
+program the tag does at a release. The modes of files and the place that a link leads to are not compared between tree and
+archive; `checks.py` looks at them in the tree. An extract may give fewer of the terms than the file has, but none that it
+does not have.
 
 A control holds only when the check reports exactly the kinds of fault that were planted, and about nothing else. For each way
 in which a source is authenticated there is one that serves a changed source.

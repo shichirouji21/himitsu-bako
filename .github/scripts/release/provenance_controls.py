@@ -145,7 +145,7 @@ def row_of(archive, name, version=None):
 def agree(archive, ref, name, **change):
     """The record says something else of a component, and the archive has what the packaging makes of that: its texts, its extract and
     its lines in the tables. The check has to see it by what the component or its source says itself."""
-    c, old = entry(ref, name), row_of(archive, name)
+    c, old = next(c for c in ref.entries if c["name"] == name and archive.platform in record.platforms(c)), row_of(archive, name)
     exe, version, place = c["inside"][0], old[1], old[4]
     for n in [n for n in archive.files if n == place or n.startswith(place + "/")]:
         del archive.files[n]
@@ -275,6 +275,9 @@ def controls(b):
     b.case("record and archive agree on a file that is no licence file", agreed_on("nistec", text=["LICENSE", "README.md"]), ["record"], ["nistec"], evidence=False)
     b.case("record and archive agree that a module has no extract", agreed_on("nistec", extract=False), ["record"], ["nistec"], evidence=False)
     b.case("record and archive agree on another toolchain for a work in one", agreed_on("msun", source="toolchain-1_23_12"), ["record"], ["msun"], evidence=False)
+
+    b.case("record and archive agree on no more than a notice for GMP", agreed_on("gmp", asks="source"), ["record"], ["gmp"], evidence=False)
+    b.case("record and archive agree on a file of another module for a work in one", agreed_on("blowfish", **{"in": "x/sys", "text": ["LICENSE"]}), ["record"], ["blowfish"], evidence=False)
 
     def called(name, old, new):
         def plant(a, r, e):

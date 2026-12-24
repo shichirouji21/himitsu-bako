@@ -325,6 +325,8 @@ def check_tie(c, ref, version, fail):
         no("it is inside %s, which is under the GPL, and the record does not ask for its source" % ", ".join(sorted(tools)))
     if name == "gmp" and "relink" not in c["asks"].split():
         no("it is under the LGPL and linked into the program, and the record does not ask for what linking it again needs")
+    if "in" in c and not c["place"].startswith("haskell/") and version and not version.startswith(c["in"] + "-"):
+        no("it lies in %s, and its version is that of something else: %s" % (c["in"], version))
     for source in sorted(named):
         said, what = says_itself(ref, c, source), ref.record.get(source, {}).get("what", "")
         if source.startswith("toolchain-"):
@@ -741,6 +743,7 @@ def check_words(archive, ref, here, lines, unsure, fail):
         for line in some:
             m = re.match(r"\| (\S+) \| ", line)
             who = m[1] if m else next((n for x, n in told.items() if x in line), "NOTICE.md")
+            who = "gmp" if "links GMP statically" in line and "gmp" in unsure else who
             if who not in unsure:
                 fail("notice", who, "%s: %s" % (says, line[:200] or "an empty line"))
     if have != want and not lost and not more:
