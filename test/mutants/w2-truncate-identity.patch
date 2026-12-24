@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -300,6 +300,7 @@
+@@ -331,6 +331,7 @@
      Left why -> pure (Left why)
      Right token -> do
        let tmp = joinPath (cleanPath (storeDir st)) (BC.pack ".hb-identity-" <> token)
@@ -8,7 +8,7 @@
        made <- guard tmp (try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
        case made of
          Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
-@@ -309,7 +310,7 @@
+@@ -340,7 +341,7 @@
                case w of
                  Left e -> pure (Left (renderOs e))
                  Right () -> do
