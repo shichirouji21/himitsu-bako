@@ -409,12 +409,15 @@ def covered(ref, component, exe_tables, archive):
     """{path: bytes} of the source files whose notices of single files belong into the extract of a component."""
     name, exe = component["name"], component["inside"][0]
     key = source_key(component, component["source"], exe)
-    files = ref.files(key)
+    files, kept = ref.files(key), ref.memo.get(("code", key))
+    if not kept or kept[0] is not files:
+        kept = ref.memo[("code", key)] = files, [(n, b, os.path.dirname(n)) for n, b in files.items() if n.endswith(CODE + (".h.in",)) and not APART.search("/" + n)]
+    code = kept[1]
     if key == "ghc":
         top = component["in"] + "/"
-        return {n: b for n, b in files.items() if n.startswith(top) and n.endswith(CODE) and not APART.search("/" + n)}
+        return {n: b for n, b, _ in code if n.startswith(top) and n.endswith(CODE)}
     if exe not in record.UPSTREAM:
-        return {n: b for n, b in files.items() if n.endswith(CODE + (".h.in",)) and not APART.search("/" + n)}
+        return {n: b for n, b, _ in code}
     # Of the upstream executables: every file of the packages that a table of functions names, with the generators beside them.
     prefix = {"module": name + "/", "age": "age/", "fzf": "junegunn/fzf/"}.get(component["source"], "")
     packages = set().union(*(exe_tables[e][0] for e in component["inside"]))
@@ -424,7 +427,7 @@ def covered(ref, component, exe_tables, archive):
     if component["source"] in ("age", "fzf"):
         dirs |= {"cmd/" + e for e in component["inside"]} if component["source"] == "age" else {""}
         assert project
-    return {n: b for n, b in files.items() if n.endswith(CODE) and not APART.search("/" + n) and (os.path.dirname(n) in dirs or os.path.dirname(n).partition("/_asm")[0] in dirs and "/_asm/" in n)}
+    return {n: b for n, b, d in code if n.endswith(CODE) and (d in dirs or "/_asm/" in n and d.partition("/_asm")[0] in dirs)}
 
 
 # ---------------------------------------------------------------- the checks
@@ -454,6 +457,9 @@ def check(archive, ref, evidence=None, searching=True):
             data = sources.fetch(ref.work, asset, "%s/%s" % (ref.pins[pin + "_URL_BASE"], asset), ref.pins["%s_SHA256_%s" % (pin, platform)])
             if ref.once(member, data, lambda b: sources.tar(b, strip=0)[member]) != archive.executables[exe]:
                 fail("executable", exe, "it is not the one of upstream's %s" % asset)
+        except (ValueError, KeyError) as e:
+            trouble(fail, exe, e)
+        try:
             tables[exe] = ref.once("table", archive.executables[exe], readers.function_table)
             r = archive.upstream(exe)
         except (ValueError, KeyError) as e:
@@ -540,7 +546,7 @@ def check(archive, ref, evidence=None, searching=True):
 
     # ------------------------------------------------ the sources, and that nothing else is there
     versions = {n: v for n, v, *_ in lines}
-    check_materials(archive, ref, here, versions, expected, fail)
+    check_materials(archive, ref, here, versions, unsure, expected, fail)
     if platform.startswith("linux"):
         expected[PACKAGES] = "the container"
     for path in sorted(set(archive.files) - set(expected) - TABLES):
@@ -630,8 +636,12 @@ def check_said(component, ref, fail):
     for item in component.get("said_by", ()):
         key, _, rest = item.partition(":")
         path, tilde, words = rest.partition("~")
-        exe = next((e for e in record.UPSTREAM if key in {readers.bare(m[0]) for m in ref.archive.upstream(e)["modules"]}), None)
-        files = ref.files(key if key in ref.record else "module:%s:%s" % (exe, key))
+        if key not in ref.record:
+            exe = next((e for e in record.UPSTREAM if key in {readers.bare(m[0]) for m in ref.archive.upstream(e)["modules"]}), None)
+            if exe is None:
+                raise ValueError("no upstream executable records the module %s" % key)
+            key = "module:%s:%s" % (exe, key)
+        files = ref.files(key)
         data = files.get(path) if not path.endswith("/") else next((b for n, b in sorted(files.items()) if n.startswith(path)), None)
         if data is None:
             fail("said", component["name"], "%s is not in %s" % (path, key))
@@ -693,7 +703,7 @@ def repository(files, top, name, want):
     return ["licenses/%s%s.tar.gz: %s is not that of the commit" % (top, name, n) for n in sorted(set(have) | set(want)) if have.get(n) != want.get(n)]
 
 
-def check_materials(archive, ref, here, versions, expected, fail):
+def check_materials(archive, ref, here, versions, unsure, expected, fail):
     """The sources that a licence asks for, each the authentic one, the program's own, and the scripts."""
     owed = {c["name"] for c in here if "source" in c["asks"].split() and "in" not in c}
     for c in here:
@@ -706,26 +716,23 @@ def check_materials(archive, ref, here, versions, expected, fail):
             continue
         top = "sources/%s/" % name
         carried = {p[len(top):]: b for p, b in archive.files.items() if p.startswith(top)}
-        pin = ref.record.get(c["source"], {}).get("pin", "")
-        try:
-            if c["source"] == "alpine":
-                ref.package(name)
-                recipe, algorithm = ref.got["recipe:" + name], "sha512"
-                want = {"aports/" + n: sources.digest(b, "sha512") for n, b in recipe["files"].items()}
-                want.update({n: x for n, x in recipe["sums"].items() if n not in recipe["files"]})
-            elif c["source"] == "ghc-gmp":
-                want, algorithm = {n: sources.digest(b) for n, b in ref.files("ghc-gmp-carried").items()}, "sha256"
-            elif pin.endswith("_SHA256"):
-                want, algorithm = {os.path.basename(ref.pins[pin.replace("_SHA256", "_URL")]): ref.pins[pin]}, "sha256"
-            else:
-                whole = "%s-%s" % (name, versions.get(name))
-                expected[top + whole + ".tar.gz"] = name
-                for what in repository(carried, top, whole, ref.files(c["source"])):
-                    fail("material", name, what)
-                continue
-        except (ValueError, KeyError) as e:
+        if name in unsure:  # its source is not authentic or not whole, and that is said already
             expected.update({top + n: name for n in carried})
-            trouble(fail, name, e)
+            continue
+        pin = ref.record.get(c["source"], {}).get("pin", "")
+        if c["source"] == "alpine":
+            recipe, algorithm = ref.got["recipe:" + name], "sha512"
+            want = {"aports/" + n: sources.digest(b, "sha512") for n, b in recipe["files"].items()}
+            want.update({n: x for n, x in recipe["sums"].items() if n not in recipe["files"]})
+        elif c["source"] == "ghc-gmp":
+            want, algorithm = {n: sources.digest(b) for n, b in ref.files("ghc-gmp-carried").items()}, "sha256"
+        elif pin.endswith("_SHA256"):
+            want, algorithm = {os.path.basename(ref.pins[pin.replace("_SHA256", "_URL")]): ref.pins[pin]}, "sha256"
+        else:
+            whole = "%s-%s" % (name, versions[name])
+            expected[top + whole + ".tar.gz"] = name
+            for what in repository(carried, top, whole, ref.files(c["source"])):
+                fail("material", name, what)
             continue
         expected.update({top + n: name for n in want})
         for n in sorted(want):

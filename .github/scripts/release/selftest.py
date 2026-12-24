@@ -348,6 +348,9 @@ with tempfile.TemporaryDirectory() as tmp:
     h1 = "h1:" + base64.b64encode(hashlib.sha256(listing.encode()).digest()).decode()
     control("a module's archive by the hash that an executable records", S.module(cache, "example.org/q", "v1", h1) == {"LICENSE": body})
     real, S.download = S.download, lambda url, tries=1: module.getvalue()
+    with zipfile.ZipFile(io.BytesIO(module.getvalue())) as z, zipfile.ZipFile(os.path.join(cache, "modules/example.org_r@v1.zip"), "w") as other:
+        other.writestr("example.org/q@v1/LICENSE", z.read("example.org/q@v1/LICENSE"))
+    refuses("a module's archive with the files of another module, whatever its hash", lambda: S.module(cache, "example.org/r", "v1", h1), "is not the one that the executable records")
     refuses("a module's archive with another hash", lambda: S.module(cache, "example.org/q", "v1", "h1:AAAA"), "is not the one that the executable records")
     S.download = real
 
