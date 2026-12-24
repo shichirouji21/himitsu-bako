@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components as C  # noqa: E402
 import documented as D  # noqa: E402
 import e2e as E  # noqa: E402
+import record as K  # noqa: E402
 import release as R  # noqa: E402
 
 failed = []
@@ -68,6 +69,49 @@ notices_control("a source without the extract of its notices", "the source of mu
 control("a source that is known to have no notice", not found(sources=SOURCES | {"gtk-shell"}))
 notices_control("an executable with nothing observed inside", "nothing was observed inside fzf", executables=EXES + ("fzf",))
 control("a notice of another version", len(found(notices=[(c, "7" if c == "musl" else v, a, b, d) for c, v, a, b, d in NOTICES])) == 2)
+
+# ---------------------------------------------------------------- the record of whose code is inside
+
+ENTRY = {"name": "q", "version": "1", "inside": ["himitsu-bako"], "platforms": "all", "shown_by": ["library:libHS{name}"], "source": "s",
+         "text": ["LICENSE"], "licence": "MIT", "place": "{name}-{version}", "asks": "notice"}
+SOURCE = {"what": "q's release", "url": "https://example.org/q", "sha256": "0" * 64}
+
+
+def record_faults(change=None, source=None, data=None):
+    return K.faults(data or {"source": {"s": source or SOURCE}, "component": [dict(ENTRY, **(change or {}))]})
+
+
+control("the record has the right form", K.faults(K.tomllib.load(open(os.path.join(os.path.dirname(K.__file__), "components.toml"), "rb"))) == [])
+control("an entry in the right form, its names filled in", record_faults() == [] and [(c["shown_by"], c["place"]) for c in K.expand({"component": [ENTRY]})]
+        == [(["library:libHSq"], "q-1")], "; ".join(record_faults()))
+control("a version that the archive says stays open", K.expand({"component": [dict(ENTRY, version="recorded")]})[0]["place"] == "q-{version}")
+control("what a family gives, and what a member says instead", [(c["licence"], c["asks"]) for c in K.expand(
+    {"family": {"f": dict(ENTRY)}, "component": [{"family": "f", "name": "a", "licence": "BSD-2-Clause"}]})] == [("BSD-2-Clause", "notice")])
+for name, words, change in (
+        ("an entry without a licence", "licence is missing", {"licence": ""}),
+        ("a field that does not exist", "licnce is not a field", {"licnce": "MIT"}),
+        ("a family that does not exist", "family is not a field", {"family": "g"}),
+        ("a platform that does not exist", "a platform that is none", {"platforms": ["macos_x64"]}),
+        ("an executable that does not exist", "an executable that is none", {"inside": ["gpg"]}),
+        ("a Linux tool on macOS", "are not on macOS", {"inside": ["xclip"]}),
+        ("evidence of an unknown kind", "'word:q' is no evidence", {"shown_by": ["word:q"]}),
+        ("evidence with a part missing", "'object:libq' is no evidence", {"shown_by": ["object:libq"]}),
+        ("nothing that shows it", "nothing shows it", {"shown_by": []}),
+        ("a work that is inside and has no text", "it is inside and has no text", {"text": []}),
+        ("a source that is not in the record", "the source t is not in the record", {"source": "t"}),
+        ("an obligation of an unknown kind", "is not something a licence asks for", {"asks": "thanks"}),
+        ("a work that is nowhere, without a reason", "no reason is given", {"platforms": [], "text": []})):
+    got = record_faults(change)
+    control("the record: " + name, any(words in g for g in got), "; ".join(got) or "accepted")
+for name, words, source in (
+        ("a source that nothing authenticates", "exactly one of", {"what": "x", "url": "https://example.org"}),
+        ("a source with two ways", "exactly one of", dict(SOURCE, pin="Q_COMMIT")),
+        ("a checksum that is cut short", "a checksum of 64 digits", dict(SOURCE, sha256="0" * 12))):
+    got = record_faults(source=source)
+    control("the record: " + name, any(words in g for g in got), "; ".join(got) or "accepted")
+got = record_faults(data={"source": {"s": SOURCE, "t": SOURCE}, "component": [ENTRY, ENTRY]})
+control("the record: an entry twice, and a source that nothing uses", any("a second entry" in g for g in got) and any("source t: nothing uses it" in g for g in got))
+control("the record: no entry at all", record_faults(data={"source": {}}) == ["the record has no entry"])
 
 # ---------------------------------------------------------------- linker maps
 

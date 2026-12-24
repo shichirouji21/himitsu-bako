@@ -1,0 +1,1082 @@
+# Whose code is inside the executables of a release archive, where its licence text comes from, and why.
+# README.md beside this file defines what "inside" means ("Whose code is inside"). record.py reads this file and
+# checks its form. One entry for each project; an entry says:
+#
+#   name, version   as the archive names them. Version "recorded": as the executable records it. "installed": the
+#                   package that Alpine installed for the build.
+#   inside          the executables that have it.
+#   platforms       where: "all", or some of macos_arm64, linux_arm64, linux_x64, or none ([]) for a work that a
+#                   source holds and no executable has today.
+#   elsewhere       why the evidence shows on another platform without the work.
+#   shown_by        what shows that it is inside; one of them is enough:
+#                     library:NAME          the linker's map: a member of the archive NAME, without its version
+#                     object:NAME:OBJECT    the linker's map: this object of the archive NAME
+#                     symbol:NAME:PART      the linker's map: a symbol with this part in its name
+#                     module                the executable's record of its modules
+#                     toolchain, project    the same record: the compiler, and the executable's own project
+#                     file:PATH             the executable's table of functions: one that comes from this file
+#                     package:PATH          the same table: a function of this package (for a file with data only)
+#                                           Both are named like modules, without the host in front.
+#                     apk                   the linker's map and Alpine's package database
+#                     built                 a library or a tool that the build compiles itself
+#                     description:FILE      the log of the generator that made code from this file
+#                     program:FILE          a file of this repository
+#   source          a table below, or "own": the source of the component itself. "in" names the source's part.
+#   text            the files of that source that are its licence and its notices. FILE:FIRST-LAST are lines of one,
+#                   for a work whose file says of itself what applies. "cabal" is the file that the library's own
+#                   Cabal file names as its licence.
+#   licence         as the source declares it.
+#   place           where the texts lie in licenses/.
+#   asks            what the licence asks for: "notice" (its text goes with the executables), "source" (the source
+#                   goes with them), "relink" (what is needed to link another version), "nothing".
+#   why             the reviewer's reasons where a judgement was made.
+#
+# A family gives its members what they have in common; {name} and {version} are those of the member.
+# This is an engineering reading of the licences, not legal advice.
+
+# ---------------------------------------------------------------- sources
+# How each is authenticated: "pin" names a line of pins.sh (a checksum or a commit); "recorded" takes the hash or the
+# commit that the shipped executable records; "recipe" takes the checksums in Alpine's recipe at the commit of the
+# installed package; url with sha256 is a file of its own; a second
+# address is asked when the first does not answer.
+
+[source.ghc]
+what = "GHC's source release 9.10.3, with the libraries that come with the compiler"
+pin = "GHC_SOURCE_SHA256"
+
+[source.ghc-libffi]
+what = "libffi 3.4.6 as GHC's source release carries it (libffi-tarballs)"
+pin = "GHC_SOURCE_SHA256"
+
+[source.ghc-gmp]
+what = "GMP 6.3.0 as GHC's source release carries it (libraries/ghc-bignum/gmp/gmp-tarballs)"
+pin = "GHC_SOURCE_SHA256"
+
+[source.module]
+what = "the archive of a module, by the hash (h1) that the executable records for it"
+recorded = "h1"
+
+[source.age]
+what = "age's repository at the commit that the executables record"
+recorded = "commit"
+url = "https://github.com/FiloSottile/age.git"
+
+[source.fzf]
+what = "fzf's repository at the commit that the executable records"
+recorded = "commit"
+url = "https://github.com/junegunn/fzf.git"
+
+[source.toolchain-1_25_5]
+what = "the source release of the compiler and standard library of age and age-keygen"
+url = "https://go.dev/dl/go1.25.5.src.tar.gz"
+sha256 = "22a5fd0a91efcd28a1b0537106b9959b2804b61f59c3758b51e8e5429c1a954f"
+
+[source.toolchain-1_23_12]
+what = "the source release of the compiler and standard library of fzf"
+url = "https://go.dev/dl/go1.23.12.src.tar.gz"
+sha256 = "e1cce9379a24e895714a412c7ddd157d2614d9edbe83a84449b6e1840b4f1226"
+
+[source.alpine]
+what = "the source that the recipe of the installed Alpine package names, with the recipe's own checksums"
+recipe = "https://github.com/alpinelinux/aports.git"
+
+[source.xclip]
+what = "xclip's repository at tag 0.13"
+pin = "XCLIP_COMMIT"
+
+[source.wl-clipboard]
+what = "wl-clipboard's repository at tag v2.3.0"
+pin = "WL_CLIPBOARD_COMMIT"
+
+[source.libXau]
+what = "X.Org's release of libXau"
+pin = "LIBXAU_SHA256"
+
+[source.libXt]
+what = "X.Org's release of libXt"
+pin = "LIBXT_SHA256"
+
+[source.gcc-exception]
+what = "GCC's repository at the tag of release 15.2.0, on its mirror"
+url = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING.RUNTIME"
+sha256 = "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+
+[source.gcc-gpl]
+what = "the same"
+url = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3"
+sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+
+[source.unicode-15_1]
+what = "the licence in Unicode's own repository of its data files, at tag final-15.1-20230908"
+url = "https://raw.githubusercontent.com/unicode-org/unicodetools/9595f090650e99e3e752b37a7a3866ac8a91999b/LICENSE"
+sha256 = "9ba0dc030e14ab692310b5395ea4f3a4921bcdbc1b9dbcebb1f81d83eb08f4e6"
+
+[source.unicode-15_0]
+what = "the same at tag release-2022-09-16-u15-0"
+url = "https://raw.githubusercontent.com/unicode-org/unicodetools/f6478e318a43632989bda65b8e0134088efd9c5f/LICENSE"
+sha256 = "80b381b2f157c31e7f3222bdb932bda9fbd7b335e888beec56820fb2993363de"
+
+[source.primitive]
+what = "primitive's repository at release 0.9.0.0"
+url = "https://raw.githubusercontent.com/haskell/primitive/0b64fae48295f566fc6fec8e86f268924eb27683/LICENSE"
+sha256 = "cd6b51ecce7bc97a7bbd8500797c350a72f2f9c8e3aaf9d7154b9064d16316ea"
+
+[source.singletons]
+what = "singletons' repository on 2020-03-25"
+url = "https://raw.githubusercontent.com/goldfirere/singletons/fa0006a7984f84a97d9e17fbe02e7d3f4d5cdb0a/LICENSE"
+sha256 = "0570e5dff3a7f66dfdf19a9b59bc08fda5453f9a1a93ef2ddabd844ec7ad9038"
+
+[source.filepath-1_4_2_2]
+what = "filepath's repository at tag v1.4.2.2"
+url = "https://raw.githubusercontent.com/haskell/filepath/2444f9f85220fb33436f3b13ffe5b8f3bb03c223/LICENSE"
+sha256 = "ab5d673bec862e824a264b00113a4ba4fe3edfd303fa7175da85d4e1c7e595cd"
+
+[source.musl]
+what = "musl's release 1.2.5"
+url = "https://musl.libc.org/releases/musl-1.2.5.tar.gz https://distfiles.alpinelinux.org/distfiles/v3.23/musl-1.2.5.tar.gz"
+sha256 = "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4"
+
+[source.curve25519-dalek]
+what = "curve25519-dalek's repository at the commit that the file names"
+url = "https://raw.githubusercontent.com/dalek-cryptography/curve25519-dalek/f630041af28e9a405255f98a8a93adca18e4315b/LICENSE"
+sha256 = "5c5185f08a52890a283f02678cd7d985a03923961bbb616a50ead7bb75d9c1f3"
+
+[source.ecgfp5]
+what = "ecGFp5's repository at the commit that the file names"
+url = "https://raw.githubusercontent.com/pornin/ecgfp5/82325b965f0c4043815e513954a426ba50de903b/LICENSE"
+sha256 = "d06f9a7ebc5b45b87679dd1804eb3f0ed3b21df434f3289cbea66e43a3866ae6"
+
+[source.wuffs]
+what = "Wuffs' repository at the commit that the file names"
+url = "https://raw.githubusercontent.com/google/wuffs/ba3818cb6b473a2ed0b38ecfc07dbbd3a97e8ae7/LICENSE"
+sha256 = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+
+[source.gtk]
+what = "GTK's repository at tag 3.24.43"
+url = "https://gitlab.gnome.org/GNOME/gtk/-/raw/3.24.43/COPYING"
+sha256 = "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c"
+
+# ---------------------------------------------------------------- the program
+
+[[component]]
+name = "himitsu-bako"
+version = "source"
+inside = ["himitsu-bako"]
+platforms = "all"
+shown_by = ["program:himitsu-bako.cabal"]
+source = "own"
+text = ["LICENSE"]
+licence = "BSD-2-Clause"
+place = "himitsu-bako.LICENSE"
+asks = "notice"
+
+[[component]]
+name = "age-bech32"
+version = "himitsu-bako"
+inside = ["himitsu-bako"]
+platforms = "all"
+shown_by = ["program:src/HimitsuBako/Core/Bech32.hs"]
+source = "age"
+text = ["internal/bech32/bech32.go:1-20"]
+licence = "MIT"
+place = "age-bech32"
+asks = "notice"
+why = "The module follows Decode of age's bech32 package step by step, with its six error texts. It is treated as derived from it."
+
+[[component]]
+name = "strconv-integers"
+version = "himitsu-bako"
+inside = ["himitsu-bako"]
+platforms = "all"
+shown_by = ["program:src/HimitsuBako/Core/Args.hs"]
+source = "toolchain-1_23_12"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+place = "strconv-integers"
+asks = "notice"
+why = "parseGoInt, parseGoUint and underscoreOK follow strconv's ParseInt, ParseUint and underscoreOK step by step, down to the four marks for what was read last. The other modules that name a model were compared too: they build the documented result in their own way."
+
+# ---------------------------------------------------------------- GHC's libraries and runtime system
+
+[family.ghc-library]
+inside = ["himitsu-bako"]
+platforms = "all"
+shown_by = ["library:libHS{name}"]
+source = "ghc"
+text = ["cabal"]
+licence = "BSD-3-Clause"
+place = "haskell/{name}-{version}"
+asks = "notice"
+extract = true
+
+[[component]]
+family = "ghc-library"
+name = "base"
+version = "4.20.2.0"
+in = "libraries/base"
+
+[[component]]
+family = "ghc-library"
+name = "bytestring"
+version = "0.12.2.0"
+in = "libraries/bytestring"
+
+[[component]]
+family = "ghc-library"
+name = "containers"
+version = "0.7"
+in = "libraries/containers/containers"
+
+[[component]]
+family = "ghc-library"
+name = "deepseq"
+version = "1.5.0.0"
+in = "libraries/deepseq"
+
+[[component]]
+family = "ghc-library"
+name = "directory"
+version = "1.3.8.5"
+in = "libraries/directory"
+
+[[component]]
+family = "ghc-library"
+name = "exceptions"
+version = "0.10.9"
+in = "libraries/exceptions"
+
+[[component]]
+family = "ghc-library"
+name = "filepath"
+version = "1.5.4.0"
+in = "libraries/filepath"
+why = "The same bytes as os-string's licence file: both are Neil Mitchell's. System/OsPath.hs says of itself \"License : MIT\", by Julian Ospald, and has no text; the package's own declaration is BSD-3-Clause. The extract shows the line. GHC.Internal.System.IO of ghc-internal copies a few lines of this library."
+
+[[component]]
+family = "ghc-library"
+name = "ghc-bignum"
+version = "1.3"
+in = "libraries/ghc-bignum"
+
+[[component]]
+family = "ghc-library"
+name = "ghc-boot-th"
+version = "9.10.3"
+in = "libraries/ghc-boot-th"
+why = "Its own licence file has the bytes of the compiler's licence."
+
+[[component]]
+family = "ghc-library"
+name = "ghc-internal"
+version = "9.1003.0"
+in = "libraries/ghc-internal"
+why = "The same bytes as base's licence file: the library was split off from base."
+
+[[component]]
+family = "ghc-library"
+name = "ghc-prim"
+version = "0.12.0"
+in = "libraries/ghc-prim"
+
+[[component]]
+family = "ghc-library"
+name = "os-string"
+version = "2.0.7"
+in = "libraries/os-string"
+why = "The same bytes as filepath's licence file. System/OsString/Data/ByteString/Short/Internal.hs says of itself \"License : MIT\", by Julian Ospald, and has no text; a part of it is copied from bytestring, which has its own entry."
+
+[[component]]
+family = "ghc-library"
+name = "process"
+version = "1.6.26.1"
+in = "libraries/process"
+
+[[component]]
+family = "ghc-library"
+name = "rts"
+version = "1.0.2"
+in = "rts"
+text = ["LICENSE"]
+why = "The runtime system is a part of GHC itself and has no licence file of its own: rts.cabal names none and says BSD-3-Clause. Its text is the compiler's licence, LICENSE at the top of the source release."
+
+[[component]]
+family = "ghc-library"
+name = "template-haskell"
+version = "2.22.0.0"
+in = "libraries/template-haskell"
+
+[[component]]
+family = "ghc-library"
+name = "time"
+version = "1.12.2"
+in = "libraries/time"
+licence = "BSD-2-Clause"
+
+[[component]]
+family = "ghc-library"
+name = "transformers"
+version = "0.6.1.1"
+in = "libraries/transformers"
+why = "The same bytes as the licence file of containers."
+
+[[component]]
+family = "ghc-library"
+name = "unix"
+version = "2.8.7.0"
+in = "libraries/unix"
+
+[[component]]
+name = "gmp"
+version = "6.3.0"
+inside = ["himitsu-bako"]
+platforms = ["macos_arm64"]
+shown_by = ["symbol:libHSghc-bignum:___gmpn_"]
+source = "ghc-gmp"
+text = ["COPYING", "COPYING.LESSERv3", "COPYINGv2", "COPYINGv3"]
+licence = "LGPL-3.0-or-later OR GPL-2.0-or-later"
+place = "gmp"
+asks = "source relink"
+extract = true
+why = "GHC's macOS distribution has its own copy, with GHC's patch, inside ghc-bignum. On Linux the program links Alpine's."
+
+[[component]]
+name = "libffi-ghc"
+version = "3.4.6"
+inside = ["himitsu-bako"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["library:libCffi"]
+source = "ghc-libffi"
+text = ["LICENSE"]
+licence = "MIT"
+place = "libffi-ghc"
+asks = "notice"
+extract = true
+
+# ---------------------------------------------------------------- works of others inside GHC's libraries
+
+[family.ghc-work]
+version = "ghc-9.10.3"
+inside = ["himitsu-bako"]
+platforms = "all"
+source = "ghc"
+place = "{name}"
+asks = "notice"
+
+[[component]]
+family = "ghc-work"
+name = "xxHash"
+version = "0.8.3"
+shown_by = ["object:libHSrts:Hash"]
+text = ["rts/xxhash.h:1-34"]
+licence = "BSD-2-Clause"
+why = "The hash function of the runtime system, by Yann Collet."
+
+[[component]]
+family = "ghc-work"
+name = "musl-strndup"
+shown_by = ["object:libHSrts:RtsUtils"]
+source = "musl"
+text = ["COPYRIGHT"]
+licence = "MIT"
+why = "stgStrndup in rts/RtsUtils.c, eight lines \"borrowed from the MUSL libc project\". The file does not say from which version; the text is that of the release that Alpine links."
+
+[[component]]
+family = "ghc-work"
+name = "hbc"
+shown_by = ["object:libHSghc-internal:OldList", "object:libHSghc-internal:List", "object:libHSrts:StgPrimFloat"]
+text = ["libraries/ghc-internal/cbits/primFloat.c:1-9", "rts/StgPrimFloat.c:25-27", "libraries/ghc-internal/src/GHC/Internal/Float.hs:18-21"]
+licence = "none named"
+why = "Code of the Haskell compiler hbc by Lennart Augustsson, in list functions, sorting and floating point. GHC's files name it and no terms; hbc's published source has no licence file. The text is what the files say."
+
+[[component]]
+family = "ghc-work"
+name = "nhc-sort"
+shown_by = ["object:libHSghc-internal:OldList"]
+text = ["libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs:1634-1639"]
+licence = "none named"
+why = "The merge sort of Data.List, contributed to the compiler nhc12 by Thomas Nordin. The text is what the file says."
+
+[[component]]
+family = "ghc-work"
+name = "filepath-in-template-haskell"
+version = "1.4.2.2"
+shown_by = ["object:libHStemplate-haskell:Posix"]
+source = "filepath-1_4_2_2"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+why = "template-haskell compiles in its own copy of filepath 1.4.2.2 (vendored-filepath), another version than the library that is linked."
+
+[[component]]
+family = "ghc-work"
+name = "unicode-character-database"
+version = "15.1.0"
+shown_by = ["object:libHSghc-internal:GeneralCategory", "object:libHSghc-internal:SimpleLowerCaseMapping", "object:libHSghc-internal:SimpleTitleCaseMapping", "object:libHSghc-internal:SimpleUpperCaseMapping", "object:libHSghc-internal:DerivedCoreProperties"]
+source = "unicode-15_1"
+text = ["LICENSE"]
+licence = "Unicode-3.0"
+why = "Tables made from the Unicode Character Database. The data files point to Unicode's terms of use and carry no text; the licence is the one in Unicode's own repository of these files at this version."
+
+[[component]]
+family = "ghc-work"
+name = "unicode-data"
+shown_by = ["object:libHSghc-internal:GeneralCategory", "object:libHSghc-internal:SimpleLowerCaseMapping", "object:libHSghc-internal:SimpleTitleCaseMapping", "object:libHSghc-internal:SimpleUpperCaseMapping", "object:libHSghc-internal:DerivedCoreProperties"]
+text = ["libraries/ghc-internal/tools/ucd2haskell/LICENSE"]
+licence = "BSD-3-Clause"
+why = "The modules around those tables, by Composewell Technologies and contributors."
+
+[[component]]
+family = "ghc-work"
+name = "text"
+shown_by = ["object:libHSghc-internal:UTF8"]
+text = ["libraries/text/LICENSE"]
+licence = "BSD-2-Clause"
+why = "UTF-8 routines of the package text, by Tom Harper, Bryan O'Sullivan and Duncan Coutts."
+
+[[component]]
+family = "ghc-work"
+name = "primitive"
+shown_by = ["object:libHSbase:Byte"]
+source = "primitive"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+why = "Data.Array.Byte is derived from the package primitive, by Roman Leshchinskiy. The file does not say from which version; the licence file has not changed since 2009."
+
+[[component]]
+family = "ghc-work"
+name = "singletons"
+shown_by = ["object:libHSghc-internal:Generics"]
+platforms = ["macos_arm64", "linux_arm64", "linux_x64"]
+source = "singletons"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+why = "Class declarations in GHC.Generics copied from the package singletons, by Richard Eisenberg. The file does not say from which version; the licence file was the same from 2013 to 2020."
+
+[[component]]
+family = "ghc-work"
+name = "md5"
+shown_by = ["object:libHSghc-internal:md5"]
+text = ["libraries/ghc-internal/cbits/md5.c:1-16"]
+licence = "public domain"
+asks = "nothing"
+why = "By Colin Plumb. The text is the statement in the file."
+
+[[component]]
+family = "ghc-work"
+name = "llvm-elf-relocations"
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["object:libHSrts:Elf"]
+text = ["rts/linker/ELFRelocs/LICENSE-LLVM.TXT"]
+licence = "NCSA"
+why = "The numbers of ELF relocations in the runtime system's linker, from the LLVM project."
+
+[[component]]
+family = "ghc-work"
+name = "bsd-execvp"
+platforms = ["macos_arm64"]
+elsewhere = "the C library has execvpe there, and the object is one jump to it"
+shown_by = ["object:libHSunix:execvpe"]
+text = ["libraries/unix/cbits/execvpe.c:32-67"]
+licence = "BSD-4-Clause-UC"
+why = "A derivative of BSD's execvp, by the Regents of the University of California. The file still prints the advertising clause, which the University withdrew in 1999 for all its software: ftp://ftp.cs.berkeley.edu/pub/4bsd/README.Impt.License.Change."
+
+[[component]]
+family = "ghc-work"
+name = "dlmalloc-ghc"
+version = "libffi-3.4.6"
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["object:libCffi:closures"]
+source = "ghc-libffi"
+text = ["src/dlmalloc.c:2-5"]
+licence = "public domain"
+asks = "nothing"
+why = "Doug Lea's memory allocator, compiled into libffi by an include. The text is the statement in the file."
+
+# Works that the sources hold and no executable has today. The build ends on the day one is linked.
+
+[[component]]
+family = "ghc-work"
+name = "lens"
+platforms = []
+shown_by = ["symbol:libHScontainers:DataziIntMapziInternal_"]
+text = []
+licence = "BSD-2-Clause"
+why = "alterF of Data.IntMap, taken from the package lens (Control.Lens.At), by Edward Kmett."
+
+[[component]]
+family = "ghc-work"
+name = "containers-in-template-haskell"
+platforms = []
+shown_by = ["symbol:libHStemplate-haskell:LanguageziHaskellziTHziLibziMap_"]
+text = []
+licence = "BSD-3-Clause"
+why = "Language.Haskell.TH.Lib.Map, copied from containers 0.5.5.1, by Daan Leijen and Andriy Palamarchuk."
+
+[[component]]
+family = "ghc-work"
+name = "c2hs"
+platforms = []
+shown_by = ["symbol:libHSunix:SystemziPosixziDynamicLinkerziModule", "symbol:libHSunix:SystemziPosixziDynamicLinkerziPrim_"]
+text = []
+licence = "not read"
+why = "The old interface to the dynamic linker, derived from a module of c2hs by M. Weber and M. Chakravarty."
+
+[[component]]
+family = "ghc-work"
+name = "ryu"
+platforms = []
+shown_by = ["symbol:libHSbytestring:DataziByteStringziBuilderziRealFloat"]
+text = []
+licence = "not read"
+why = "Floating-point numbers as text by the algorithm Ryu, by Lawrence Wu."
+
+# ---------------------------------------------------------------- age, age-keygen and fzf: upstream executables
+# Modules are named as in the executables' records, without the host in front.
+
+[[component]]
+name = "age"
+version = "1.3.1"
+inside = ["age", "age-keygen"]
+platforms = "all"
+shown_by = ["project"]
+source = "age"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+place = "age/age"
+asks = "notice"
+extract = true
+why = "plugin/client.go is Google's, under the same terms; the extract shows its line."
+
+[[component]]
+name = "fzf"
+version = "0.72.0"
+inside = ["fzf"]
+platforms = "all"
+shown_by = ["project"]
+source = "fzf"
+text = ["LICENSE"]
+licence = "MIT"
+place = "fzf/fzf-{version}"
+asks = "notice"
+extract = true
+why = "It embeds its own shell scripts and manual page, which are under the same licence. src/algo/indexbyte2_arm64.s is adapted from the standard library, which has its own entry (runtime)."
+
+[family.age-module]
+version = "recorded"
+inside = ["age", "age-keygen"]
+platforms = "all"
+shown_by = ["module"]
+source = "module"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+place = "age/{name}-{version}"
+asks = "notice"
+extract = true
+
+[[component]]
+family = "age-module"
+name = "edwards25519"
+inside = ["age"]
+
+[[component]]
+family = "age-module"
+name = "hpke"
+
+[[component]]
+family = "age-module"
+name = "nistec"
+inside = ["age"]
+
+[[component]]
+family = "age-module"
+name = "x/crypto"
+text = ["LICENSE", "PATENTS"]
+
+[[component]]
+family = "age-module"
+name = "x/sys"
+text = ["LICENSE", "PATENTS"]
+
+[[component]]
+family = "age-module"
+name = "x/term"
+text = ["LICENSE", "PATENTS"]
+
+[[component]]
+family = "age-module"
+name = "runtime"
+shown_by = ["toolchain"]
+source = "toolchain-1_25_5"
+text = ["LICENSE", "PATENTS"]
+why = "The language's runtime and standard library."
+
+[family.fzf-module]
+version = "recorded"
+inside = ["fzf"]
+platforms = "all"
+shown_by = ["module"]
+source = "module"
+text = ["LICENSE"]
+licence = "MIT"
+place = "fzf/{name}-{version}"
+asks = "notice"
+extract = true
+
+[[component]]
+family = "fzf-module"
+name = "charlievieth/fastwalk"
+text = ["LICENSE", "go.LICENSE"]
+licence = "MIT and BSD-3-Clause"
+why = "Its second licence file is that of the code it took over from the language's own tools."
+
+[[component]]
+family = "fzf-module"
+name = "junegunn/go-shellwords"
+
+[[component]]
+family = "fzf-module"
+name = "mattn/go-isatty"
+
+[[component]]
+family = "fzf-module"
+name = "rivo/uniseg"
+text = ["LICENSE.txt"]
+
+[[component]]
+family = "fzf-module"
+name = "x/sys"
+text = ["LICENSE", "PATENTS"]
+licence = "BSD-3-Clause"
+
+[[component]]
+family = "fzf-module"
+name = "x/term"
+text = ["LICENSE", "PATENTS"]
+licence = "BSD-3-Clause"
+
+[[component]]
+family = "fzf-module"
+name = "runtime"
+shown_by = ["toolchain"]
+source = "toolchain-1_23_12"
+text = ["LICENSE", "PATENTS"]
+licence = "BSD-3-Clause"
+why = "The language's runtime and standard library."
+
+# ---------------------------------------------------------------- works of others inside age, age-keygen and fzf
+# Only files that the executable's own table of functions names count, not every file of a package that is inside:
+# of the mathematical functions that came from other projects, for example, only the logarithm is there.
+
+[family.upstream-work]
+version = "runtime-1.25.5"
+inside = ["age", "age-keygen"]
+platforms = "all"
+source = "toolchain-1_25_5"
+place = "{name}"
+asks = "notice"
+
+[[component]]
+family = "upstream-work"
+name = "bech32"
+version = "age-1.3.1"
+shown_by = ["file:age/internal/bech32/bech32.go"]
+source = "age"
+text = ["internal/bech32/bech32.go:1-20"]
+licence = "MIT"
+why = "A modified version of the reference implementation of BIP 173, by Takatoshi Nakagawa."
+
+[[component]]
+family = "upstream-work"
+name = "fiat-crypto"
+shown_by = ["file:crypto/internal/fips140/nistec/fiat/p256_fiat64.go", "file:crypto/internal/fips140/nistec/fiat/p384_fiat64.go", "file:crypto/internal/fips140/edwards25519/scalar_fiat.go"]
+text = ["src/crypto/internal/fips140/nistec/fiat/README:9-34"]
+licence = "BSD-1-Clause"
+why = "Field arithmetic that the project fiat-crypto generated."
+
+[[component]]
+family = "upstream-work"
+name = "rijndael"
+shown_by = ["file:crypto/internal/fips140/aes/aes_generic.go"]
+text = ["src/crypto/internal/fips140/aes/aes_generic.go:5-30"]
+licence = "public domain"
+asks = "nothing"
+why = "Derived in part from the reference implementation of AES by Vincent Rijmen, Antoon Bosselaers and Paulo Barreto. The text is the statement in the file."
+
+[[component]]
+family = "upstream-work"
+name = "keccak"
+shown_by = ["file:crypto/internal/fips140/sha3/keccakf.go", "file:crypto/internal/fips140/sha3/sha3_amd64.s"]
+text = ["src/crypto/internal/fips140/sha3/keccakf.go:59-60", "src/crypto/internal/fips140/sha3/_asm/keccakf_amd64_asm.go:5-6"]
+licence = "public domain"
+asks = "nothing"
+why = "SHA-3 from the Keccak team's reference code. The generated assembly for x86-64 does not say so; its generator does."
+
+[[component]]
+family = "upstream-work"
+name = "linux-sha512"
+platforms = ["macos_arm64", "linux_arm64"]
+shown_by = ["file:crypto/internal/fips140/sha512/sha512block_arm64.s"]
+text = ["src/crypto/internal/fips140/sha512/sha512block_arm64.s:1-9"]
+licence = "BSD-3-Clause as distributed; the file it names in the Linux kernel is GPL-2.0-only"
+why = "The file says that it is based on the Linux kernel, by Ard Biesheuvel, and names the commit. arch/arm64/crypto/sha512-ce-core.S at that commit is under the GPL, version 2 only. The language's project gives its file out under its own licence and says nothing about another grant. The text is the head of the file."
+
+[[component]]
+family = "upstream-work"
+name = "msun"
+inside = ["age"]
+shown_by = ["file:math/log.go"]
+text = ["src/math/log.go:11-23"]
+licence = "SunPro"
+why = "The logarithm of FreeBSD's mathematical library, by Sun Microsystems."
+
+[[component]]
+family = "upstream-work"
+name = "blowfish"
+version = "x/crypto-v0.45.0"
+inside = ["age"]
+shown_by = ["file:x/crypto/blowfish/cipher.go"]
+source = "module"
+in = "x/crypto"
+text = ["blowfish/cipher.go:16-17"]
+licence = "public domain"
+asks = "nothing"
+why = "A port of Bruce Schneier's implementation in C. The text is the statement in the file; that the original is in the public domain is said on the page that it names."
+
+[[component]]
+family = "upstream-work"
+name = "bevand-md5"
+inside = ["age"]
+shown_by = ["file:crypto/md5/md5block_amd64.s", "file:crypto/md5/md5block_arm64.s"]
+text = ["src/crypto/md5/_asm/md5block_amd64_asm.go:5-10", "src/crypto/md5/_asm/md5block_amd64_asm.go:29-33"]
+licence = "public domain"
+asks = "nothing"
+why = "By Marc Bevand. The generated assembly for x86-64 does not say so; its generator does. The one for ARM64 is derived from it."
+
+[[component]]
+family = "upstream-work"
+name = "curve25519-dalek"
+inside = ["age"]
+shown_by = ["file:crypto/internal/fips140/edwards25519/scalar.go"]
+source = "curve25519-dalek"
+text = ["LICENSE"]
+licence = "BSD-3-Clause"
+why = "One function (nonAdjacentForm) is adapted from it."
+
+[[component]]
+family = "upstream-work"
+name = "ecgfp5"
+inside = ["age"]
+shown_by = ["file:crypto/internal/fips140/nistec/p224_sqrt.go"]
+source = "ecgfp5"
+text = ["LICENSE"]
+licence = "MIT"
+why = "A square root is adapted from it, by Thomas Pornin."
+
+[[component]]
+family = "upstream-work"
+name = "inferno-memmove"
+version = "runtime-1.25.5 and 1.23.12"
+inside = ["age", "age-keygen", "fzf"]
+platforms = ["linux_x64"]
+shown_by = ["file:runtime/memmove_amd64.s"]
+text = ["src/runtime/memmove_amd64.s:1-24"]
+licence = "MIT"
+why = "Derived from the operating system Inferno, by Lucent Technologies and Vita Nuova."
+
+[[component]]
+family = "upstream-work"
+name = "linux-vdso-parser"
+version = "runtime-1.25.5 and 1.23.12"
+inside = ["age", "age-keygen", "fzf"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["file:runtime/vdso_linux.go"]
+text = ["src/runtime/vdso_linux.go:13-14"]
+licence = "CC0-1.0"
+asks = "nothing"
+why = "Based on a sample in the Linux kernel's source by Andrew Lutomirski, which that file gives out under CC0."
+
+[[component]]
+family = "upstream-work"
+name = "unicode-character-database"
+version = "15.0.0"
+inside = ["age", "age-keygen", "fzf"]
+shown_by = ["package:unicode", "package:rivo/uniseg"]
+source = "unicode-15_0"
+text = ["LICENSE"]
+licence = "Unicode-DFS-2016"
+place = "unicode-character-database-15.0.0"
+why = "The tables of the standard library's package unicode, and in fzf those of rivo/uniseg and of src/algo/normalize.go. The licence is the one in Unicode's own repository of these files at this version."
+
+[[component]]
+family = "upstream-work"
+name = "wuffs"
+version = "runtime-1.23.12"
+inside = ["fzf"]
+shown_by = ["file:strconv/eisel_lemire.go"]
+source = "wuffs"
+text = ["LICENSE"]
+licence = "Apache-2.0"
+why = "Reading decimal numbers: the file closely follows the implementation in Wuffs, by the same author, and names fast_double_parser as the origin of the algorithm. Both are under this licence."
+
+# ---------------------------------------------------------------- the Linux tools and what is linked into them
+# Everything inside a tool under the GPL goes into the archive as source too.
+
+[[component]]
+name = "xclip"
+version = "0.13"
+inside = ["xclip"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["built"]
+source = "xclip"
+text = ["COPYING"]
+licence = "GPL-2.0-or-later"
+place = "xclip"
+asks = "source"
+extract = true
+
+[[component]]
+name = "wl-clipboard"
+version = "2.3.0"
+inside = ["wl-copy", "wl-paste"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["built"]
+source = "wl-clipboard"
+text = ["COPYING"]
+licence = "GPL-3.0-or-later"
+place = "wl-clipboard"
+asks = "source"
+extract = true
+
+[[component]]
+name = "libXau"
+version = "1.0.12"
+inside = ["xclip"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["built"]
+source = "libXau"
+text = ["COPYING"]
+licence = "MIT"
+place = "libXau"
+asks = "notice source"
+extract = true
+
+[[component]]
+name = "libXt"
+version = "1.3.1"
+inside = ["xclip"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["built"]
+source = "libXt"
+text = ["COPYING"]
+licence = "MIT"
+place = "libXt"
+asks = "notice source"
+extract = true
+
+[family.alpine]
+version = "installed"
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["apk"]
+source = "alpine"
+text = ["COPYING"]
+licence = "MIT"
+place = "{name}"
+asks = "notice source"
+extract = true
+
+[[component]]
+family = "alpine"
+name = "musl"
+inside = ["himitsu-bako", "wl-copy", "wl-paste", "xclip"]
+text = ["COPYRIGHT"]
+
+[[component]]
+name = "libgcc"
+version = "installed"
+inside = ["himitsu-bako", "wl-copy", "wl-paste", "xclip"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["apk"]
+source = "gcc-exception"
+text = ["COPYING.RUNTIME", "gcc-gpl:COPYING3"]
+licence = "GPL-3.0-or-later WITH GCC-exception-3.1"
+place = "libgcc"
+asks = "notice"
+why = "The compiler's runtime library. Its exception lets a program that this compiler made carry it without its source. The texts are pinned for release 15.2.0; the build ends when Alpine's compiler is another."
+
+[[component]]
+family = "alpine"
+name = "gmp"
+inside = ["himitsu-bako"]
+text = ["COPYING", "COPYING.LESSERv3", "COPYINGv2", "COPYINGv3"]
+licence = "LGPL-3.0-or-later OR GPL-2.0-or-later"
+asks = "source relink"
+
+[[component]]
+family = "alpine"
+name = "libffi"
+inside = ["wl-copy", "wl-paste"]
+text = ["LICENSE", "LICENSE-BUILDTOOLS"]
+
+[[component]]
+family = "alpine"
+name = "wayland"
+inside = ["wl-copy", "wl-paste"]
+
+[[component]]
+family = "alpine"
+name = "wayland-protocols"
+inside = ["wl-copy", "wl-paste"]
+why = "Not linked: wl-clipboard's build generates code from its descriptions."
+
+[[component]]
+family = "alpine"
+name = "libx11"
+inside = ["xclip"]
+licence = "X11"
+
+[[component]]
+family = "alpine"
+name = "libxcb"
+inside = ["xclip"]
+
+[[component]]
+family = "alpine"
+name = "libxdmcp"
+inside = ["xclip"]
+
+[[component]]
+family = "alpine"
+name = "libxmu"
+inside = ["xclip"]
+
+[[component]]
+family = "alpine"
+name = "libice"
+inside = ["xclip"]
+licence = "X11"
+
+[[component]]
+family = "alpine"
+name = "libsm"
+inside = ["xclip"]
+
+[[component]]
+family = "alpine"
+name = "xtrans"
+inside = ["xclip"]
+shown_by = ["object:libICE:icetrans", "object:libX11:xim_trans"]
+why = "Compiled into libICE and libX11 by an include. The version is the one installed for the build; Alpine may have built the libraries with an earlier one."
+
+[[component]]
+family = "alpine"
+name = "xcb-proto"
+inside = ["xclip"]
+shown_by = ["object:libxcb:xproto", "object:libxcb:bigreq", "object:libxcb:xc_misc"]
+why = "libxcb's functions are generated from its descriptions. The version is the one installed for the build; Alpine may have built the library with an earlier one."
+
+[[component]]
+family = "alpine"
+name = "xorgproto"
+inside = ["xclip"]
+shown_by = ["object:libX11:KeysymStr", "object:libX11:StrKeysym"]
+text = ["COPYING-*"]
+licence = "BSD-2-Clause AND MIT AND X11"
+why = "The names of the keys in libX11, a table made from keysymdef.h. The version is the one installed for the build; Alpine may have built the library with an earlier one."
+
+[[component]]
+name = "dlmalloc"
+version = "libffi"
+inside = ["wl-copy", "wl-paste"]
+platforms = ["linux_arm64"]
+shown_by = ["object:libffi:closures"]
+source = "alpine"
+in = "libffi"
+text = ["src/dlmalloc.c:statement"]
+licence = "public domain"
+place = "dlmalloc"
+asks = "nothing"
+why = "Doug Lea's memory allocator, compiled into libffi by an include. The text is the statement in the file."
+
+[[component]]
+name = "des-eay"
+version = "libxdmcp"
+inside = ["xclip"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["object:libXdmcp:Wraphelp"]
+source = "alpine"
+in = "libxdmcp"
+text = ["Wraphelp.c:statement"]
+licence = "none named in the file"
+place = "des-eay"
+asks = "source"
+why = "DES routines by eay@psych.psy.uq.oz.au, in a version derived from OpenBSD. The X.Org Foundation gives the file out in libXdmcp with a notice on the export and import of cryptography, which is in the text."
+
+[[component]]
+name = "gtk-primary-selection"
+version = "wl-clipboard-2.3.0"
+inside = ["wl-copy", "wl-paste"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["description:gtk-primary-selection.xml"]
+source = "wl-clipboard"
+text = ["src/protocol/gtk-primary-selection.xml:4-23"]
+licence = "MIT"
+place = "gtk-primary-selection"
+asks = "notice source"
+
+[[component]]
+name = "wlr-data-control"
+version = "wl-clipboard-2.3.0"
+inside = ["wl-copy", "wl-paste"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["description:wlr-data-control-unstable-v1.xml"]
+source = "wl-clipboard"
+text = ["src/protocol/wlr-data-control-unstable-v1.xml:4-26"]
+licence = "HPND-sell-variant"
+place = "wlr-data-control"
+asks = "notice source"
+
+[[component]]
+name = "gtk-shell"
+version = "wl-clipboard-2.3.0"
+inside = ["wl-copy", "wl-paste"]
+platforms = ["linux_arm64", "linux_x64"]
+shown_by = ["description:gtk-shell.xml"]
+source = "gtk"
+text = ["COPYING"]
+licence = "LGPL-2.0-or-later"
+place = "gtk-shell"
+asks = "notice source"
+why = "The file names no holder and no terms. It is byte for byte gdk/wayland/protocol/gtk-shell.xml of GTK 3.24.43, whose licence this is."
+
+# ---------------------------------------------------------------- looked at and left out
+
+[[excluded]]
+name = "cabal-install, tasty, QuickCheck and what they need"
+why = "They build and test the program. The build plan of the executable names none of them, and the linker's map has no object of them."
+
+[[excluded]]
+name = "the bash of the smoke checklist, Alpine's build tools, wayland-scanner"
+why = "Tools of the build and of the tests. What wayland-scanner writes comes from the descriptions, which have entries."
+
+[[excluded]]
+name = "http-client and the Public Suffix List"
+why = "Named here because another program's archives needed them. This program's Cabal file does not depend on them, and neither the build plan nor the linker's map has them."
+
+[[excluded]]
+name = "wyhash, tcmalloc, Abseil's hash table and pdqsort in the upstream executables' runtime"
+why = "The files say \"inspired by\", \"originally based on\" a design that they describe, or name an algorithm. No code file of those projects is named."
+
+[[excluded]]
+name = "Intel's versions of SHA-1, SHA-256 and SHA-512 for x86-64 in age and age-keygen"
+why = "The generators name Intel's engineers as authors of the version in this library and say that the Linux kernel has the same algorithm. They were given to the project by their author, whose copy in the kernel is under a BSD licence too."
+
+[[excluded]]
+name = "constants and layouts of the systems' interfaces"
+why = "Numbers and structures that the compilers' libraries took from the headers of kernels and C libraries, to talk to them. A header that a file includes does not count either."
+
+[[excluded]]
+name = "lndir.c in the runtime system of GHC"
+why = "rts/Hpc.c says that the condition around a call of mkdir comes from there. It is one line for a system that has no archive."
+
+[[excluded]]
+name = "the paper behind the work-stealing queue in GHC's runtime system, and the tutorial behind two operators in transformers"
+why = "Published algorithms and definitions, written anew by the authors that the files name."

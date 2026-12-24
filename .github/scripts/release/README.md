@@ -108,6 +108,7 @@ The checks are checked too: `selftest.py` plants faults that need no archive and
 | `../verify-release-asset.sh` | Verifies an unpacked archive with its source at hand. |
 | `../verify-mise-install.sh` | Verifies what mise installed. |
 | `pins.sh` | Every external input: versions, URLs, checksums, commits. |
+| `components.toml`, `record.py` | The record of whose code is inside each executable, where each text comes from and why; what reads it and checks its form. |
 | `build-haskell.sh`, `build-linux.sh` | The program; everything that is compiled for Linux, and its notices. |
 | `launcher.sh` | `bin/himitsu-bako`. |
 | `archive.sh` | Packs a tree, unpacks an archive after checking it. |
