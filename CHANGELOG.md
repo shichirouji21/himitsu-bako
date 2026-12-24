@@ -5,8 +5,12 @@
 ## 2.0.3
 
 * Fixed: licence notices in the release archives. In 2.0.2 the notices of 16 of GHC's libraries (`bytestring`, `containers`, `time` and others) held the text of the compiler's licence instead of the library's own, and `time` was named BSD-3-Clause where it is BSD-2-Clause.
-* macOS on Intel is retired. From this version on there is no release archive for it, and the flake has no output for `x86_64-darwin`; the package's metadata does not list it either. 2.0.2 is the last release with an archive for Intel Macs. It stays available as it is, with the notices described above, and is not supported. `docs/installation.md` says what to do on an Intel Mac.
-* `src/HimitsuBako/Core/Bech32.hs` now carries the MIT notice of age's bech32 package, from which it is derived.
+* Added to the archives: notices of projects whose code is inside another component and that 2.0.2 did not name, among them works inside `age`, `age-keygen`, `fzf` and GHC's libraries; extracts of the holders named in single source files; the program's own source and the scripts of the build, beside the source of GMP, so that the program can be linked with another GMP.
+* Every notice comes from its own project's source, and the release checks fetch these sources again and compare. `.github/scripts/release/README.md` says how, and what such a check cannot show.
+* `age` and `age-keygen` for ARM64 contain a file of their language's standard library that names code of the Linux kernel under the GPL, version 2, as its basis. They are the official executables, as before; `licenses/NOTICE.md` in the archive has the details.
+* macOS on Intel is retired. From this version on there is no release archive for it, and the flake has no output for `x86_64-darwin`; the package's metadata does not list it either. 2.0.2 is the last release with an archive for Intel Macs. It stays available as it is, with the notices described above, and is not supported. On an Intel Mac name version 2.0.2 before upgrading with mise: `mise use -g github:shichirouji21/himitsu-bako@2.0.2`. `docs/installation.md` has more.
+* The commands for installing by hand say so when there is no archive for the machine.
+* Three modules carry the notices of the projects whose code they follow: `src/HimitsuBako/Core/Bech32.hs` that of age's bech32 package (MIT), `src/HimitsuBako/Core/Args.hs` and `src/HimitsuBako/Shell/Files.hs` that of a standard library (BSD 3-Clause).
 * Unchanged: the command line, the messages and the store format are those of 2.0.2. Upgrading or rolling back is installing the other version.
 
 ## 2.0.2

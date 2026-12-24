@@ -66,15 +66,16 @@ printf '/nix/store/0000-planted\n' >> "$bad/licenses/BUILD-INFO.txt"
 must_fail "a path in the Nix store" "BUILD-INFO.txt contains '/nix/store/'" structure "$bad" "$arch"
 
 # ---------------------------------------------------------------- the components
-# What is known to be linked was observed.
-known=("himitsu-bako bytestring" "himitsu-bako gmp" "himitsu-bako xxHash" "himitsu-bako unicode-character-database" "age x/crypto" "fzf rivo/uniseg")
+# Whether each text is the right one is controlled in provenance_controls.py; here it is the structure alone.
+# What is known to be linked is in the table.
+known=("himitsu-bako bytestring" "himitsu-bako gmp" "himitsu-bako xxHash" "himitsu-bako unicode-character-database" "age x/crypto" "age bech32" "fzf rivo/uniseg")
 [[ $os != linux ]] || known+=("himitsu-bako musl" "xclip libx11" "wl-copy wayland" "wl-paste wayland-protocols"
   "wl-copy gtk-primary-selection" "wl-paste wlr-data-control" "wl-copy gtk-shell" "xclip xtrans" "xclip xcb-proto" "xclip xorgproto")
 for pair in "${known[@]}"; do
   if grep -q "^${pair/ /$'\t'}"$'\t' "$good/licenses/OBSERVED.tsv"; then
-    echo "ok   observed: ${pair/ / has } inside"
+    echo "ok   in the table: ${pair/ / has } inside"
   else
-    echo "FAIL not observed: $pair"
+    echo "FAIL not in the table: $pair"
     failed=1
   fi
 done
@@ -89,10 +90,7 @@ rm -r "$bad/licenses/sources/gmp"
 must_fail "a library whose source is owed and missing" "gmp needs its source" structure "$bad" "$arch"
 planted
 rm "$bad/licenses/gmp/NOTICES-IN-SOURCE.txt"
-must_fail "a source without the extract of its notices" "the source of gmp is there, and no notice of it" structure "$bad" "$arch"
-planted
-sed '/^====/,$d' "$good/licenses/gmp/NOTICES-IN-SOURCE.txt" > "$bad/licenses/gmp/NOTICES-IN-SOURCE.txt"
-must_fail "an extract with no notice in it" "the source of gmp is there, and no notice of it" structure "$bad" "$arch"
+must_fail "a component without the extract of its notices" "no NOTICES-IN-SOURCE.txt for gmp" structure "$bad" "$arch"
 if [[ $os == linux ]]; then
   planted
   rm -r "$bad/licenses/sources/libx11"
@@ -105,9 +103,9 @@ if [[ $os == linux ]]; then
   must_fail "the same without its notice" "is inside xclip and has no notice" structure "$bad" "$arch"
   for holder in "Hewlett-Packard Company" "International Business Machines"; do
     if grep -q "$holder" "$good/licenses/libXt/NOTICES-IN-SOURCE.txt"; then
-      echo "ok   observed: libXt's source has a notice of $holder"
+      echo "ok   in the extract: libXt's source has a notice of $holder"
     else
-      echo "FAIL not observed: $holder in libXt"
+      echo "FAIL not in the extract: $holder in libXt"
       failed=1
     fi
   done
