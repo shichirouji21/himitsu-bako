@@ -250,6 +250,31 @@ def text_of(ref, component, item, exe):
     return out
 
 
+def origin_of(c, ref, exe, version):
+    """What the archive must say about where an entry's text is from: the source as the record describes it, with the checksum,
+    commit or hash by which this check, and not the packaging, found it authentic."""
+    names, said = c["source"] if isinstance(c["source"], list) else [c["source"]], []
+    for item in c["text"]:
+        first = item.partition(":")[0]
+        name = first if first in ref.record else names[0]
+        key = source_key(c, name, exe)
+        ref.files(key)
+        if name == "own":
+            one = "https://github.com/shichirouji21/himitsu-bako"
+        elif name == "alpine":
+            origin = c.get("in", c["name"])
+            one = "Alpine %s %s (aports %s)" % (origin, *ref.archive.alpine[origin])
+        else:
+            one = "%s (%s)" % ("the module's archive, by the hash that the executable records" if name == "module" else ref.record[name]["what"], ref.told[key])
+        said += [one] if one not in said else []
+    said = "; ".join(said)
+    if c["name"] == "libgcc":
+        said = "Alpine gcc %s; %s" % (version, said)
+    if {"source", "relink"} & set(c["asks"].split()) and c["source"] != "own":
+        said += "; its source is in licenses/sources/" + c.get("in", c["name"])
+    return said + (". " + c["why"] if c.get("why") else "")
+
+
 def says(shipped, source, words):
     """Why a statement is not what a file says of itself; None when it is. Every line of it is in the file, in this order, and so
     are the words."""
@@ -370,6 +395,10 @@ def check(archive, ref, evidence=None, searching=True):
                     fail("version", name, "the archive says %s, the source %s" % (r[1], declared["version"]))
                 if r[2] != declared["licence"]:
                     fail("licence", name, "the archive says %s, the source declares %s" % (r[2], declared["licence"]))
+                said = origin_of(c, ref, exe, r[1])
+                if r[3] != said:
+                    n = next((n for n, (x, y) in enumerate(zip(r[3], said)) if x != y), min(len(r[3]), len(said)))
+                    fail("origin", name, "the archive says of its text that it is from: %s; it is from: %s" % tuple(("... " if n > 30 else "") + x[max(0, n - 30):n + 120] for x in (r[3], said)))
             pieces = []
             for item in items:
                 for filename, data, where in text_of(ref, c, item, exe):

@@ -123,8 +123,10 @@ It runs nothing from the archive, so one machine can check the archives of all p
 - **Archive only** needs the archive and the network. Each text is the project's own, by its own metadata where it has some; the
   licence name and the version are those that the source declares; the modules, compilers and commits are those that the upstream
   executables record, and these executables are upstream's; the works inside them are where their tables of functions show them;
-  the sources and scripts are complete and authentic; nothing is there that no entry explains. It takes from the archive's own
-  words: an Alpine package's version and commit, and the commits of the program and of the scripts.
+  the sources and scripts are complete and authentic; the source that the tables name for a text is the one that the check found
+  authentic; nothing is there that no entry explains. It takes from the archive's own words: an Alpine package's version and
+  commit, and the commits of the program and of the scripts. It cannot tell whether the executable `himitsu-bako` and the Linux
+  tools were built from the sources beside them.
 - **With build evidence** adds what the tools of the build wrote: the libraries and objects in the linkers' maps, the build plan and
   the generators' log are those of the entries, in both directions; the compiler is built from the source release that the texts
   come from; Alpine's versions and commits are those of its package database. The evidence is bound to its archive and program by

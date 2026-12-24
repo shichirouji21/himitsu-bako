@@ -112,6 +112,15 @@ def controls(b):
         rename(a, byte, "haskell/bytestring-0.12.1.0")
     b.case("another version of a library in every place of the archive", other_version, ["version"], ["bytestring"])
 
+    def other_origin(change):
+        def plant(a, r, e):
+            row = next(x for x in a.rows if x[0] == "bytestring")
+            for n in ("COMPONENTS.tsv", "NOTICE.md"):
+                a.files[n] = b"\n".join(line.replace(row[3].encode(), change(row[3]).encode()) if line.startswith((b"bytestring\t", b"| bytestring |")) else line for line in a.files[n].split(b"\n"))
+        return plant
+    b.case("a text that is said to come from the installed compiler", other_origin(lambda o: "the documentation of the installed compiler"), ["origin"], ["bytestring"])
+    b.case("a source that is named with another checksum", other_origin(lambda o: o.replace(b.ref.pins["GHC_SOURCE_SHA256"], "0" * 64)), ["origin"], ["bytestring"])
+
     def other_module(a, r, e):
         for sep in ("\t", " | "):
             replace(a, "hpke%sv0.4.0" % sep, "hpke%sv0.3.0" % sep)
