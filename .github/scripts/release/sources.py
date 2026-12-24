@@ -6,12 +6,14 @@ common that decides which text belongs to which component. Each has a directory 
 that is there already is checked again before it is used."""
 
 import base64
+import fcntl
 import hashlib
 import io
 import os
 import re
 import subprocess
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -82,6 +84,14 @@ def git(cache, url, commit, path=""):
     local = os.path.isdir(url)
     url = os.path.abspath(url) if local else url
     repo = os.path.join(cache, "git", re.sub(r"\W+", "-", url).strip("-"))
+    os.makedirs(os.path.dirname(repo), exist_ok=True)
+    # Several checks may share a directory: one at a time reads or fills a repository in it.
+    with open(repo + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _git(repo, url, local, commit, path)
+
+
+def _git(repo, url, local, commit, path):
     env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
 
     def run(*args):
@@ -108,10 +118,11 @@ def git(cache, url, commit, path=""):
         if p.returncode:
             raise Unauthentic("the kept copy of %s is damaged, remove %s: %s" % (url, repo, p.stderr.decode("utf-8", "replace").strip()[-300:]))
     else:
-        os.makedirs(repo)
-        run("init", "--quiet", "--bare")
-        for key, value in (("remote.origin.url", url), ("remote.origin.promisor", "true"), ("fetch.fsckObjects", "true")):
-            run("config", key, value)
+        # Made under another name first: one that was interrupted is no repository.
+        new = tempfile.mkdtemp(prefix=".new-", dir=os.path.dirname(repo))
+        for args in (("init", "--quiet", "--bare"), ("config", "remote.origin.url", url), ("config", "remote.origin.promisor", "true"), ("config", "fetch.fsckObjects", "true")):
+            subprocess.run(["git", "-C", new, *args], stdout=subprocess.DEVNULL, env=env, check=True)
+        os.rename(new, repo)
     tree = commit
     if not path or local:
         need([commit], "--depth=1")

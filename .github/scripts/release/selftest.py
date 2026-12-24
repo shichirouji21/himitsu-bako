@@ -372,6 +372,13 @@ with tempfile.TemporaryDirectory() as tmp:
     git("init", "-q"), git("add", "."), git("commit", "-q", "-m", "x")
     commit = git("rev-parse", "HEAD")
     control("a tree at a commit, and a directory in it", S.git(cache, repo, commit) == {"main/q/APKBUILD": body} and S.git(cache, repo, commit, "main/q") == {"APKBUILD": body})
+    # Several checks may use one directory at a time: none may take what another one is still writing for damaged.
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import sources; assert sources.git(sys.argv[2], sys.argv[3], sys.argv[4]) == {'main/q/APKBUILD': b'the text\\n'}"
+    broken = 0
+    for n in range(6):
+        some = [subprocess.Popen([sys.executable, "-B", "-c", code, os.path.dirname(os.path.abspath(__file__)), os.path.join(tmp, "shared%d" % n), repo, commit], stderr=subprocess.PIPE) for _ in range(8)]
+        broken += sum(1 for x in some if (x.communicate(), x.returncode)[1])
+    control("a repository that several checks fetch at the same time", broken == 0, "%d of 48 failed" % broken)
     refuses("a commit that the repository does not have", lambda: S.git(cache, repo, "1" * 40), "has no " + "1" * 40)
     refuses("a directory that the commit does not have", lambda: S.git(cache, repo, commit, "main/z"), "has no main/z")
     refuses("a name of a branch instead of a commit", lambda: S.git(cache, repo, "master"), "not a commit")
