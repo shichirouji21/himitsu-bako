@@ -7,7 +7,7 @@
 #   inside          the executables that have it.
 #   platforms       where: "all", or some of macos_arm64, linux_arm64, linux_x64, or none ([]) for a work that a
 #                   source holds and no executable has today.
-#   elsewhere       why the evidence shows on another platform without the work.
+#   elsewhere       why the evidence shows on another platform without the work. The object's code is a few bytes there.
 #   shown_by        what shows that it is inside; one of them is enough:
 #                     library:NAME          the linker's map: a member of the archive NAME, without its version
 #                     object:NAME:OBJECT    the linker's map: this object of the archive NAME
@@ -21,18 +21,99 @@
 #                     built                 a library or a tool that the build compiles itself
 #                     description:FILE      the log of the generator that made code from this file
 #                     program:FILE          a file of this repository
-#   source          a table below, or "own": the source of the component itself. "in" names the source's part.
+#   source          a table below, or "own": the source of the component itself. "in" names the source's part. With several
+#                   sources the texts must be the same in each.
+#   said_by         for a work inside another component: SOURCE:FILE~WORDS, a file that holds the work and words in the
+#                   comment that says so; for a module as source its name. FILE without words is a licence file of that
+#                   work; with a "/" at its end, a directory of it. The words are checked, and account for what the search for marks finds there.
 #   text            the files of that source that are its licence and its notices. FILE:FIRST-LAST are lines of one,
-#                   for a work whose file says of itself what applies. "cabal" is the file that the library's own
-#                   Cabal file names as its licence.
+#                   for a work whose file says of itself what applies; FILE~WORDS~WORDS is, for a file whose version
+#                   floats, the first paragraph of the comment with the first words, and the comments with the others.
+#                   "cabal" is the file that the library's own Cabal file names as its licence. FILE+FILE are joined.
 #   licence         as the source declares it.
 #   place           where the texts lie in licenses/.
 #   asks            what the licence asks for: "notice" (its text goes with the executables), "source" (the source
 #                   goes with them), "relink" (what is needed to link another version), "nothing".
+#   notice          a sentence that NOTICE.md says besides the table, on the platforms of the entry.
 #   why             the reviewer's reasons where a judgement was made.
 #
 # A family gives its members what they have in common; {name} and {version} are those of the member.
 # This is an engineering reading of the licences, not legal advice.
+
+# ---------------------------------------------------------------- hits of the search for marks that are no other project
+# provenance.py searches the sources of what is inside for marks of another origin (marks.py). Every hit is said by an entry below
+# or is listed here, by its source, its file, and words in the comment that was read. A line that fits no hit any more is a
+# fault, so the list stays exact. The name of a source and of a file may have a * in it.
+
+dismissed = [
+  { in = "age", file = "agessh/encrypted_keys.go", words = "implementation based on a passphrase encrypted SSH private key", why = "about the kind of key" },
+  { in = "age", file = "agessh/encrypted_keys.go", words = "extracted from an ssh.PassphraseMissingError", why = "about a value at run time" },
+  { in = "charlievieth/fastwalk", file = "fastwalk.go", words = "borrows heavily from", why = "taken over from the language's own tools; go.LICENSE, the module's second licence file, is for this" },
+  { in = "charlievieth/fastwalk", file = "zsyscall_darwin.go", words = "Copied from syscall/syscall_unix.go", why = "the standard library, which has its entry" },
+  { in = "fzf", file = "src/algo/algo.go", words = "Smith-Waterman algorithm", why = "a published algorithm" },
+  { in = "fzf", file = "src/algo/indexbyte2_arm64.s", words = "internal/bytealg/indexbyte_arm64.s", why = "the standard library, which has its entry" },
+  { in = "ghc", file = "libraries/*/MVar.hs", words = "adapted from the original Concurrent Haskell paper", why = "an example in the documentation" },
+  { in = "ghc", file = "libraries/*/ReadP.hs", words = "originally written by Koen Claessen", why = "a contributor to this library; the extract names the file's holders" },
+  { in = "ghc", file = "libraries/bytestring/Data/ByteString*.hs", words = "Original GHC implementation by Bryan O'Sullivan", why = "a contributor to this library" },
+  { in = "ghc", file = "libraries/bytestring/Data/ByteString/Builder/Prim.hs", words = "lifted to conversions from Haskell values", why = "about types" },
+  { in = "ghc", file = "libraries/bytestring/Data/ByteString/Builder/RealFloat.hs", words = "Based on GHC.Float.showFloat", why = "GHC's own library, which has its entry" },
+  { in = "ghc", file = "libraries/bytestring/cbits/*", words = "Redistribution and use in source and binary forms", why = "the library's own terms and holders, who are in its licence file" },
+  { in = "ghc", file = "libraries/containers/*/IntSet/Internal.hs", words = "DeBrujn indeces", why = "a published method, proposed by a contributor" },
+  { in = "ghc", file = "libraries/containers/*/Sequence/Internal.hs", words = "based on an idea by Ross Paterson", why = "an idea, carried out by a contributor" },
+  { in = "ghc", file = "libraries/containers/*/Tree.hs", words = "Breadth-First Numbering", why = "a published algorithm" },
+  { in = "ghc", file = "libraries/containers/*/BitUtil.hs", words = "bithacks.html#RoundUpPowerOf2", why = "nothing of that code is left: the function is a shift by the number of leading zeros. The page gives its code to the public domain" },
+  { in = "ghc", file = "libraries/filepath/System/OsPath.hs", words = "License : MIT", why = "no other project: the file's own line, which the extract shows; see the entry's reasons" },
+  { in = "ghc", file = "libraries/os-string/System/*", words = "License : MIT", why = "the same" },
+  { in = "ghc", file = "libraries/ghc-bignum/src/GHC/Num/Backend/GMP.hs", words = "legacy `integer-gmp` package", why = "GHC's own earlier library, by a contributor whom the extract names" },
+  { in = "ghc", file = "libraries/ghc-internal/codepages/MakeTable.hs", words = "unicode.org/Public/MAPPINGS", why = "makes the tables of code pages for a system that has no archive" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/Data/Functor/Utils.hs", words = "copied from the transformers package", why = "transformers has its entry, with the same terms and holder" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs", words = "adapted from Data.Sequence", why = "containers has its entry" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/Float.hs", words = "Printing Floating-Point Numbers Quickly and Accurately", why = "a published algorithm" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/Foreign/C/Types.hs", words = "extracted from CTime", why = "about the documentation" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/IO/Encoding.hs", words = "borrowed from GNU iconv", why = "a notation, no code" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/IO/Encoding/CodePage/API.hs", words = "dealing with data from the BMP", why = "about characters" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/IO/Encoding/Failure.hs", words = "ideas of PEP383", why = "a published idea" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/ST.hs", words = "lifted result from an ST computation", why = "about types" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/System/IO.hs", words = "bits copied from System.FilePath", why = "filepath has its entry" },
+  { in = "ghc", file = "libraries/ghc-internal/src/GHC/Internal/System/IO.hs", words = "Copied from GHC.Handle", why = "GHC's own library" },
+  { in = "ghc", file = "libraries/ghc-internal/tools/ucd2haskell/exe/Parser/Text.hs", words = "github.com/composewell/unicode-data", why = "a part of the generator, which is not inside; what it writes has its entries" },
+  { in = "ghc", file = "libraries/process/System/Process/Win*.hsc", words = "same algorithm as", why = "for a system that has no archive" },
+  { in = "ghc", file = "libraries/transformers/Control/Monad/Trans/Cont.hs", words = "Kenichi Asai and Oleg Kiselyov", why = "two definitions of one line each, from a tutorial" },
+  { in = "ghc", file = "libraries/unix/System/Posix/Directory*", words = "hack copied from System.Posix.Files", why = "the same library" },
+  { in = "ghc", file = "rts/CloneStack.c", words = "Idea stolen from PrimOps.cmm", why = "the runtime system itself" },
+  { in = "ghc", file = "rts/Hpc.c", words = "lifted from lndir.c", why = "the condition around one call of mkdir, for a system that has no archive" },
+  { in = "ghc", file = "rts/Interpreter.c", words = "Copied from stg_AP_entry", why = "the runtime system itself" },
+  { in = "ghc", file = "rts/WSDeque.c", words = "closely follows the C11 implementation presented in", why = "a published algorithm, written for GHC by the authors that the file names" },
+  { in = "ghc", file = "rts/adjustor/NativePowerPC.c", words = "based on the AIX ABI", why = "a convention for calls, on another processor" },
+  { in = "ghc", file = "rts/linker/Elf.c", words = "Logic derived from Figure 1.14", why = "a published format" },
+  { in = "ghc", file = "rts/linker/PEi386.c", words = "based on the ELF relocations", why = "a published format, for a system that has no archive" },
+  { in = "ghc", file = "rts/linker/PEi386.c", words = "Based on Import Library specification", why = "the same" },
+  { in = "ghc", file = "rts/sm/GC.c", words = "the amount of \"copied\" data", why = "about the collection of memory" },
+  { in = "ghc", file = "rts/xxhash.h", words = "google/highwayhash", why = "two lines of assembly for the POWER processor, which no archive has" },
+  { in = "ghc-libffi", file = "src/mips/ffitarget.h", words = "copied from sgidefs.h", why = "numbers of a convention for calls, on another processor" },
+  { in = "toolchain-*", file = "src/context/context.go", words = "childContext is derived from parentContext", why = "about a value at run time" },
+  { in = "toolchain-*", file = "src/crypto/elliptic/nistec.go", words = "based on a nistec Point", why = "the same library" },
+  { in = "toolchain-*", file = "src/crypto/internal/fips140/nistec/p256_ordinv.go", words = "briansmith.org/ecc-inversion-addition-chains", why = "a published sequence of operations" },
+  { in = "toolchain-*", file = "src/crypto/internal/fips140/sha256/_asm/sha256block_amd64_avx2.go", words = "AVX2 version by Intel", why = "given to the library by its author; see what is left out, at the end" },
+  { in = "toolchain-*", file = "src/crypto/internal/fips140/sha512/_asm/sha512block_amd64_asm.go", words = "AVX2 version by Intel", why = "the same" },
+  { in = "toolchain-*", file = "src/crypto/sha1/_asm/sha1block_amd64_asm.go", words = "AVX2 version by Intel", why = "the same" },
+  { in = "toolchain-*", file = "src/crypto/x509/pem_decrypt.go", words = "ivSize numbers were taken from the OpenSSL source", why = "sizes of blocks: facts" },
+  { in = "toolchain-*", file = "src/crypto/x509/pem_decrypt.go", words = "algorithm was derived from the OpenSSL source", why = "how OpenSSL makes a key from a password, repeated so that its files can be read: a loop over a hash function, written for this library" },
+  { in = "toolchain-*", file = "src/crypto/x509/pem_decrypt.go", words = "Based on the OpenSSL implementation", why = "the same: which bytes are the salt" },
+  { in = "toolchain-*", file = "src/crypto/x509/x509.go", words = "taken from the SubjectKeyId of parent", why = "about a value at run time" },
+  { in = "toolchain-*", file = "src/internal/routebsd/sys_darwin.go", words = "copied from x/sys/unix", why = "x/sys has its entry" },
+  { in = "toolchain-*", file = "src/internal/runtime/maps/map.go", words = "Swiss Table", why = "a design that the file describes" },
+  { in = "toolchain-*", file = "src/*/sys/intrinsics.go", words = "Copied from math/bits", why = "the same library" },
+  { in = "toolchain-*", file = "src/net/dnsclient_unix.go", words = "Value taken from https://dnsflagday.net", why = "one number" },
+  { in = "toolchain-*", file = "src/runtime/malloc.go", words = "Based on Linux's processor.h", why = "about the size of addresses" },
+  { in = "toolchain-*", file = "src/runtime/mgc*.go", words = "derived from gc", why = "about a value at run time" },
+  { in = "toolchain-*", file = "src/runtime/mgcpacer.go", words = "derived from memoryLimit", why = "the same" },
+  { in = "toolchain-*", file = "src/runtime/mgcscavenge.go", words = "bithacks.html#ZeroInWord", why = "a published method, extended; the page gives its code to the public domain" },
+  { in = "toolchain-*", file = "src/runtime/mpagealloc.go", words = "derived from inUse", why = "about a value at run time" },
+  { in = "toolchain-*", file = "src/syscall/exec_linux.go", words = "copied from linux/sched.h", why = "numbers of the kernel's interface" },
+  { in = "toolchain-*", file = "src/syscall/types_linux.go", words = "copied from /usr/include", why = "layouts of the kernel's interface; the file is an input of a generator" },
+  { in = "toolchain-*", file = "src/time/format.go", words = "borrowed from unicode/utf8 and strconv", why = "the same library" },
+]
 
 # ---------------------------------------------------------------- sources
 # How each is authenticated: "pin" names a line of pins.sh (a checksum or a commit); "recorded" takes the hash or the
@@ -102,7 +183,7 @@ url = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPY
 sha256 = "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
 
 [source.gcc-gpl]
-what = "the same"
+what = "GCC's repository at the tag of release 15.2.0, on its mirror"
 url = "https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-15.2.0/COPYING3"
 sha256 = "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
 
@@ -112,9 +193,14 @@ url = "https://raw.githubusercontent.com/unicode-org/unicodetools/9595f090650e99
 sha256 = "9ba0dc030e14ab692310b5395ea4f3a4921bcdbc1b9dbcebb1f81d83eb08f4e6"
 
 [source.unicode-15_0]
-what = "the same at tag release-2022-09-16-u15-0"
+what = "the licence in Unicode's own repository of its data files, at tag release-2022-09-16-u15-0"
 url = "https://raw.githubusercontent.com/unicode-org/unicodetools/f6478e318a43632989bda65b8e0134088efd9c5f/LICENSE"
 sha256 = "80b381b2f157c31e7f3222bdb932bda9fbd7b335e888beec56820fb2993363de"
+
+[source.farsh]
+what = "FARSH's repository at its last commit, of 2016-09-04"
+url = "https://raw.githubusercontent.com/Bulat-Ziganshin/FARSH/d74ef3a21cd4cde0a97639ec400f42c6169cca93/LICENSE"
+sha256 = "45f50bc5bbb292bc1f051813ed234305070c9a184ec0017dfd09b9b380355b34"
 
 [source.primitive]
 what = "primitive's repository at release 0.9.0.0"
@@ -156,6 +242,46 @@ what = "GTK's repository at tag 3.24.43"
 url = "https://gitlab.gnome.org/GNOME/gtk/-/raw/3.24.43/COPYING"
 sha256 = "b7993225104d90ddd8024fd838faf300bea5e83d91203eab98e29512acebd69c"
 
+# ---------------------------------------------------------------- what was read
+# The sources that were read for works of others inside them. When one of these pins changes, the check fails until the new
+# source was read too and its value stands here.
+
+[reviewed]
+GHC_SOURCE_SHA256 = "d266864b9e0b7b741abe8c9d6a790d7c01c21cf43a1419839119255878ebc59a"
+XCLIP_COMMIT = "9aa7090c3b8b437c6489edca32ae43d82e0c1281"
+WL_CLIPBOARD_COMMIT = "67a7b937895bceec1ae5ccebb10216f63f70ca1b"
+LIBXAU_SHA256 = "74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb"
+LIBXT_SHA256 = "e0a774b33324f4d4c05b199ea45050f87206586d81655f8bef4dba434d931288"
+AGE_VERSION = "1.3.1"
+FZF_VERSION = "0.72.0"
+
+# ---------------------------------------------------------------- the build of an archive
+# The scripts that every archive carries, for the source of the tools under the GPL and for linking the program with another
+# GMP: every file that the build of an archive reads, from the one that starts it to the one that packs it.
+
+[build_scripts]
+files = [
+  ".github/scripts/package-release-asset.sh",
+  ".github/scripts/release/archive.sh",
+  ".github/scripts/release/build-haskell.sh",
+  ".github/scripts/release/build-linux.sh",
+  ".github/scripts/release/components.py",
+  ".github/scripts/release/components.toml",
+  ".github/scripts/release/launcher.sh",
+  ".github/scripts/release/lib.sh",
+  ".github/scripts/release/notices.py",
+  ".github/scripts/release/pins.sh",
+  ".github/scripts/release/readers.py",
+  ".github/scripts/release/record.py",
+  ".github/scripts/release/release.py",
+  ".github/scripts/release/sources.py",
+]
+
+# Objects that a library made from its own source, and that have no C file of their name in it.
+[own_objects]
+libXt = ["StringDefs"]
+libwayland-client = ["meson-generated_.._wayland-protocol"]
+
 # ---------------------------------------------------------------- the program
 
 [[component]]
@@ -184,17 +310,17 @@ asks = "notice"
 why = "The module follows Decode of age's bech32 package step by step, with its six error texts. It is treated as derived from it."
 
 [[component]]
-name = "strconv-integers"
+name = "strconv-and-os"
 version = "himitsu-bako"
 inside = ["himitsu-bako"]
 platforms = "all"
-shown_by = ["program:src/HimitsuBako/Core/Args.hs"]
+shown_by = ["program:src/HimitsuBako/Core/Args.hs", "program:src/HimitsuBako/Shell/Files.hs"]
 source = "toolchain-1_23_12"
 text = ["LICENSE"]
 licence = "BSD-3-Clause"
-place = "strconv-integers"
+place = "strconv-and-os"
 asks = "notice"
-why = "parseGoInt, parseGoUint and underscoreOK follow strconv's ParseInt, ParseUint and underscoreOK step by step, down to the four marks for what was read last. The other modules that name a model were compared too: they build the documented result in their own way."
+why = "parseGoInt, parseGoUint and underscoreOK follow strconv's ParseInt, ParseUint and underscoreOK step by step, down to the four marks for what was read last. In Shell/Files.hs mkdirAll follows os.MkdirAll in the same way; it is short, and treated alike. The text is that of release 1.23.12, the release line that version 1.1.0 of this program was built with (its module file asks for 1.23) and whose source was compared; release 1.25.5 has the same terms and words the holder's line another way. The other modules that name a model were compared too: they build the documented result in their own way."
 
 # ---------------------------------------------------------------- GHC's libraries and runtime system
 
@@ -368,8 +494,19 @@ name = "xxHash"
 version = "0.8.3"
 shown_by = ["object:libHSrts:Hash"]
 text = ["rts/xxhash.h:1-34"]
+said_by = ["ghc:rts/xxhash.h~Yann Collet"]
 licence = "BSD-2-Clause"
 why = "The hash function of the runtime system, by Yann Collet."
+
+[[component]]
+family = "ghc-work"
+name = "farsh"
+shown_by = ["object:libHSrts:Hash"]
+source = "farsh"
+text = ["LICENSE"]
+said_by = ["ghc:rts/xxhash.h~Pseudorandom secret taken directly from FARSH"]
+licence = "MIT"
+why = "192 bytes of key material that xxHash took from the hash function FARSH, by Bulat Ziganshin. xxHash does not say from which version; the licence is that of the repository's last."
 
 [[component]]
 family = "ghc-work"
@@ -377,6 +514,7 @@ name = "musl-strndup"
 shown_by = ["object:libHSrts:RtsUtils"]
 source = "musl"
 text = ["COPYRIGHT"]
+said_by = ["ghc:rts/RtsUtils.c~borrowed from the MUSL libc project"]
 licence = "MIT"
 why = "stgStrndup in rts/RtsUtils.c, eight lines \"borrowed from the MUSL libc project\". The file does not say from which version; the text is that of the release that Alpine links."
 
@@ -385,6 +523,7 @@ family = "ghc-work"
 name = "hbc"
 shown_by = ["object:libHSghc-internal:OldList", "object:libHSghc-internal:List", "object:libHSrts:StgPrimFloat"]
 text = ["libraries/ghc-internal/cbits/primFloat.c:1-9", "rts/StgPrimFloat.c:25-27", "libraries/ghc-internal/src/GHC/Internal/Float.hs:18-21"]
+said_by = ["ghc:libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs~taken from HBC's QSort library", "ghc:libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs~stolen from HBC", "ghc:libraries/ghc-internal/src/GHC/Internal/List.hs~HBC version (stolen)", "ghc:libraries/ghc-internal/src/GHC/Internal/Float.hs~Portions obtained from hbc", "ghc:libraries/base/src/GHC/Float.hs~Portions obtained from hbc", "ghc:libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs~HBC version (stolen)", "ghc:rts/StgPrimFloat.c~Code based on the HBC code"]
 licence = "none named"
 why = "Code of the Haskell compiler hbc by Lennart Augustsson, in list functions, sorting and floating point. GHC's files name it and no terms; hbc's published source has no licence file. The text is what the files say."
 
@@ -393,6 +532,7 @@ family = "ghc-work"
 name = "nhc-sort"
 shown_by = ["object:libHSghc-internal:OldList"]
 text = ["libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs:1634-1639"]
+said_by = ["ghc:libraries/ghc-internal/src/GHC/Internal/Data/OldList.hs~contributed to the nhc12 compiler"]
 licence = "none named"
 why = "The merge sort of Data.List, contributed to the compiler nhc12 by Thomas Nordin. The text is what the file says."
 
@@ -403,24 +543,27 @@ version = "1.4.2.2"
 shown_by = ["object:libHStemplate-haskell:Posix"]
 source = "filepath-1_4_2_2"
 text = ["LICENSE"]
+said_by = ["ghc:libraries/template-haskell/vendored-filepath/", "ghc:libraries/template-haskell/vendored-filepath/System/FilePath/Posix.hs~Vendored from filepath v1.4.2.2"]
 licence = "BSD-3-Clause"
-why = "template-haskell compiles in its own copy of filepath 1.4.2.2 (vendored-filepath), another version than the library that is linked."
+why = "template-haskell compiles in its own copy of filepath (vendored-filepath), another version than the library that is linked. The first line of the copy names the version; the text is that version's."
 
 [[component]]
 family = "ghc-work"
 name = "unicode-character-database"
 version = "15.1.0"
-shown_by = ["object:libHSghc-internal:GeneralCategory", "object:libHSghc-internal:SimpleLowerCaseMapping", "object:libHSghc-internal:SimpleTitleCaseMapping", "object:libHSghc-internal:SimpleUpperCaseMapping", "object:libHSghc-internal:DerivedCoreProperties"]
+shown_by = ["object:libHSghc-internal:GeneralCategory", "object:libHSghc-internal:SimpleLowerCaseMapping", "object:libHSghc-internal:SimpleTitleCaseMapping", "object:libHSghc-internal:SimpleUpperCaseMapping"]
 source = "unicode-15_1"
 text = ["LICENSE"]
+said_by = ["ghc:libraries/ghc-internal/src/GHC/Internal/Unicode/Char/DerivedCoreProperties.hs~https://www.unicode.org/Public/15.1.0/ucd/", "ghc:libraries/ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/GeneralCategory.hs~https://www.unicode.org/Public/15.1.0/ucd/", "ghc:libraries/ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/SimpleLowerCaseMapping.hs~https://www.unicode.org/Public/15.1.0/ucd/", "ghc:libraries/ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/SimpleTitleCaseMapping.hs~https://www.unicode.org/Public/15.1.0/ucd/", "ghc:libraries/ghc-internal/src/GHC/Internal/Unicode/Char/UnicodeData/SimpleUpperCaseMapping.hs~https://www.unicode.org/Public/15.1.0/ucd/"]
 licence = "Unicode-3.0"
 why = "Tables made from the Unicode Character Database. The data files point to Unicode's terms of use and carry no text; the licence is the one in Unicode's own repository of these files at this version."
 
 [[component]]
 family = "ghc-work"
 name = "unicode-data"
-shown_by = ["object:libHSghc-internal:GeneralCategory", "object:libHSghc-internal:SimpleLowerCaseMapping", "object:libHSghc-internal:SimpleTitleCaseMapping", "object:libHSghc-internal:SimpleUpperCaseMapping", "object:libHSghc-internal:DerivedCoreProperties"]
+shown_by = ["object:libHSghc-internal:GeneralCategory", "object:libHSghc-internal:SimpleLowerCaseMapping", "object:libHSghc-internal:SimpleTitleCaseMapping", "object:libHSghc-internal:SimpleUpperCaseMapping"]
 text = ["libraries/ghc-internal/tools/ucd2haskell/LICENSE"]
+said_by = ["ghc:libraries/ghc-internal/tools/ucd2haskell/LICENSE"]
 licence = "BSD-3-Clause"
 why = "The modules around those tables, by Composewell Technologies and contributors."
 
@@ -429,6 +572,7 @@ family = "ghc-work"
 name = "text"
 shown_by = ["object:libHSghc-internal:UTF8"]
 text = ["libraries/text/LICENSE"]
+said_by = ["ghc:libraries/ghc-internal/src/GHC/Internal/IO/Encoding/UTF8.hs~lifted from Data.Text.Fusion.Utf8"]
 licence = "BSD-2-Clause"
 why = "UTF-8 routines of the package text, by Tom Harper, Bryan O'Sullivan and Duncan Coutts."
 
@@ -438,6 +582,7 @@ name = "primitive"
 shown_by = ["object:libHSbase:Byte"]
 source = "primitive"
 text = ["LICENSE"]
+said_by = ["ghc:libraries/base/src/Data/Array/Byte.hs~Derived from @primitive@ package"]
 licence = "BSD-3-Clause"
 why = "Data.Array.Byte is derived from the package primitive, by Roman Leshchinskiy. The file does not say from which version; the licence file has not changed since 2009."
 
@@ -448,6 +593,7 @@ shown_by = ["object:libHSghc-internal:Generics"]
 platforms = ["macos_arm64", "linux_arm64", "linux_x64"]
 source = "singletons"
 text = ["LICENSE"]
+said_by = ["ghc:libraries/ghc-internal/src/GHC/Internal/Generics.hs~Copied from the singletons package"]
 licence = "BSD-3-Clause"
 why = "Class declarations in GHC.Generics copied from the package singletons, by Richard Eisenberg. The file does not say from which version; the licence file was the same from 2013 to 2020."
 
@@ -456,6 +602,7 @@ family = "ghc-work"
 name = "md5"
 shown_by = ["object:libHSghc-internal:md5"]
 text = ["libraries/ghc-internal/cbits/md5.c:1-16"]
+said_by = ["ghc:libraries/ghc-internal/cbits/md5.c~Colin Plumb"]
 licence = "public domain"
 asks = "nothing"
 why = "By Colin Plumb. The text is the statement in the file."
@@ -466,6 +613,7 @@ name = "llvm-elf-relocations"
 platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["object:libHSrts:Elf"]
 text = ["rts/linker/ELFRelocs/LICENSE-LLVM.TXT"]
+said_by = ["ghc:rts/linker/ELFRelocs/LICENSE-LLVM.TXT", "ghc:rts/linker/elf_compat.h~taken from the LLVM project"]
 licence = "NCSA"
 why = "The numbers of ELF relocations in the runtime system's linker, from the LLVM project."
 
@@ -476,6 +624,7 @@ platforms = ["macos_arm64"]
 elsewhere = "the C library has execvpe there, and the object is one jump to it"
 shown_by = ["object:libHSunix:execvpe"]
 text = ["libraries/unix/cbits/execvpe.c:32-67"]
+said_by = ["ghc:libraries/unix/cbits/execvpe.c~The Regents of the University of California"]
 licence = "BSD-4-Clause-UC"
 why = "A derivative of BSD's execvp, by the Regents of the University of California. The file still prints the advertising clause, which the University withdrew in 1999 for all its software: ftp://ftp.cs.berkeley.edu/pub/4bsd/README.Impt.License.Change."
 
@@ -487,6 +636,7 @@ platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["object:libCffi:closures"]
 source = "ghc-libffi"
 text = ["src/dlmalloc.c:2-5"]
+said_by = ["ghc-libffi:src/dlmalloc.c~Doug Lea"]
 licence = "public domain"
 asks = "nothing"
 why = "Doug Lea's memory allocator, compiled into libffi by an include. The text is the statement in the file."
@@ -499,6 +649,7 @@ name = "lens"
 platforms = []
 shown_by = ["symbol:libHScontainers:DataziIntMapziInternal_"]
 text = []
+said_by = ["ghc:libraries/containers/containers/src/Data/IntMap/Internal.hs~stolen from 'Control.Lens.At'"]
 licence = "BSD-2-Clause"
 why = "alterF of Data.IntMap, taken from the package lens (Control.Lens.At), by Edward Kmett."
 
@@ -508,6 +659,7 @@ name = "containers-in-template-haskell"
 platforms = []
 shown_by = ["symbol:libHStemplate-haskell:LanguageziHaskellziTHziLibziMap_"]
 text = []
+said_by = ["ghc:libraries/template-haskell/Language/Haskell/TH/Lib/Map.hs~ripped from containers-0.5.5.1"]
 licence = "BSD-3-Clause"
 why = "Language.Haskell.TH.Lib.Map, copied from containers 0.5.5.1, by Daan Leijen and Andriy Palamarchuk."
 
@@ -517,6 +669,7 @@ name = "c2hs"
 platforms = []
 shown_by = ["symbol:libHSunix:SystemziPosixziDynamicLinkerziModule", "symbol:libHSunix:SystemziPosixziDynamicLinkerziPrim_"]
 text = []
+said_by = ["ghc:libraries/unix/System/Posix/DynamicLinker/Module.hsc~GModule.chs", "ghc:libraries/unix/System/Posix/DynamicLinker/Module/ByteString.hsc~GModule.chs", "ghc:libraries/unix/System/Posix/DynamicLinker/Prim.hsc~GModule.chs"]
 licence = "not read"
 why = "The old interface to the dynamic linker, derived from a module of c2hs by M. Weber and M. Chakravarty."
 
@@ -526,6 +679,7 @@ name = "ryu"
 platforms = []
 shown_by = ["symbol:libHSbytestring:DataziByteStringziBuilderziRealFloat"]
 text = []
+said_by = ["ghc:libraries/bytestring/Data/ByteString/Builder/RealFloat/D2S.hs~Lawrence Wu", "ghc:libraries/bytestring/Data/ByteString/Builder/RealFloat/F2S.hs~Lawrence Wu"]
 licence = "not read"
 why = "Floating-point numbers as text by the algorithm Ryu, by Lawrence Wu."
 
@@ -539,12 +693,12 @@ inside = ["age", "age-keygen"]
 platforms = "all"
 shown_by = ["project"]
 source = "age"
-text = ["LICENSE"]
+text = ["LICENSE+.github/workflows/LICENSE.suffix.txt"]
 licence = "BSD-3-Clause"
 place = "age/age"
 asks = "notice"
 extract = true
-why = "plugin/client.go is Google's, under the same terms; the extract shows its line."
+why = "The project's release joins the two files into the licence that it ships. plugin/client.go has a line of Google's from another year, under the same terms; the extract shows it."
 
 [[component]]
 name = "fzf"
@@ -681,14 +835,16 @@ version = "age-1.3.1"
 shown_by = ["file:age/internal/bech32/bech32.go"]
 source = "age"
 text = ["internal/bech32/bech32.go:1-20"]
+said_by = ["age:internal/bech32/bech32.go~Takatoshi Nakagawa", "age:internal/bech32/bech32.go~reference implementation of BIP173"]
 licence = "MIT"
 why = "A modified version of the reference implementation of BIP 173, by Takatoshi Nakagawa."
 
 [[component]]
 family = "upstream-work"
 name = "fiat-crypto"
-shown_by = ["file:crypto/internal/fips140/nistec/fiat/p256_fiat64.go", "file:crypto/internal/fips140/nistec/fiat/p384_fiat64.go", "file:crypto/internal/fips140/edwards25519/scalar_fiat.go"]
+shown_by = ["file:crypto/internal/fips140/nistec/fiat/p384_fiat64.go", "file:crypto/internal/fips140/edwards25519/scalar_fiat.go"]
 text = ["src/crypto/internal/fips140/nistec/fiat/README:9-34"]
+said_by = ["toolchain-1_25_5:src/crypto/internal/fips140/nistec/fiat/p224_fiat64.go~Fiat Cryptography", "toolchain-1_25_5:src/crypto/internal/fips140/nistec/fiat/p384_fiat64.go~Fiat Cryptography", "toolchain-1_25_5:src/crypto/internal/fips140/nistec/fiat/p521_fiat64.go~Fiat Cryptography", "toolchain-1_25_5:src/crypto/internal/fips140/edwards25519/scalar_fiat.go~Fiat Cryptography", "toolchain-1_25_5:src/crypto/internal/fips140/edwards25519/scalar.go~fiat-crypto"]
 licence = "BSD-1-Clause"
 why = "Field arithmetic that the project fiat-crypto generated."
 
@@ -697,6 +853,7 @@ family = "upstream-work"
 name = "rijndael"
 shown_by = ["file:crypto/internal/fips140/aes/aes_generic.go"]
 text = ["src/crypto/internal/fips140/aes/aes_generic.go:5-30"]
+said_by = ["toolchain-1_25_5:src/crypto/internal/fips140/aes/aes_generic.go~Vincent Rijmen"]
 licence = "public domain"
 asks = "nothing"
 why = "Derived in part from the reference implementation of AES by Vincent Rijmen, Antoon Bosselaers and Paulo Barreto. The text is the statement in the file."
@@ -706,6 +863,7 @@ family = "upstream-work"
 name = "keccak"
 shown_by = ["file:crypto/internal/fips140/sha3/keccakf.go", "file:crypto/internal/fips140/sha3/sha3_amd64.s"]
 text = ["src/crypto/internal/fips140/sha3/keccakf.go:59-60", "src/crypto/internal/fips140/sha3/_asm/keccakf_amd64_asm.go:5-6"]
+said_by = ["toolchain-1_25_5:src/crypto/internal/fips140/sha3/keccakf.go~Keccak-inplace.c", "toolchain-1_25_5:src/crypto/internal/fips140/sha3/_asm/keccakf_amd64_asm.go~KeccakCodePackage"]
 licence = "public domain"
 asks = "nothing"
 why = "SHA-3 from the Keccak team's reference code. The generated assembly for x86-64 does not say so; its generator does."
@@ -716,7 +874,9 @@ name = "linux-sha512"
 platforms = ["macos_arm64", "linux_arm64"]
 shown_by = ["file:crypto/internal/fips140/sha512/sha512block_arm64.s"]
 text = ["src/crypto/internal/fips140/sha512/sha512block_arm64.s:1-9"]
+said_by = ["toolchain-1_25_5:src/crypto/internal/fips140/sha512/sha512block_arm64.s~Based on the Linux Kernel"]
 licence = "BSD-3-Clause as distributed; the file it names in the Linux kernel is GPL-2.0-only"
+notice = "One file inside age and age-keygen names code under the GPL as its basis. It is src/crypto/internal/fips140/sha512/sha512block_arm64.s of the language's standard library 1.25.5. It says \"Based on the Linux Kernel\" and names commit fb87127bcefc17efab757606e1b1e333fd614dd0 there. The kernel's file at that commit, arch/arm64/crypto/sha512-ce-core.S, is under the GNU General Public License, version 2 only. The language's project gives its own file out under its BSD licence and says nothing of another grant. The executables are upstream's, unchanged."
 why = "The file says that it is based on the Linux kernel, by Ard Biesheuvel, and names the commit. arch/arm64/crypto/sha512-ce-core.S at that commit is under the GPL, version 2 only. The language's project gives its file out under its own licence and says nothing about another grant. The text is the head of the file."
 
 [[component]]
@@ -725,6 +885,7 @@ name = "msun"
 inside = ["age"]
 shown_by = ["file:math/log.go"]
 text = ["src/math/log.go:11-23"]
+said_by = ["toolchain-1_25_5:src/math/log.go~Sun Microsystems"]
 licence = "SunPro"
 why = "The logarithm of FreeBSD's mathematical library, by Sun Microsystems."
 
@@ -737,6 +898,7 @@ shown_by = ["file:x/crypto/blowfish/cipher.go"]
 source = "module"
 in = "x/crypto"
 text = ["blowfish/cipher.go:16-17"]
+said_by = ["x/crypto:blowfish/cipher.go~a port of Bruce Schneier's C implementation"]
 licence = "public domain"
 asks = "nothing"
 why = "A port of Bruce Schneier's implementation in C. The text is the statement in the file; that the original is in the public domain is said on the page that it names."
@@ -747,6 +909,7 @@ name = "bevand-md5"
 inside = ["age"]
 shown_by = ["file:crypto/md5/md5block_amd64.s", "file:crypto/md5/md5block_arm64.s"]
 text = ["src/crypto/md5/_asm/md5block_amd64_asm.go:5-10", "src/crypto/md5/_asm/md5block_amd64_asm.go:29-33"]
+said_by = ["toolchain-1_25_5:src/crypto/md5/_asm/md5block_amd64_asm.go~Marc Bevand", "toolchain-1_25_5:src/crypto/md5/_asm/md5block_amd64_asm.go~zorinaq.com", "toolchain-1_25_5:src/crypto/md5/md5block_arm64.s~derived from crypto/md5/md5block_amd64.s"]
 licence = "public domain"
 asks = "nothing"
 why = "By Marc Bevand. The generated assembly for x86-64 does not say so; its generator does. The one for ARM64 is derived from it."
@@ -758,6 +921,7 @@ inside = ["age"]
 shown_by = ["file:crypto/internal/fips140/edwards25519/scalar.go"]
 source = "curve25519-dalek"
 text = ["LICENSE"]
+said_by = ["toolchain-1_25_5:src/crypto/internal/fips140/edwards25519/scalar.go~in curve25519-dalek"]
 licence = "BSD-3-Clause"
 why = "One function (nonAdjacentForm) is adapted from it."
 
@@ -768,6 +932,7 @@ inside = ["age"]
 shown_by = ["file:crypto/internal/fips140/nistec/p224_sqrt.go"]
 source = "ecgfp5"
 text = ["LICENSE"]
+said_by = ["toolchain-1_25_5:src/crypto/internal/fips140/nistec/p224_sqrt.go~Thomas Pornin's ecGFp5"]
 licence = "MIT"
 why = "A square root is adapted from it, by Thomas Pornin."
 
@@ -778,7 +943,9 @@ version = "runtime-1.25.5 and 1.23.12"
 inside = ["age", "age-keygen", "fzf"]
 platforms = ["linux_x64"]
 shown_by = ["file:runtime/memmove_amd64.s"]
+source = ["toolchain-1_25_5", "toolchain-1_23_12"]
 text = ["src/runtime/memmove_amd64.s:1-24"]
+said_by = ["toolchain-1_25_5:src/runtime/memmove_amd64.s~Vita Nuova", "toolchain-1_23_12:src/runtime/memmove_amd64.s~Vita Nuova"]
 licence = "MIT"
 why = "Derived from the operating system Inferno, by Lucent Technologies and Vita Nuova."
 
@@ -789,7 +956,9 @@ version = "runtime-1.25.5 and 1.23.12"
 inside = ["age", "age-keygen", "fzf"]
 platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["file:runtime/vdso_linux.go"]
+source = ["toolchain-1_25_5", "toolchain-1_23_12"]
 text = ["src/runtime/vdso_linux.go:13-14"]
+said_by = ["toolchain-1_25_5:src/runtime/vdso_linux.go~sample Linux vDSO parser", "toolchain-1_23_12:src/runtime/vdso_linux.go~sample Linux vDSO parser"]
 licence = "CC0-1.0"
 asks = "nothing"
 why = "Based on a sample in the Linux kernel's source by Andrew Lutomirski, which that file gives out under CC0."
@@ -802,6 +971,7 @@ inside = ["age", "age-keygen", "fzf"]
 shown_by = ["package:unicode", "package:rivo/uniseg"]
 source = "unicode-15_0"
 text = ["LICENSE"]
+said_by = ["toolchain-1_25_5:src/unicode/tables.go~Unicode edition from which the tables are derived", "toolchain-1_23_12:src/unicode/tables.go~Unicode edition from which the tables are derived", "rivo/uniseg:eastasianwidth.go~https://www.unicode.org/Public/15.0.0/ucd/", "rivo/uniseg:graphemeproperties.go~https://www.unicode.org/Public/15.0.0/ucd/", "rivo/uniseg:lineproperties.go~https://www.unicode.org/Public/15.0.0/ucd/", "rivo/uniseg:sentenceproperties.go~https://www.unicode.org/Public/15.0.0/ucd/", "rivo/uniseg:wordproperties.go~https://www.unicode.org/Public/15.0.0/ucd/", "rivo/uniseg:emojipresentation.go~unicode.org/Public/15.0.0/ucd/", "fzf:src/algo/normalize.go~www.unicode.org/Public/UCD"]
 licence = "Unicode-DFS-2016"
 place = "unicode-character-database-15.0.0"
 why = "The tables of the standard library's package unicode, and in fzf those of rivo/uniseg and of src/algo/normalize.go. The licence is the one in Unicode's own repository of these files at this version."
@@ -814,6 +984,7 @@ inside = ["fzf"]
 shown_by = ["file:strconv/eisel_lemire.go"]
 source = "wuffs"
 text = ["LICENSE"]
+said_by = ["toolchain-1_23_12:src/strconv/eisel_lemire.go~github.com/google/wuffs"]
 licence = "Apache-2.0"
 why = "Reading decimal numbers: the file closely follows the implementation in Wuffs, by the same author, and names fast_double_parser as the origin of the algorithm. Both are under this licence."
 
@@ -990,11 +1161,11 @@ platforms = ["linux_arm64"]
 shown_by = ["object:libffi:closures"]
 source = "alpine"
 in = "libffi"
-text = ["src/dlmalloc.c:statement"]
+text = ["src/dlmalloc.c~Doug Lea"]
 licence = "public domain"
 place = "dlmalloc"
-asks = "nothing"
-why = "Doug Lea's memory allocator, compiled into libffi by an include. The text is the statement in the file."
+asks = "source"
+why = "Doug Lea's memory allocator, compiled into libffi by an include; libffi's source has it. The text is the statement in the file."
 
 [[component]]
 name = "des-eay"
@@ -1004,7 +1175,7 @@ platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["object:libXdmcp:Wraphelp"]
 source = "alpine"
 in = "libxdmcp"
-text = ["Wraphelp.c:statement"]
+text = ["Wraphelp.c~eay~Export Requirements"]
 licence = "none named in the file"
 place = "des-eay"
 asks = "source"
@@ -1017,6 +1188,7 @@ inside = ["wl-copy", "wl-paste"]
 platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["description:gtk-primary-selection.xml"]
 source = "wl-clipboard"
+in = "wl-clipboard"
 text = ["src/protocol/gtk-primary-selection.xml:4-23"]
 licence = "MIT"
 place = "gtk-primary-selection"
@@ -1029,6 +1201,7 @@ inside = ["wl-copy", "wl-paste"]
 platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["description:wlr-data-control-unstable-v1.xml"]
 source = "wl-clipboard"
+in = "wl-clipboard"
 text = ["src/protocol/wlr-data-control-unstable-v1.xml:4-26"]
 licence = "HPND-sell-variant"
 place = "wlr-data-control"
@@ -1041,7 +1214,9 @@ inside = ["wl-copy", "wl-paste"]
 platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["description:gtk-shell.xml"]
 source = "gtk"
+in = "wl-clipboard"
 text = ["COPYING"]
+said_by = ["wl-clipboard:src/protocol/gtk-shell.xml"]
 licence = "LGPL-2.0-or-later"
 place = "gtk-shell"
 asks = "notice source"
@@ -1051,6 +1226,7 @@ why = "The file names no holder and no terms. It is byte for byte gdk/wayland/pr
 
 [[excluded]]
 name = "array, mtl, pretty and stm"
+in_plan = ["array", "mtl", "pretty", "stm"]
 why = "Libraries of GHC that the build plan names, because a linked library depends on them. The linker took nothing from them."
 
 [[excluded]]

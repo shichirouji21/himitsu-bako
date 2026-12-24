@@ -4,6 +4,7 @@ check to name it, beside the faultless case that must pass.
   python3 -I -B selftest.py
 """
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -12,13 +13,19 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import components as C  # noqa: E402
 import documented as D  # noqa: E402
 import e2e as E  # noqa: E402
+import marks as M  # noqa: E402
+import notices as W  # noqa: E402
+import provenance as P  # noqa: E402
+import readers as X  # noqa: E402
 import record as K  # noqa: E402
 import release as R  # noqa: E402
+import sources as S  # noqa: E402
 import version as N  # noqa: E402
 
 failed = []
@@ -39,37 +46,38 @@ def refuses(name, call, words):
         control(name, False, "accepted: %r" % (got,))
 
 
-# ---------------------------------------------------------------- notices and sources
+# ---------------------------------------------------------------- the structure of the notices
 
-EXES = ("himitsu-bako", "xclip")
-OBSERVED = [("himitsu-bako", "himitsu-bako", "1"), ("himitsu-bako", "gmp", "6"), ("himitsu-bako", "musl", "2"),
-            ("xclip", "xclip", "3"), ("xclip", "libx11", "4"), ("xclip", "musl", "2"), ("xclip", "libgcc", "5")]
-NOTICES = [(c, v, "licence", "origin", c) for c, v in sorted({row[1:] for row in OBSERVED})]
+
+def an_entry(name, inside=("himitsu-bako",), asks="notice", **more):
+    return dict({"name": name, "inside": list(inside), "asks": asks, "source": "s"}, **more)
+
+
+ENTRIES = [an_entry("himitsu-bako"), an_entry("gmp", asks="source relink", extract=True), an_entry("musl", ("himitsu-bako", "xclip"), "notice source"),
+           an_entry("xclip", ("xclip",), "source"), an_entry("libx11", ("xclip",), "notice source")]
+INSIDE = [(e, c["name"], "1") for c in ENTRIES for e in c["inside"]]
+NOTICES = [(c["name"], "1", "licence", "origin", c["name"]) for c in ENTRIES]
 TEXTS = {n[4] for n in NOTICES}
 SOURCES = {"gmp", "xclip", "libx11", "musl"}
 
 
-def found(executables=EXES, observed=OBSERVED, notices=NOTICES, texts=TEXTS, sources=SOURCES, extracts=SOURCES):
-    return C.problems(executables, observed, notices, texts, sources, extracts)
+def found(entries=ENTRIES, inside=INSIDE, notices=NOTICES, texts=TEXTS, sources=SOURCES, extracts=("gmp",)):
+    return C.problems(entries, inside, notices, texts, sources, extracts)
 
 
 def notices_control(name, words, **change):
     got = found(**change)
-    control(name, len(got) == 1 and words in got[0], "; ".join(got) or "nothing found")
+    control(name, bool(got) and all(any(w in g for w in words) for g in got), "; ".join(got) or "nothing found")
 
 
 control("a complete archive has no problem", not found(), "; ".join(found()))
-notices_control("a linked library without a notice", "libx11 4 is inside xclip and has no notice",
-                notices=[n for n in NOTICES if n[0] != "libx11"])
-notices_control("a notice for something that is not inside", "a notice for zlib 9, which is in no executable",
-                notices=NOTICES + [("zlib", "9", "licence", "origin", "xclip")])
-notices_control("a notice without its text", "no licence text for musl 2", texts=TEXTS - {"musl"})
-notices_control("a library in a GPL executable without its source", "libx11 needs its source", sources=SOURCES - {"libx11"})
-notices_control("GMP without its source", "gmp needs its source", sources=SOURCES - {"gmp"})
-notices_control("a source without the extract of its notices", "the source of musl is there, and no notice of it in licenses/musl/NOTICES-IN-SOURCE.txt",
-                extracts=SOURCES - {"musl"})
-control("a source that is known to have no notice", not found(sources=SOURCES | {"gtk-shell"}))
-notices_control("an executable with nothing observed inside", "nothing was observed inside fzf", executables=EXES + ("fzf",))
+notices_control("a component without a notice", ["libx11 1 is inside xclip and has no notice", "4 lines of notices for 5 entries"], notices=[n for n in NOTICES if n[0] != "libx11"])
+notices_control("a notice for something that is not inside", ["a notice for zlib 9, which is in no executable", "6 lines"], notices=NOTICES + [("zlib", "9", "licence", "origin", "xclip")])
+notices_control("something inside that the record does not have", ["zlib is inside xclip by the archive's table and not by the record", "zlib 9 is inside xclip and has no notice"], inside=INSIDE + [("xclip", "zlib", "9")])
+notices_control("something in the record that the archive does not name", ["musl is inside xclip by the record and not"], inside=[i for i in INSIDE if i[:2] != ("xclip", "musl")])
+notices_control("a notice without its text", ["no licence text for musl 1"], texts=TEXTS - {"musl"})
+notices_control("a source that is owed and missing", ["libx11 needs its source"], sources=SOURCES - {"libx11"})
+notices_control("an extract that is missing", ["no NOTICES-IN-SOURCE.txt for gmp 1"], extracts=())
 control("a notice of another version", len(found(notices=[(c, "7" if c == "musl" else v, a, b, d) for c, v, a, b, d in NOTICES])) == 2)
 
 # ---------------------------------------------------------------- the record of whose code is inside
@@ -146,81 +154,31 @@ APPLE = """# Path: /b/himitsu-bako
 # Dead Stripped Symbols:
 <<dead>> 	0x00000010	[  1] _unused
 """
-control("GNU ld's map: members and objects, not an archive nothing was taken from",
-        C.linked_files(GNU, "xclip", "/b") == ["/b/xclip.o", "/usr/lib/crt1.o", "/usr/lib/libX11.a", "/usr/lib/libc.a"],
-        repr(C.linked_files(GNU, "xclip", "/b")))
-refuses("a relative path in a map, and nobody said of which directory", lambda: C.linked_files(GNU, "xclip"),
-        "names xclip.o, relative to a directory that was not given")
+FILES = {("/usr/lib/libX11.a", "Sync.o"), ("/usr/lib/libc.a", "printf.lo"), ("/usr/lib/crt1.o", ""), ("xclip.o", "")}
+control("GNU ld's map: members and objects, not an archive nothing was taken from", X.linked_members(GNU, "xclip") == FILES, repr(sorted(X.linked_members(GNU, "xclip"))))
 control("Apple's map: archives and objects, not the system's shared libraries",
-        C.linked_files(APPLE, "himitsu-bako") == ["/b/Main.o", "/ghc/libHSbase-4.20.2.0-a.a"])
-refuses("an Apple map of something else", lambda: C.linked_files(APPLE, "xclip"), "not the linker map of xclip")
-refuses("an empty map", lambda: C.linked_files("", "xclip"), "not a linker map")
-refuses("a map that names no file", lambda: C.linked_files("Linker script and memory map\n", "xclip"), "names no file")
-OWNERS = [("/usr/lib/", "all", "1"), ("/usr/lib/libX11.a", "libx11", "4"), ("/b/", "-", "-")]
-control("the most specific owner counts", C.owner_of("/usr/lib/libX11.a", OWNERS) == ("libx11", "4"))
-refuses("a linked file that nothing owns", lambda: C.owner_of("/opt/libz.a", OWNERS), "nothing owns the linked file /opt/libz.a")
-refuses("a file whose name only begins like an owned one", lambda: C.owner_of("/opt/liba.abc/x.o", [("/opt/liba.a", "a", "1")]),
-        "nothing owns the linked file /opt/liba.abc/x.o")
-
-
-def with_member(entry):
-    """The owners of everything in the GNU map when the tool's build also linked this member."""
-    text = GNU.replace("\n\nDiscarded", "\n%s\n                              xclip.o (foo)\n\nDiscarded" % entry)
-    owners = [("/usr/lib/", "all", "1"), ("/b/xclip.o", "-", "-"), ("/b/src/libown.a", "-", "-")]
-    return sorted({C.owner_of(f, owners)[0] for f in C.linked_files(text, "xclip", "/b")})
-
-
-control("a library of the tool's own, by a relative path", with_member("src/libown.a(a.o)") == ["-", "all"])
-control("the same as a thin archive, whose members are named as files", with_member("src/libown.a.p/a.c.o") == ["-", "all"])
-refuses("a relative archive that nothing owns", lambda: with_member("subprojects/foo/libfoo.a(foo.c.o)"),
-        "nothing owns the linked file /b/subprojects/foo/libfoo.a")
-refuses("a member of a relative thin archive that nothing owns", lambda: with_member("subprojects/foo/libfoo.a.p/foo.c.o"),
-        "nothing owns the linked file /b/subprojects/foo/libfoo.a.p/foo.c.o")
-
-# ---------------------------------------------------------------- generated code, and works inside a library
-
-LOG = """[1/9] /usr/bin/wayland-scanner client-header ../src/protocol/own.xml src/protocol/own.h
-[2/9] /usr/bin/wayland-scanner private-code ../src/protocol/own.xml src/protocol/own.c
-[3/9] /usr/bin/wayland-scanner private-code //usr/share/wayland-protocols/shell.xml src/protocol/shell.c
-"""
-PACKAGES = [("/usr/share/wayland-protocols/shell.xml", "wayland-protocols", "1")]
-
-
-def descriptions(log=LOG, packages=PACKAGES, reviewed=("own.xml",)):
-    return C.description_owners(log, "/b", packages, {name: "own-protocol" for name in reviewed}, "w-2")
-
-
-control("generated code: the system's description and a reviewed one",
-        descriptions() == [("/b/src/protocol/libown.a", "own-protocol", "w-2"), ("/b/src/protocol/libshell.a", "wayland-protocols", "1")],
-        repr(descriptions()))
-refuses("a description without a reviewed entry", lambda: descriptions(reviewed=()),
-        "nothing owns the description ../src/protocol/own.xml, and it has no reviewed entry")
-refuses("a description of the system that no package owns", lambda: descriptions(packages=[]), "nothing owns the description //usr/share")
-refuses("a log without generated code", lambda: descriptions(log=""), "names no generated code")
-
-MEMBERS = {("/ghc/libHSrts-1.0.2_thr.a", "Hash.thr_o"), ("/ghc/libHSunix-2.8.7.0-a.a", "execvpe.o")}
-
-
-def inner(objects, platforms, others="", library="libHSunix", platform="linux_x64", symbols="(unixzm2_SystemziPosixziFiles_x_info)"):
-    return C.inner_works(MEMBERS, symbols, [(library, objects, platforms, others, "work", "0")], platform)
-
-
-control("a work inside a library that is linked", inner("Hash", "all", library="libHSrts") == [("work", "0")])
-control("the same on a platform that its entry names", inner("execvpe", "macos_arm64 linux_x64") == [("work", "0")])
-control("a work that is not linked here, and its entry says so", inner("Gone", "macos_arm64") == [])
-control("a work that counts where it is linked", inner("execvpe", "any") == [("work", "0")] and inner("Gone", "any") == [])
-refuses("an entry whose object is not linked", lambda: inner("Gone Lost", "all"),
-        "work was reviewed as part of libHSunix on linux_x64, and no such object is linked")
-refuses("an object that is linked on a platform its entry does not name", lambda: inner("execvpe", "macos_arm64"),
-        "execvpe of libHSunix is linked on linux_x64, and the entry of work does not name that platform")
-control("the same when the entry says that the object is there without the work", inner("execvpe", "macos_arm64", "linux_x64") == [])
-control("a work that no platform links, known by its symbols", inner("symbol:SystemziPosixziDynamicLinkerziModule", "none") == [])
-refuses("the same on the day it is linked", lambda: inner("symbol:SystemziPosixziFiles", "none"),
-        "symbol:SystemziPosixziFiles of libHSunix is linked on linux_x64, and the entry of work does not name that platform")
+        X.linked_members(APPLE, "himitsu-bako") == {("/ghc/libHSbase-4.20.2.0-a.a", "Base.o"), ("/b/Main.o", "")})
+control("an object that Apple's linker removed again is not linked", X.linked_members(APPLE, "himitsu-bako", removed=False) == {("/b/Main.o", "")})
+refuses("an Apple map of something else", lambda: X.linked_members(APPLE, "xclip"), "not the linker map of xclip")
+refuses("an empty map", lambda: X.linked_members("", "xclip"), "not a linker map")
+refuses("a map that names no file", lambda: X.linked_members("Linker script and memory map\n", "xclip"), "names no file")
 control("the symbols of what is linked, in GNU ld's map and in Apple's",
-        "(XSync)" in C.linked_symbols(GNU) and "_main" in C.linked_symbols(APPLE) and "_unused" not in C.linked_symbols(APPLE))
-control("an object that Apple's linker removed again is not linked",
-        C.linked_members(APPLE, "himitsu-bako", removed=False) == {("/b/Main.o", "")}, repr(C.linked_members(APPLE, "himitsu-bako", removed=False)))
+        "(XSync)" in X.linked_symbols(GNU) and "_main" in X.linked_symbols(APPLE) and "_unused" not in X.linked_symbols(APPLE))
+CODE = GNU + """
+ .text          0x0000000000401000        0x5 /g/libHSunix-2.8-a.a(execvpe.o)
+ .text.startup  0x0000000000401010       0x20 /g/libHSunix-2.8-a.a(execvpe.o)
+ .data          0x0000000000402000       0x99 /g/libHSunix-2.8-a.a(execvpe.o)
+"""
+control("how much code of an object is linked", X.code_size(CODE, "libHSunix", "execvpe") == 0x25 and X.code_size(CODE, "libHSunix", "other") is None and X.code_size(CODE, "libHSbase", "execvpe") is None)
+APK = {"/usr/lib/libX11.a": "libx11", "/usr/lib/crt1.o": "musl"}
+for path, wanted in (("/usr/lib/gcc/x86_64-alpine-linux-musl/15.2.0/../../../../lib/crt1.o", ("apk", "musl")), ("/usr/lib/../lib/libX11.a", ("apk", "libx11")),
+                     ("/w/haskell/ghc/lib/ghc-9.10.3/lib/x/base-4.20.2.0-754f/libHSbase-4.20.2.0-754f.a", ("ghc", "libHSbase")), ("/w/haskell/ghc/lib/ghc-9.10.3/lib/x/rts-1.0.2/libHSrts-1.0.2_thr.a", ("ghc", "libHSrts")),
+                     ("/w/haskell/ghc/lib/ghc-9.10.3/lib/x/rts-1.0.2/libCffi.a", ("ghc", "libCffi")), ("/hb/work/xprefix/lib/libXt.a", ("built", "libXt")), ("xcprint.o", ("own", "")),
+                     ("src/protocol/libgtk-shell.a.p/meson-generated_.._gtk-shell.c.o", ("generated", "gtk-shell")), ("src/libwl-clipboard.a.p/util_misc.c.o", ("own", "")),
+                     ("/usr/lib/libz.a", None), ("/opt/libHSbase-4.a", None), ("subprojects/foo/libfoo.a", None), ("subprojects/foo/libfoo.a.p/foo.c.o", None), ("planted.o", None),
+                     ("src/protocol/libgtk-shell.a.p/other.c.o", None), ("/hb/work/xprefix/lib/sub/libXt.a", None)):
+    got = P.owner(path, "", APK)
+    control("who owns the linked file %s: %s" % (path[-44:], " ".join(wanted) if wanted else "nothing"), got == wanted, repr(got))
 
 # ---------------------------------------------------------------- objects made elsewhere, and notices in a source
 
@@ -228,7 +186,7 @@ TREE = {"one.c": ["int one;"], "two.c": ['#include "three.c"\n  #  include <X11/
 
 
 def elsewhere(*members, reviewed=(), trees=(("q", TREE),)):
-    owners = [("/usr/lib/libq.a", "q", "1"), ("/usr/lib/libgcc.a", "libgcc", "1"), ("/b/libown.a", "-", "-")]
+    owners = [("/usr/lib/libq.a", "q"), ("/usr/lib/libgcc.a", "libgcc"), ("/b/", "-")]
     others = {("/usr/lib/libgcc.a", "x.o"), ("/b/libown.a", "y.o")}
     return C.made_elsewhere({("/usr/lib/libq.a", m) for m in members} | others, owners, dict(trees), set(reviewed))
 
@@ -241,55 +199,139 @@ control("an object that includes a code file of another project",
         elsewhere("two.c.o") == ["two.c.o of libq includes X11/other/transport.c, which the source of q does not have"], repr(elsewhere("two.c.o")))
 control("both, with their entries", elsewhere("gen.lo", "two.c.o", reviewed=[("libq", "gen"), ("libq", "two")]) == [])
 
-GRANT = "\n *\n * Do as you like.\n"
-FILES = [("a.c", "/*\n * Copyright (c) 1988 by Planted Holder" + GRANT + " */\nint a;"),
-         ("b.c", "/* Copyright 1990, 1991,\n * 1992 Second Holder" + GRANT + " * Copyright 1993 Third Holder\n *\n * Ask first. */"),
-         ("c.S", "# (C) Copyright 1994 Fourth Holder\n# Ask first.\nnop\n"), ("d.h", "/* nothing */ char *s = \"Copyright 1999 In A String\";"),
-         ("e.xml", "<copyright>\n  Copyright \u00a9 2015 Fifth Holder\n\n  Ask first.\n</copyright>")]
-control("the notices in a source: each holder with its own text",
-        C.notices_in(FILES) == [(["Copyright (c) 1988 by Planted Holder", "Copyright 1990, 1991, 1992 Second Holder"], "Do as you like.", ["a.c", "b.c"]),
-                                (["Copyright 1993 Third Holder", "(C) Copyright 1994 Fourth Holder", "Copyright \u00a9 2015 Fifth Holder"], "Ask first.", ["b.c", "c.S", "e.xml"])],
-        repr(C.notices_in(FILES)))
-control("the extract says what it is, and names the authority",
-        all(w in C.extract("q", "in licenses/sources/q", FILES) for w in ("extract by search", "does not claim to be complete", "in licenses/sources/q", "Planted Holder")))
+refuses("a library that nothing owns", lambda: C.made_elsewhere({("/opt/libz.a", "z.o")}, [("/usr/lib/libq.a", "q")], {}, set()), "nothing owns the linked file /opt/libz.a")
+
+GRANT = "\n *\n * Permission to do as you like.\n"
+FILES = {"a.c": "/*\n * Copyright (c) 1988 by Planted Holder" + GRANT + " */\nint a;",
+         "b.c": "/* Copyright 1990, 1991,\n * 1992 Second Holder" + GRANT + " * Copyright 1993 Third Holder\n *\n * No warranty. */",
+         "c.S": "# (C) Copyright 1994 Fourth Holder\n# No warranty.\nnop\n", "d.h": "/* nothing */ char *s = \"Copyright 1999 In A String\";",
+         "e.xml": "<copyright>\n  Copyright \u00a9 2015 Fifth Holder\n\n  No warranty.\n</copyright>",
+         "F.hs": "-- |\n-- Module      : F\n-- Copyright   : (c) Sixth Holder 2001,\n--               (c) Seventh Holder 2002\n-- License     : MIT\n-- Maintainer  : x\n--\n-- A long text.\nf = 1\n",
+         "g.go": "// Copyright 2009 Eighth Holder.\n// Use is governed by a license.\n\npackage g\n"}
+got = W.notices_in(FILES)
+control("the notices in a source: each holder with the terms beside it, and with its file",
+        [(t.strip(), [h for h, _ in hs]) for t, hs in got] == [("License : MIT", ["Copyright : (c) Sixth Holder 2001,", "(c) Seventh Holder 2002"]),
+         ("Permission to do as you like.", ["Copyright (c) 1988 by Planted Holder", "Copyright 1990, 1991, 1992 Second Holder"]),
+         ("No warranty.", ["Copyright 1993 Third Holder", "(C) Copyright 1994 Fourth Holder", "Copyright \u00a9 2015 Fifth Holder"]),
+         ("Use is governed by a license.", ["Copyright 2009 Eighth Holder."])], repr(got))
+text = W.extract("q 1", "in licenses/sources/q", FILES)
+control("the extract says what it is, and names the authority", all(w in text for w in ("extract by search", "does not claim to be complete", "in licenses/sources/q", "Second Holder  [b.c]")))
+control("a source without a notice says so", "No such line was found." in W.extract("q", "there", {"d.h": "int d;"}))
+
+
+class Texts:
+    """A stand-in for what check_extract asks of the sources."""
+    def once(self, what, data, work):
+        return work(data)
+
+
+def extracted(text, files=FILES):
+    got, archive = [], type("A", (), {"files": {"q/N": text.encode()}, "text": lambda self, n: self.files[n].decode()})()
+    P.check_extract("q", "q/N", archive, Texts(), {n: t.encode() for n, t in files.items()}, lambda *f: got.append(f))
+    return got
+
+
+control("the check of the notices finds the packaging's extract right, by rules of its own", extracted(text) == [], repr(extracted(text)[:2]))
+for holder in ("Planted Holder", "Fourth Holder", "Fifth Holder", "Seventh Holder", "Eighth Holder"):
+    got = extracted("\n".join(x for x in text.split("\n") if holder not in x))
+    control("an extract that lacks " + holder, [g[0] for g in got] == ["holder"] and holder in got[0][2], repr(got)[:160])
+got = extracted(text.replace("Planted Holder", "Another Holder"))
+control("an extract that quotes what its file does not say", sorted({g[0] for g in got}) == ["holder", "quote"], repr(got)[:160])
 with tempfile.TemporaryDirectory() as tmp:
     os.makedirs(os.path.join(tmp, "q"))
-    for name, text, holds in (("NOTICES-IN-SOURCE.txt", "== notices", False), ("LICENSE", "", False), ("COPYING", "text", True)):
+    for name, body, holds in (("NOTICES-IN-SOURCE.txt", "== notices", False), ("LICENSE", "", False), ("COPYING", "text", True)):
         with open(os.path.join(tmp, "q", name), "w") as f:
-            f.write(text)
+            f.write(body)
         control("a licence text %s" % ("is there" if holds else "is missing, whatever else lies beside it: " + name), C.holds_text(os.path.join(tmp, "q")) == holds)
-control("a source without a notice says so", "No such comment was found." in C.extract("q", "there", [("d.h", "int d;")]))
-control("what a file says of itself, up to the first empty line",
-        C.statement("/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */", "x.c", ["Somebody"]) == "A thing by Somebody.\nFree.\n")
-control("the same with a second comment, whole",
-        C.statement("/* By Somebody.\n\n More. */ int x; /* Terms.\n\n All of them. */", "x.c", ["Somebody", "Terms"]) == "By Somebody.\n\nTerms.\n\nAll of them.\n")
-refuses("a file that does not say it", lambda: C.statement("/* first */", "x.c", ["Somebody"]), "no comment in x.c has 'Somebody' in it")
 
+SAYS = b"/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */ int x; /* Terms.\n\n All of them. */"
+got = W.piece({"src/x.c": SAYS}, "x.c~Somebody~Terms")[0][1]
+control("what a file says of itself: the first paragraph, and another comment whole", got == b"A thing by Somebody.\nFree.\n\nTerms.\n\nAll of them.\n", repr(got))
+control("the check of the notices agrees", P.says(got, SAYS, ["Somebody", "Terms"]) is None, str(P.says(got, SAYS, ["Somebody", "Terms"])))
+control("a statement with a word changed", "is not in it" in P.says(got.replace(b"Free", b"Fine"), SAYS, ["Somebody"]))
+control("a statement without the words that the record asks for", "it lacks" in P.says(b"Free.\n", SAYS, ["Somebody"]))
+control("a statement that is empty", P.says(b"\n", SAYS, ["Somebody"]) == "it is empty")
 
-def shell(script, *args):
-    """A snippet with the pins and the helpers of the build: its exit status and what it says."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    p = subprocess.run(["bash", "-c", '. "$0/pins.sh"; . "$0/lib.sh"; ' + script, here, *args], capture_output=True, text=True)
-    return p.returncode, p.stderr.strip()
+# ---------------------------------------------------------------- marks of another origin
 
+for name, file, body, wanted in (
+        ("a phrase that runs over two lines", "a.go", "// This is adapted from the one\n// in curve25519-dalek and more.\n", ["phrase"]),
+        ("an address", "a.c", "/* Taken from https://example.org/x.c */", ["phrase"]),
+        ("a code that is stolen", "A.hs", "-- HBC version (stolen)\n", ["phrase"]),
+        ("the public domain", "a.c", "/* written by X, in the public domain */", ["phrase"]),
+        ("terms", "a.c", "/* Permission is hereby granted, free */", ["terms"]),
+        ("another project's data", "A.hs", "-- made by a tool,\n-- with data from: https://example.org/D.txt\n", ["data"]),
+        ("a licence file of its own", "sub/COPYING.LIB", "", ["files"]), ("a directory of vendored code", "vendored-x/A.hs", "", ["files"]),
+        ("the project's own licence file", "LICENSE", "Permission is hereby granted", []), ("words in a string, not in a comment", "a.c", 'char *s = "taken from OpenBSD";', []),
+        ("ordinary words", "A.hs", "-- | The derived instances are taken from the list.\n-- It is based on 'MVar'.\n", [])):
+    got = [h[0] for h in M.hits({file: body.encode()})]
+    control("the search for marks: " + name, got == wanted, repr(M.hits({file: body.encode()}))[:160])
+control("terms are no mark where every file has them", M.hits({"a.c": b"/* Permission is hereby granted, free */"}, terms=False) == [])
 
-pins = ("GHC_SOURCE_SHA256", "XCLIP_COMMIT", "WL_CLIPBOARD_COMMIT", "LIBXAU_SHA256", "LIBXT_SHA256")
-control("the sources that are pinned are those that were read", shell("; ".join("reviewed " + p for p in pins)) == (0, ""))
-for name in pins:
-    got = shell("%s=another; reviewed %s" % (name, name))
-    control("another source without a new review: " + name, got[0] == 1 and "is not the source that was read" in got[1], got[1][:110])
+# ---------------------------------------------------------------- what is let through as a source
+
 with tempfile.TemporaryDirectory() as tmp:
-    # A compiler's documentation with the licences of two of its libraries, and a program that has one of them inside.
-    for library in ("base-1", "stm-2"):
-        os.makedirs(os.path.join(tmp, "share/doc/x-ghc-9.10.3", library))
-        with open(os.path.join(tmp, "share/doc/x-ghc-9.10.3", library, "LICENSE"), "w") as f:
-            f.write("text")
-    for library, version, wanted in (("base", "1", (0, "")), ("stm", "2", (1, "GHC's library stm was not read for the works of others"))):
-        with open(os.path.join(tmp, "OBSERVED.tsv"), "w") as f:
-            f.write("himitsu-bako\t%s\t%s\n" % (library, version))
-        got = shell('GHC_VERSION=9.10.3 LICENCE_DIR=$1; haskell_notices "$1"', tmp)
-        control("a library of GHC that %s" % ("was read" if wanted[0] == 0 else "was not read comes into the program"),
-                got[0] == wanted[0] and wanted[1] in got[1], got[1][:110])
+    body, cache = b"the text\n", os.path.join(tmp, "cache")
+    right, wrong = hashlib.sha256(body).hexdigest(), "0" * 64
+    for name, data in (("good", body), ("bad", body + b"x")):
+        with open(os.path.join(tmp, name), "wb") as f:
+            f.write(data)
+    good, bad = "file://" + os.path.join(tmp, "good"), "file://" + os.path.join(tmp, "bad")
+    control("a file with its checksum, from the second address", S.fetch(cache, "t", bad + " " + good, right) == body)
+    refuses("a file with another checksum", lambda: S.fetch(cache, "u", bad, right), "is not authentic")
+    refuses("a checksum that is wrong", lambda: S.fetch(cache, "t", good, wrong), "is not authentic")
+    with open(os.path.join(cache, "t"), "wb") as f:
+        f.write(b"changed after it was fetched")
+    refuses("a fetched file that was changed, and no address has the right one", lambda: S.fetch(cache, "t", bad, right), "is not authentic")
+    control("and the right one is fetched again", S.fetch(cache, "t", good, right) == body)
+    repo = os.path.join(tmp, "repo")
+    os.makedirs(os.path.join(repo, "main/q"))
+    with open(os.path.join(repo, "main/q/APKBUILD"), "wb") as f:
+        f.write(body)
+    git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=x", "-c", "user.email=x@example.org", "-c", "commit.gpgsign=false", *a], capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+    git("init", "-q"), git("add", "."), git("commit", "-q", "-m", "x")
+    commit = git("rev-parse", "HEAD")
+    control("a tree at a commit, and a directory in it", S.git(cache, repo, commit) == {"main/q/APKBUILD": body} and S.git(cache, repo, commit, "main/q") == {"APKBUILD": body})
+    refuses("a commit that the repository does not have", lambda: S.git(cache, repo, "1" * 40), "has no " + "1" * 40)
+    refuses("a directory that the commit does not have", lambda: S.git(cache, repo, commit, "main/z"), "has no main/z")
+    refuses("a name of a branch instead of a commit", lambda: S.git(cache, repo, "master"), "not a commit")
+    module = io.BytesIO()
+    with zipfile.ZipFile(module, "w") as z:
+        z.writestr("example.org/q@v1/LICENSE", body)
+    os.makedirs(os.path.join(cache, "modules"))
+    with open(os.path.join(cache, "modules/example.org_q@v1.zip"), "wb") as f:
+        f.write(module.getvalue())
+    listing = "%s  example.org/q@v1/LICENSE\n" % right
+    h1 = "h1:" + base64.b64encode(hashlib.sha256(listing.encode()).digest()).decode()
+    control("a module's archive by the hash that an executable records", S.module(cache, "example.org/q", "v1", h1) == {"LICENSE": body})
+    real, S.download = S.download, lambda url, tries=1: module.getvalue()
+    refuses("a module's archive with another hash", lambda: S.module(cache, "example.org/q", "v1", "h1:AAAA"), "is not the one that the executable records")
+    S.download = real
+
+# ---------------------------------------------------------------- the scripts that an archive carries
+
+LISTED = K.read()["build_scripts"]["files"]
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../..")
+
+
+def used_by(path):
+    """The files of the packaging that a script names in a line of code."""
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        code = "\n".join(line.partition(" #")[0] if path.endswith(".sh") else line for line in f if not line.lstrip().startswith("#"))
+    if path.endswith(".sh"):
+        names = set(re.findall(r'"\$(?:rel|here|\(dirname "\$\{BASH_SOURCE\[0\]\}"\))/([\w.-]+)"', code)) | set(re.findall(r"/hb/tooling/release/([\w.-]+)", code))
+    else:
+        names = {n + ".py" for n in re.findall(r"^import (\w+)", code, re.M)} | set(re.findall(r'"([\w-]+\.(?:toml|sh))"', code))
+    return {".github/scripts/release/" + n for n in names if os.path.isfile(os.path.join(ROOT, ".github/scripts/release", n))}
+
+
+missing = {(p, u) for p in LISTED for u in used_by(p) if u not in LISTED}
+control("every file that a listed script uses is listed", not missing and len(set().union(*map(used_by, LISTED))) >= 10, repr(sorted(missing)))
+control("every listed script exists", all(os.path.isfile(os.path.join(ROOT, p)) for p in LISTED))
+kept, LISTED = LISTED, [p for p in LISTED if not p.endswith("/readers.py")]
+control("a script that was left out of the list", any(u.endswith("/readers.py") for p in LISTED for u in used_by(p) if u not in LISTED))
+LISTED = kept
+control("what was read is what is pinned", all(S.pins().get(k) == v for k, v in K.read()["reviewed"].items()) and len(K.read()["reviewed"]) == 7)
 
 # ---------------------------------------------------------------- upstream executables
 
@@ -308,17 +350,15 @@ def upstream(toolchain="go1.2.3", deps=("example.org/x/sys\tv0.1.0\th1:a", "exam
 
 
 control("an upstream executable's modules and runtime",
-        C.embedded_modules(upstream()) == [("hpke", "v0.2.0"), ("x/sys", "v0.1.0"), ("runtime", "1.2.3")])
-refuses("an executable without the record", lambda: C.embedded_modules(b"\x7fELF" + b"\0" * 64), "no embedded build information")
-refuses("a record without modules", lambda: C.embedded_modules(upstream(deps=())), "unreadable build information")
-refuses("two modules with the same name on different hosts", lambda: C.embedded_modules(upstream(
+        X.embedded_modules(upstream()) == [("hpke", "v0.2.0"), ("x/sys", "v0.1.0"), ("runtime", "1.2.3")])
+refuses("an executable without the record", lambda: X.embedded_modules(b"\x7fELF" + b"\0" * 64), "no embedded build information")
+refuses("a record without modules", lambda: X.embedded_modules(upstream(deps=())), "unreadable build information")
+refuses("two modules with the same name on different hosts", lambda: X.embedded_modules(upstream(
     deps=("example.org/x/sys\tv0.1.0\th1:a", "elsewhere.org/x/sys\tv0.3.0\th1:b"))), "not distinct without their hosts")
-refuses("a module that is named like the runtime", lambda: C.embedded_modules(upstream(
+refuses("a module that is named like the runtime", lambda: X.embedded_modules(upstream(
     deps=("example.org/runtime\tv0.1.0\th1:a",))), "not distinct without their hosts")
-observed = [("fzf", c, v) for c, v in C.embedded_modules(upstream())]
-listed = [(c, v, "licence", "origin", "t") for _, c, v in observed if c != "hpke"]
-control("a module list that lacks one embedded module",
-        C.problems(("fzf",), observed, listed, {"t"}, set(), set()) == ["hpke v0.2.0 is inside fzf and has no notice"])
+refuses("an executable without a table of functions", lambda: X.function_table(b"\x7fELF" + b"\0" * 64), "no function table")
+control("names without their hosts", [X.bare(n) for n in ("example.org/x/sys@v1/unix/a.go", "crypto/md5/md5.go", "example.org/q")] == ["x/sys/unix/a.go", "crypto/md5/md5.go", "q"])
 
 # ---------------------------------------------------------------- the release that is filled
 

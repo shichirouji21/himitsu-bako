@@ -100,4 +100,4 @@ himitsu-bako -d            # delete a secret
 
 ## ⚖️ License
 
-`himitsu-bako` is released under the BSD 2-Clause License. See [LICENSE](LICENSE) for the full text. One module, `src/HimitsuBako/Core/Bech32.hs`, is derived from [age](https://github.com/FiloSottile/age) and carries the MIT notice of its authors.
+`himitsu-bako` is released under the BSD 2-Clause License. See [LICENSE](LICENSE) for the full text. Three modules hold code derived from other projects and carry their notices: `src/HimitsuBako/Core/Bech32.hs` (from [age](https://github.com/FiloSottile/age), MIT), and `src/HimitsuBako/Core/Args.hs` and `src/HimitsuBako/Shell/Files.hs` (BSD 3-Clause).

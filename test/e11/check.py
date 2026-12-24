@@ -47,6 +47,10 @@ PERMITTED = [
      "how the comparison builds the pinned baseline"),
     (r"src/HimitsuBako/.*\.hs", {"go"}, GO_BEHAVIOUR,
      "comments naming the Go library behaviour of 1.1.0 that the port reproduces (TrimSpace, flag, %q, ...)"),
+    (r"src/HimitsuBako/(Core/Args|Shell/Files)\.hs", {"go"}, r"^-- Copyright \(c\) 2009 The Go Authors\. All rights reserved\.$",
+     "the holder's line in the notice of two modules with functions derived from the standard library"),
+    (r"\.github/scripts/release/sources\.py", {"go"}, r'^MODULE_PROXY = "https://proxy\.golang\.org"$',
+     "the address from which the check of the notices fetches the archives of the upstream executables' modules"),
     (r"tests/Unit\.hs", {"go"}, GO_BEHAVIOUR, "unit tests of that reproduced behaviour, named after it"),
     (r"test/harness/.*", {"go", "windows"}, None,
      "the comparison harness and its evidence, describing the pinned baseline (D2's removed Windows paths among it)"),
@@ -102,6 +106,9 @@ def plants():
         ("tests/Unit.hs", '    , testCase "golang flag forms" $ do', False),
         ("src/HimitsuBako/Core/X.hs", "-- | An OS error as Go renders it: \"op path: cause\".", True),
         ("tests/Unit.hs", '    , testCase "forms Go rejects" $ do', True),
+        ("src/HimitsuBako/Core/Args.hs", "-- Copyright (c) 2009 The Go Authors. All rights reserved.", True),
+        ("src/HimitsuBako/Core/X.hs", "-- Copyright (c) 2009 The Go Authors. All rights reserved.", False),
+        (".github/scripts/release/sources.py", 'TOOL = "https://proxy.golang.org/tool"', False),
     ]
     fail = 0
     for path, line, ok in cases:

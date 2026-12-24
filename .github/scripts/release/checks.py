@@ -35,6 +35,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 import components  # noqa: E402
+import readers  # noqa: E402
 
 TOOLS = {
     "macos": ["age", "age-keygen", "fzf"],
@@ -171,29 +172,28 @@ def check_layout(root, target_os, ignore_dotfiles=False):
     return sorted(executables - {os.path.join("bin", "himitsu-bako")})
 
 
-def check_components(root, target_os):
+def check_components(root, platform):
     """Every component inside an executable has its notice and, where needed, its source; no other
     has. Returns the version of each component noticed."""
     try:
-        observed, notices, texts, sources, extracts = components.read_archive(root)
+        found, number = components.check(root, platform)
+        inside, notices = components.read_archive(root)[:2]
     except (OSError, ValueError) as e:
         check(False, "the notices are readable", str(e))
         return {}
-    found = components.problems(components.EXECUTABLES[target_os], observed, notices, texts, sources, extracts)
     # What an upstream executable says about itself is read again here, from the archive's own copy.
     tools = os.path.join(root, "libexec", "himitsu-bako", "tools")
     for exe in ("age", "age-keygen", "fzf"):
-        listed = {(c, v) for e, c, v in observed if e == exe}
+        listed = {(c, v) for e, c, v in inside if e == exe}
         try:
             with open(os.path.join(tools, exe), "rb") as f:
-                unlisted = set(components.embedded_modules(f.read())) - listed
+                unlisted = set(readers.embedded_modules(f.read())) - listed
         except (OSError, ValueError) as e:
             found.append("%s: %s" % (exe, e))
             continue
         if unlisted:
             found.append("%s has %s inside, which OBSERVED.tsv does not list" % (exe, sorted(unlisted)))
-    check(not found, "%d components inside %d executables, each with its notice and the source it needs"
-          % (len(notices), len(components.EXECUTABLES[target_os])), "; ".join(found))
+    check(not found, "%d components, each with its notice and the source it needs" % number, "; ".join(found))
     for name in ("NOTICE.md", "BUILD-INFO.txt"):
         check(components.holds_text(os.path.join(root, "licenses", name)), "licenses/%s present" % name)
     return {n[0]: n[1] for n in notices}
@@ -303,7 +303,7 @@ def main():
     print("== layout")
     executables = check_layout(root, a.os, a.ignore_top_dotfiles)
     print("== components")
-    noticed = check_components(root, a.os)
+    noticed = check_components(root, "%s_%s" % (a.os, a.arch))
     print("== binaries")
     check_binaries(root, a.os, a.arch, executables)
     print("== strings")

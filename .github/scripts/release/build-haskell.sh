@@ -5,7 +5,6 @@
 #   build-haskell.sh SOURCE_DIR WORK_DIR PLATFORM OUT_EXE LINK_MAP
 #
 # LINK_MAP is written by the linker: everything that went into the executable.
-# WORK_DIR/owners.tsv says what GHC's files in it belong to (components.py).
 # WORK_DIR/evidence has what the tools themselves say: the compiler's report of itself (ghc-info.txt) and
 # Cabal's build plan of the executable (plan.json).
 #
@@ -112,16 +111,6 @@ fi
 rm -rf "$work/evidence" && mkdir -p "$work/evidence"
 "$ghc" --info > "$work/evidence/ghc-info.txt"
 cp "$work/dist-release/cache/plan.json" "$work/evidence/plan.json"
-
-# What the files that a link may have taken belong to, for components.py: GHC's libraries, by the names
-# of their archives (libHSNAME-VERSION...a), and the libffi that the runtime system of GHC's Linux
-# distributions brings along (Cffi). "-" is the program's own code.
-{
-  printf '%s\t-\t-\n' "$source_dir/" "$work/dist-release/" "$TMPDIR/"
-  find "$ghc_prefix/lib" -name 'libHS*.a' \
-    | sed -nE 's|^(.*/libHS([A-Za-z][A-Za-z0-9-]*)-([0-9]+(\.[0-9]+)*)[^/]*\.a)$|\1#\2#\3|p' | tr '#' '\t'
-  find "$ghc_prefix/lib" -name 'libCffi*.a' -exec printf '%s\tlibffi-ghc\t%s\n' {} "$GHC_LIBFFI_VERSION" \;
-} > "$work/owners.tsv"
 
 # ---------------------------------------------------------------- unit tests
 log "unit tests (Hackage snapshot $HACKAGE_INDEX_STATE)"

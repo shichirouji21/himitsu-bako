@@ -1,7 +1,10 @@
 """Reads components.toml, the record of whose code is inside the executables, and checks its form.
 
-  python3 record.py              # the form alone; exit status 1 and one line for each fault
-  python3 record.py PLATFORM     # the entries that apply to macos_arm64, linux_arm64 or linux_x64
+  python3 record.py                   # the form alone; exit status 1 and one line for each fault
+  python3 record.py PLATFORM          # the entries that apply to macos_arm64, linux_arm64 or linux_x64
+  python3 record.py alpine PLATFORM   # the Alpine packages among them whose source is collected
+  python3 record.py scripts           # the scripts that every archive carries
+  python3 record.py objects           # library and object of what a library of these tools did not make from a file of that name
 
 What the record means is said at its top. Whether it is true is not checked here."""
 
@@ -15,7 +18,7 @@ PROGRAM = "himitsu-bako"
 UPSTREAM = ("age", "age-keygen", "fzf")
 LINUX_TOOLS = ("wl-copy", "wl-paste", "xclip")
 NEEDED = ("name", "version", "inside", "platforms", "shown_by", "source", "text", "licence", "place", "asks")
-OPTIONAL = ("in", "elsewhere", "extract", "why")
+OPTIONAL = ("in", "elsewhere", "extract", "said_by", "notice", "why")
 ASKS = {"notice", "source", "relink", "nothing"}
 # How each kind of evidence is written: its number of parts after the kind.
 EVIDENCE = {"library": 1, "object": 2, "symbol": 2, "module": 0, "toolchain": 0, "project": 0, "file": 1, "package": 1,
@@ -89,7 +92,7 @@ def faults(data):
             first, sep, rest = t.partition(":")
             if sep and first in sources:
                 used.add(first)
-        for name in [c["source"]] if c["source"] != "own" else []:
+        for name in [s for s in (c["source"] if isinstance(c["source"], list) else [c["source"]]) if s != "own"]:
             used.add(name)
             if name not in sources:
                 found.append("%s: the source %s is not in the record" % (who, name))
@@ -100,20 +103,30 @@ def faults(data):
             if key in seen:
                 found.append("%s: a second entry for %s on %s at %s" % (who, key[0], key[1], key[2]))
             seen[key] = who
+        for item in c.get("said_by", []):
+            if not re.fullmatch(r"[^:~]+:[^~]+(~.+)?", item):
+                found.append("%s: %r does not say which file of which source" % (who, item))
     found += ["source %s: nothing uses it" % name for name in sorted(set(sources) - used)]
+    for d in data.get("dismissed", []):
+        if sorted(d) != ["file", "in", "why", "words"] or not all(d.values()):
+            found.append("a dismissal without one of in, file, words and why: %r" % d)
     for x in data.get("excluded", []):
         if not (x.get("name") and x.get("why")):
             found.append("something is left out without a name or a reason: %r" % x.get("name"))
     return found
 
 
-def load(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "components.toml")):
-    """The record as (sources, entries, excluded). Raises ValueError when its form is wrong."""
+def read(path=os.path.join(os.path.dirname(os.path.abspath(__file__)), "components.toml")):
     with open(path, "rb") as f:
-        data = tomllib.load(f)
+        return tomllib.load(f)
+
+
+def load():
+    """The record as (sources, entries, excluded). Raises ValueError when its form is wrong."""
+    data = read()
     found = faults(data)
     if found:
-        raise ValueError("%s: %s" % (os.path.basename(path), "; ".join(found)))
+        raise ValueError("components.toml: %s" % "; ".join(found))
     return data["source"], expand(data), data.get("excluded", [])
 
 
@@ -123,13 +136,25 @@ def main():
     except (OSError, ValueError) as e:
         print("record: %s" % e, file=sys.stderr)
         return 1
-    if len(sys.argv) > 1:
-        if sys.argv[1] not in PLATFORMS:
-            print("record: %s is not one of %s" % (sys.argv[1], ", ".join(PLATFORMS)), file=sys.stderr)
+    asked = sys.argv[1:]
+    if asked == ["scripts"]:
+        print("\n".join(read()["build_scripts"]["files"]))
+        return 0
+    if asked == ["objects"]:
+        own = [(lib, o) for lib, objects in read()["own_objects"].items() for o in objects]
+        for lib, o in own + [tuple(s.split(":")[1:]) for c in entries if set(c["inside"]) <= set(LINUX_TOOLS) for s in c["shown_by"] if s.startswith("object:")]:
+            print("%s\t%s" % (lib, o))
+        return 0
+    if len(asked) == 2 and asked[0] == "alpine" and asked[1] in PLATFORMS:
+        print("\n".join(c["name"] for c in entries if c["source"] == "alpine" and "in" not in c and asked[1] in platforms(c)))
+        return 0
+    if asked:
+        if asked[0] not in PLATFORMS or len(asked) > 1:
+            print("record: %s?" % " ".join(asked), file=sys.stderr)
             return 1
         for c in entries:
-            if sys.argv[1] in platforms(c):
-                print("\t".join((c["name"], c["version"], c["licence"], ",".join(c["inside"]), c["source"], c["place"])))
+            if asked[0] in platforms(c):
+                print("\t".join((c["name"], c["version"], c["licence"], ",".join(c["inside"]), str(c["source"]), c["place"])))
         return 0
     print("record: %d entries, %d sources, %d left out" % (len(entries), len(sources), len(excluded)))
     return 0

@@ -77,7 +77,6 @@ libexec=$stage/libexec/himitsu-bako
 tools=$libexec/tools
 lic=$stage/licenses
 mkdir -p "$stage/bin" "$tools" "$lic"
-export LICENCE_DIR=$lic
 
 # ---------------------------------------------------------------- program (+ Linux tools)
 rm -rf "$work/source"
@@ -86,19 +85,6 @@ rm -rf "$work/source/.git"
 case $target_os in
   macos)
     bash "$rel/build-haskell.sh" "$work/source" "$work/haskell" "$platform" "$libexec/himitsu-bako" "$work/himitsu-bako.map"
-    # GHC's macOS distribution has its own copy of GMP inside its library ghc-bignum.
-    python3 "$rel/components.py" observe-map --executable himitsu-bako --map "$work/himitsu-bako.map" \
-      --owners "$work/haskell/owners.tsv" --symbol ___gmpn_ gmp "$GHC_GMP_VERSION" >> "$lic/OBSERVED.tsv" \
-      || die "cannot tell what is inside the program"
-    haskell_notices "$work/haskell/ghc"
-    ghc_carried "$work/haskell/downloads" "$work/ghc-carried"
-    inner_notices "$work/himitsu-bako.map" "$platform" "$work/ghc-carried/source"
-    mkdir -p "$lic/gmp" "$lic/sources/gmp"
-    cp "$work/ghc-carried/gmp-tarballs"/* "$lic/sources/gmp/"
-    tar -xJf "$lic/sources/gmp/gmp-$GHC_GMP_VERSION-nodoc.tar.xz" -C "$lic/gmp" --strip-components=1 \
-      "gmp-$GHC_GMP_VERSION"/{COPYING,COPYING.LESSERv3,COPYINGv2,COPYINGv3}
-    notice gmp "$GHC_GMP_VERSION" "LGPL-3.0-or-later OR GPL-2.0-or-later" \
-      "GHC $GHC_VERSION's own copy; its source and GHC's patch, from GHC's source release, in licenses/sources/gmp" gmp
     toolchain="GHC $GHC_VERSION and cabal-install $CABAL_VERSION (official binary distributions), macOS $MACOS_DEPLOYMENT_TARGET or later"
     ;;
   linux)
@@ -135,9 +121,6 @@ rm -rf "$work/age" && mkdir -p "$work/age"
 tar -xzf "$work/downloads/$age_asset" -C "$work/age"
 install -m 0755 "$work/age/age/age" "$tools/age"
 install -m 0755 "$work/age/age/age-keygen" "$tools/age-keygen"
-mkdir -p "$lic/age/age"
-cp "$work/age/age/LICENSE" "$lic/age/age/LICENSE"
-notice age "$AGE_VERSION" "BSD-3-Clause" "$AGE_URL_BASE/$age_asset (upstream executables age and age-keygen)" age/age
 
 fzf_asset=$(pin FZF_ASSET "$platform")
 fetch "$FZF_URL_BASE/$fzf_asset" "$(pin FZF_SHA256 "$platform")" "$work/downloads/$fzf_asset"
@@ -145,30 +128,8 @@ rm -rf "$work/fzf" && mkdir -p "$work/fzf"
 tar -xzf "$work/downloads/$fzf_asset" -C "$work/fzf"
 install -m 0755 "$work/fzf/fzf" "$tools/fzf"
 
-printf 'age\tage\t%s\nage-keygen\tage\t%s\nfzf\tfzf\t%s\n' "$AGE_VERSION" "$AGE_VERSION" "$FZF_VERSION" >> "$lic/OBSERVED.tsv"
-for exe in age age-keygen fzf; do
-  python3 "$rel/components.py" observe-upstream --executable "$exe" "$tools/$exe" >> "$lic/OBSERVED.tsv" \
-    || die "cannot tell what is inside $exe"
-done
-upstream_notices age
-upstream_notices fzf
-
 # ---------------------------------------------------------------- launcher, notices
 install -m 0755 "$rel/launcher.sh" "$stage/bin/himitsu-bako"
-cp "$source_dir/LICENSE" "$lic/himitsu-bako.LICENSE"
-printf 'himitsu-bako\thimitsu-bako\t%s\n' "$version" >> "$lic/OBSERVED.tsv"
-notice himitsu-bako "$version" "BSD-2-Clause" "https://github.com/shichirouji21/himitsu-bako ($source_commit, $source_name)" \
-  himitsu-bako.LICENSE
-# Beside the licence of every project whose source is in the archive, the notices in its source files.
-for dir in "$lic"/sources/*/; do
-  name=$(basename "$dir")
-  [[ $name != build-scripts ]] || continue
-  files=()
-  while IFS= read -r file; do files+=("$file"); done < <(find "$dir" -type f | sort)
-  notices_in_source "$name" "in licenses/sources/$name" "$lic/$name" "${files[@]}"
-done
-for table in OBSERVED COMPONENTS; do sort -u -o "$lic/$table.tsv" "$lic/$table.tsv"; done
-
 bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
 [[ $target_os == linux ]] && bundled="$bundled, wl-clipboard $WL_CLIPBOARD_VERSION (wl-copy, wl-paste), xclip $XCLIP_VERSION"
 {
@@ -182,32 +143,19 @@ bundled="age $AGE_VERSION, age-keygen $AGE_VERSION, fzf $FZF_VERSION"
   fi
 } > "$lic/BUILD-INFO.txt"
 
-{
-  printf '# Third-party software in himitsu-bako %s (%s-%s)\n\n' "$version" "$target_os" "$target_arch"
-  printf 'This archive bundles the programs and libraries below, with the licence text of each in\n'
-  printf '`licenses/` or, for a file that has none, what the file says of itself. Every project whose code\n'
-  printf 'is inside an executable has an entry: a library that is linked, a file that a library took over\n'
-  printf 'from another project, or a description or table that code was generated from. Which is inside\n'
-  printf 'which executable is in `licenses/OBSERVED.tsv`.\n\n'
-  printf 'Where a licence asks for the source, it is in `licenses/sources/`. Beside the licence of each of\n'
-  printf 'these projects, `NOTICES-IN-SOURCE.txt` has the comments with a copyright line from its source\n'
-  printf 'files. It is an extract by search and does not claim to be complete; the source is the authority.\n\n'
-  printf 'Most entries come from the linker and from what the compilers wrote into the executables. Works of\n'
-  printf 'other projects inside a component do not show there. They were found by reading the sources of\n'
-  printf 'what is compiled for this archive and by a search in the sources of the Linux libraries that come\n'
-  printf 'ready-made from Alpine. A work that no word in the source points to would have been missed.\n\n'
-  printf 'The modules inside age, age-keygen and fzf are named as in the record that their compiler wrote\n'
-  printf 'into them, without the host in front: x/sys is the module that the record calls HOST/x/sys.\n'
-  printf '"runtime" is the language runtime and standard library.\n\n'
-  printf 'These notices are an engineering reading of the licences, not legal advice.\n\n'
-  printf '| Component | Version | Licence | Origin | Licence text |\n| --- | --- | --- | --- | --- |\n'
-  awk -F'\t' '{ printf "| %s | %s | %s | %s | `licenses/%s` |\n", $1, $2, $3, $4, $5 }' "$lic/COMPONENTS.tsv"
-  printf '\nThe himitsu-bako program links GMP statically (LGPL-3.0-or-later). The GMP source used is in\n'
-  printf '`licenses/sources/gmp/`. The program can be rebuilt and relinked with a modified GMP: its source\n'
-  printf '(BSD-2-Clause) and the scripts that built this archive (`.github/scripts/`) are in\n'
-  printf 'https://github.com/shichirouji21/himitsu-bako, at the two commits that\n'
-  printf '`licenses/BUILD-INFO.txt` names.\n'
-} > "$lic/NOTICE.md"
+# The program's source and the scripts of this build: with them and GMP's source the program can be linked with another GMP,
+# and they are a part of the source of the tools under the GPL.
+mkdir -p "$lic/sources/himitsu-bako" "$lic/sources/build-scripts/release"
+git -C "$source_dir" archive --format=tar.gz --prefix="himitsu-bako-$version/" -o "$lic/sources/himitsu-bako/himitsu-bako-$version.tar.gz" "$source_commit"
+python3 "$rel/record.py" scripts | while read -r file; do
+  cp "$here/${file#.github/scripts/}" "$lic/sources/build-scripts/${file#.github/scripts/}"
+done
+
+# Whose code is inside, by the record of components: each text from its own project's source. The sources are kept in a
+# directory apart from the build's.
+notices=(--licenses "$lic" --tools "$tools" --platform "$platform" --program "$source_dir" --work "$work/sources")
+[[ $target_os != linux ]] || notices+=(--apk "$work/container/evidence/apk-installed.txt")
+python3 "$rel/notices.py" "${notices[@]}" || die "the notices cannot be written"
 
 # Plain permissions: directories and executables 0755, everything else 0644.
 find "$stage" -type d -exec chmod 0755 {} +
