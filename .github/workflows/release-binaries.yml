@@ -159,6 +159,7 @@ jobs:
       RELEASE_TAG: ${{ needs.preflight.outputs.release_tag }}
       SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
       SOURCE_IS_TAG: ${{ needs.preflight.outputs.is_tag }}
+      TOOLING_SHA: ${{ needs.preflight.outputs.tooling_sha }}
       ARCHIVE: dist/himitsu-bako-${{ needs.preflight.outputs.release_tag }}-${{ matrix.target_os }}-${{ matrix.target_arch }}.tar.gz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -191,8 +192,10 @@ jobs:
           bash tooling/.github/scripts/package-release-asset.sh source stage "$TARGET_OS" "$TARGET_ARCH" "$RELEASE_TAG" "$CLI_NAME"
           bash tooling/.github/scripts/release/archive.sh pack stage "$ARCHIVE"
           rm -rf stage
-          # Which archive the evidence belongs to.
+          # Which archive the evidence belongs to, and what this job was given to build. The packaging has no part in this.
           cp "$ARCHIVE.sha256" "$EVIDENCE_DIR/archive.sha256"
+          kind=candidate; [[ $SOURCE_IS_TAG != true ]] || kind=tag
+          printf '%s\n' "source $SOURCE_SHA" "scripts $TOOLING_SHA" "kind $kind" > "$EVIDENCE_DIR/given.txt"
       # Its name does not begin with release-: the archives' job takes everything that does.
       - name: Keep what the tools of the build wrote (linker maps, build plan, package database)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

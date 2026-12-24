@@ -50,11 +50,11 @@ These notices are an engineering reading of the licences, not legal advice.
 %(rows)s
 ## Linking the program with another GMP
 
-The himitsu-bako program links GMP statically (LGPL-3.0-or-later). It can be rebuilt and relinked with a modified GMP. In this
+The himitsu-bako program links GMP statically (%(gmp_licence)s). It can be rebuilt and relinked with a modified GMP. In this
 archive are:
 
 - the source of the GMP that was used: `licenses/sources/gmp/`
-- the program's own source (BSD-2-Clause): `licenses/sources/himitsu-bako/`
+- the program's own source (%(program_licence)s): `licenses/sources/himitsu-bako/`
 - the scripts that built this archive, `package-release-asset.sh` first: `licenses/sources/build-scripts/`
 
 The last two are also in https://github.com/shichirouji21/himitsu-bako, at the two commits that `licenses/BUILD-INFO.txt` names.

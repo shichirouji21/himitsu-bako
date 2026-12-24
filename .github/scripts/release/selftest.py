@@ -239,7 +239,15 @@ def extracted(text, files=FILES):
 control("the check of the notices finds the packaging's extract right, by rules of its own", extracted(text) == [], repr(extracted(text)[:2]))
 for holder in ("Planted Holder", "Fourth Holder", "Fifth Holder", "Seventh Holder", "Eighth Holder"):
     got = extracted("\n".join(x for x in text.split("\n") if holder not in x))
-    control("an extract that lacks " + holder, [g[0] for g in got] == ["holder"] and holder in got[0][2], repr(got)[:160])
+    # A notice of which the only holder is gone has no form that a notice can have, besides.
+    control("an extract that lacks " + holder, got[0][0] == "holder" and holder in got[0][2] and {g[0] for g in got[1:]} <= {"extract"}, repr(got)[:160])
+HEAD = "=" * 20 + " a.c"
+assert HEAD + "\n" in text
+for name, changed, wanted in (("words behind the file of a notice", text.replace(HEAD, HEAD + " IN THE PUBLIC DOMAIN"), ["extract"]), ("a holder in capitals", text.replace("Copyright (c) 1988 by Planted Holder", "COPYRIGHT (C) 1988 BY PLANTED HOLDER"), ["quote"]),
+                              ("a stop that became a comma", text.replace("Permission to do as you like.", "Permission to do as you like,"), ["quote"]), ("a line that names no file", text.replace(HEAD + "\n\n", HEAD + "\n\nCopyright 2020 Somebody\n"), ["extract"]),
+                              ("another first file", text.replace(HEAD, "=" * 20 + " b.c"), ["extract"]), ("nothing behind its head", text[:text.index("=" * 20)], ["extract", "holder"]), ("no head", text[text.index("=" * 20):], ["extract"])):
+    got = extracted(changed)
+    control("an extract with " + name, changed != text and sorted({g[0] for g in got}) == wanted, repr(got)[:200])
 got = extracted(text.replace("Planted Holder", "Another Holder"))
 control("an extract that quotes what its file does not say", sorted({g[0] for g in got}) == ["holder", "quote"], repr(got)[:160])
 with tempfile.TemporaryDirectory() as tmp:
@@ -314,6 +322,13 @@ with tempfile.TemporaryDirectory() as tmp:
     control("what is in a tree: files, and what is none", P.tree(top) == whole, repr(P.tree(top)))
     control("the same of the packed archive", P.packed(os.path.join(tmp, "t.tar.gz")) == whole, repr(P.packed(os.path.join(tmp, "t.tar.gz"))))
     control("a tree against its own archive", P.against(whole, whole, "x") == [])
+    with tarfile.open(os.path.join(tmp, "twice.tar.gz"), "w:gz") as t:
+        for data in (b"planted", b"f"):
+            m = tarfile.TarInfo("./f")
+            m.size = len(data)
+            t.addfile(m, io.BytesIO(data))
+    got = P.against({"f": b"f"}, P.packed(os.path.join(tmp, "twice.tar.gz")), "x")
+    control("a packed archive that has a file twice, the right one last", [g[:2] for g in got] == [("archive", "f")] and "twice" in got[0][2], repr(got))
     os.chmod(os.path.join(top, "closed"), 0)
     control("a directory that cannot be listed", os.geteuid() == 0 or P.tree(top) == {**{n: b for n, b in whole.items() if n != "closed/h"}, "closed": None}, repr(P.tree(top)))
     os.chmod(os.path.join(top, "closed"), 0o700)
@@ -379,6 +394,16 @@ with tempfile.TemporaryDirectory() as tmp:
         some = [subprocess.Popen([sys.executable, "-B", "-c", code, os.path.dirname(os.path.abspath(__file__)), os.path.join(tmp, "shared%d" % n), repo, commit], stderr=subprocess.PIPE) for _ in range(8)]
         broken += sum(1 for x in some if (x.communicate(), x.returncode)[1])
     control("a repository that several checks fetch at the same time", broken == 0, "%d of 48 failed" % broken)
+    # Git can put another object in the place of one, and its own check does not look at that.
+    kept = next(os.path.join(cache, "git", n) for n in os.listdir(os.path.join(cache, "git")) if not n.endswith(".lock") and not n.startswith("."))
+    other = subprocess.run(["git", "-C", kept, "hash-object", "-w", "--stdin"], input=b"planted\n", capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", kept, "replace", subprocess.run(["git", "-C", kept, "rev-parse", commit + ":main/q/APKBUILD"], capture_output=True, text=True, check=True).stdout.strip(), other], check=True, capture_output=True)
+    control("a kept repository in which an object was replaced gives the real one", S.git(cache, repo, commit) == {"main/q/APKBUILD": body})
+    names = []
+    for address in ("https://example.org/a-b.git", "https://example.org/a.b.git"):
+        refuses("an address that does not answer: " + address, lambda: S._git(S.kept_as(cache, address), address, True, commit, ""), "has no")
+        names.append(S.kept_as(cache, address))
+    control("two addresses that differ in a sign are kept apart", len(set(names)) == 2, repr(names))
     refuses("a commit that the repository does not have", lambda: S.git(cache, repo, "1" * 40), "has no " + "1" * 40)
     refuses("a directory that the commit does not have", lambda: S.git(cache, repo, commit, "main/z"), "has no main/z")
     refuses("a name of a branch instead of a commit", lambda: S.git(cache, repo, "master"), "not a commit")
@@ -622,7 +647,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for p in R.PLATFORMS:
             d = os.path.join(receipts, "notice-receipts-" + p)
             os.makedirs(d, exist_ok=True)
-            of = {"archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p], "record": {"compared": "the one that the archive carries"}}
+            of = {"archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p], "record": {"compared": "the one that the archive carries"}, "program read from": "https://github.com/OWNER/NAME.git"}
             for name, body in (("archive-only", dict(of, level="archive only", faults=[], components=[1])), ("with-build-evidence", dict(of, level="with build evidence", faults=[], components=[1])),
                                ("controls", dict(of, controls=[{"control": "c", "holds": True}] * R.FEWEST_CONTROLS))):
                 if p == "linux-x64":
@@ -633,7 +658,8 @@ with tempfile.TemporaryDirectory() as tmp:
     write_receipts()
     control("receipts without a fault, for the archives of the bundle", R.receipt_faults(receipts, tmp, TAG) == [], "; ".join(R.receipt_faults(receipts, tmp, TAG)))
     for name, words, change in (("a receipt with a fault", "1 faults", {"archive_only": {"faults": [{"kind": "text"}]}}), *(("a receipt of another archive: " + k, "is of another archive", {k: {"sha256": "0" * 64}}) for k in ("archive_only", "with_build_evidence", "controls")),
-                                *(("a receipt by another record: " + k, "went by another record", {k: {"record": {"compared": "not the one that the archive carries"}}}) for k in ("archive_only", "with_build_evidence")),
+                                *(("a receipt by another record: " + k, "went by another record", {k: {"record": {"compared": "not the one that the archive carries"}}}) for k in ("archive_only", "with_build_evidence", "controls")),
+                                *(("a receipt that took the program from a checkout: " + k, "took the program's source from", {k: {"program read from": "/a/checkout"}}) for k in ("archive_only", "with_build_evidence", "controls")),
                                 *(("a receipt that names no archive: " + k, "does not say of which archive", {k: {"archive": None, "sha256": None}}) for k in ("archive_only", "with_build_evidence", "controls")),
                                 ("a receipt of the wrong level", "is not of the level", {"with_build_evidence": {"level": "archive only"}}), ("a receipt that names no component", "names no component", {"archive_only": {"components": []}}),
                                 ("a control that does not hold", "does not hold: c", {"controls": {"controls": [{"control": "c", "holds": False}] * R.FEWEST_CONTROLS}}), ("too few controls", "3 controls", {"controls": {"controls": [{"control": "c", "holds": True}] * 3}})):

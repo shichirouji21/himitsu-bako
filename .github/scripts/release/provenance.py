@@ -90,7 +90,8 @@ def packed(path):
     with tarfile.open(path) as t:
         for m in t:
             name = os.path.normpath(m.name)
-            found[name] = t.extractfile(m).read() if m.isreg() else None
+            twice = name in found and not m.isdir()
+            found[name] = "twice" if twice else t.extractfile(m).read() if m.isreg() else None
             while os.path.dirname(name):
                 name = os.path.dirname(name)
                 above.add(name)
@@ -104,7 +105,7 @@ def against(there, archive, name):
 
 
 def how(content):
-    return "not at all" if content == 0 else "as no plain file" if content is None else "with sha256 " + sources.digest(content)
+    return "not at all" if content == 0 else "as no plain file" if content is None else content if content == "twice" else "with sha256 " + sources.digest(content)
 
 
 class Reference:
@@ -119,8 +120,14 @@ class Reference:
 
     def package(self, origin):
         """(version, commit) of an Alpine package: the commit is the archive's word, the version that of the recipe there."""
+        commit = self.commit_of(origin)
         self.files("alpine:" + origin)
-        return self.got["recipe:" + origin]["version"], self.archive.aports[origin][0]
+        return self.got["recipe:" + origin]["version"], commit
+
+    def commit_of(self, origin):
+        if not self.archive.aports.get(origin):
+            raise sources.Unauthentic("the archive does not say from which commit of Alpine's recipes its %s was built" % origin)
+        return self.archive.aports[origin][0]
 
     def files(self, name):
         if name not in self.got:
@@ -155,9 +162,7 @@ class Reference:
 
     def _alpine(self, origin):
         """The files of an Alpine package's source, as the archive carries it, once its recipe has authenticated it."""
-        commit = self.archive.aports.get(origin, [None])[0]
-        if commit is None:
-            raise sources.Unauthentic("the archive does not say from which commit of Alpine's recipes its %s was built" % origin)
+        commit = self.commit_of(origin)
         recipe = None
         for section in ("main", "community"):
             try:
@@ -254,6 +259,116 @@ def declared(ref, name):
     return m[1]
 
 
+# Where a source says its own name, and what it calls itself where that is another name than the entry's.
+NAMED = {
+    "xclip": ("configure.ac", r"^AC_INIT\((\w+),"),
+    "wl-clipboard": ("meson.build", r"^project\('([\w-]+)'"),
+    "libXau": ("configure", r"^PACKAGE_NAME='([^']*)'"),
+    "libXt": ("configure", r"^PACKAGE_NAME='([^']*)'"),
+    "ghc-gmp": ("configure", r"^PACKAGE_NAME='([^']*)'"),
+    "ghc-libffi": ("configure", r"^PACKAGE_NAME='([^']*)'"),
+}
+# The source of a component that the table of sources has under another name.
+OWN_SOURCE = {"gmp": "ghc-gmp", "libffi-ghc": "ghc-libffi"}
+CALLED = {"ghc-gmp": "GNU MP", "ghc-libffi": "libffi"}
+LICENCE_FILE = re.compile(r"(?i)^(un)?licen[cs]e|^copying|^copyright|^notice|^patents|\.licen[cs]e(\.txt)?$")
+# Of the tools with which libffi is built; nothing of them is in the library.
+OF_THE_BUILD = {"LICENSE-BUILDTOOLS"}
+
+
+def whole(c):
+    """Whether an entry is a component of its own and not a work inside another one. Such a component says itself what it is: in the
+    record of an executable, in a Cabal file, a recipe, or the file from which it is configured."""
+    kinds = {x.partition(":")[0] for x in c["shown_by"]}
+    return bool(kinds & {"library", "module", "toolchain", "project", "apk", "built"}) or c["version"] in ("source", "recorded", "installed") or c["name"] in (record.PROGRAM, "gmp")
+
+
+def says_itself(ref, c, source):
+    """(name, version) that a source gives for itself, None for a version that it does not give; None when it says nothing of itself."""
+    files = ref.files(source_key(c, source, c["inside"][0]))
+    found = lambda path, pattern: (re.search(pattern, files[path].decode("utf-8", "replace"), re.M) or [None, None])[1]  # noqa: E731
+    if source == "own" or source == "ghc" and c["place"].startswith("haskell/"):
+        fields = cabal_file(files, c.get("in", ""))
+        return fields["name"], fields["version"]
+    if source in ("module", "age", "fzf"):
+        path = found("go.mod", r"^module (\S+)")
+        return (readers.bare(path), None) if path else None
+    if source.startswith("toolchain-"):
+        return "runtime", found("VERSION", r"^\D+(\d\S*)")
+    if source == "alpine":
+        origin = c.get("in", c["name"])
+        version, recipe = ref.package(origin)[0], ref.got["recipe:" + origin]["files"]["APKBUILD"].decode()
+        return re.search(r"^pkgname=(\S+)", recipe, re.M)[1], version
+    if source in NAMED:
+        return found(*NAMED[source]), declared(ref, source)
+    m = re.search(r"/gcc-mirror/gcc/releases/gcc-([\d.]+)/", ref.record[source].get("url", ""))
+    return ("libgcc", m[1]) if m else None
+
+
+def toolchain_of(ref, exe):
+    """The toolchain that an upstream executable records; None when it has no record, which is said where the executables are read."""
+    try:
+        return ref.archive.upstream(exe)["toolchain"]
+    except ValueError:
+        return None
+
+
+def check_tie(c, ref, version, fail):
+    """The record's choices for an entry, against what the component and its source say themselves: from which source its text is, which
+    files are its licence, whether it has an extract, what its licence asks for."""
+    name, inside = c["name"], c["inside"]
+    no = lambda what: fail("record", name, what)  # noqa: E731
+    named = {c["source"]} if isinstance(c["source"], str) else set(c["source"])
+    named |= {x.partition(":")[0] for x in c["text"] if ":" in x and x.partition(":")[0] in ref.record}
+    tools = set(inside) & set(record.LINUX_TOOLS)
+    if tools and name != "libgcc" and "source" not in c["asks"].split():
+        no("it is inside %s, which is under the GPL, and the record does not ask for its source" % ", ".join(sorted(tools)))
+    if name == "gmp" and "relink" not in c["asks"].split():
+        no("it is under the LGPL and linked into the program, and the record does not ask for what linking it again needs")
+    for source in sorted(named):
+        said, what = says_itself(ref, c, source), ref.record.get(source, {}).get("what", "")
+        if source.startswith("toolchain-"):
+            users = {e for e in record.UPSTREAM if toolchain_of(ref, e) in (None, said[1]) and e in set(re.findall(r"\b(age-keygen|age|fzf)\b", what)) or toolchain_of(ref, e) == said[1]}
+            if set(re.findall(r"\b(age-keygen|age|fzf)\b", what)) != users:
+                no("the record calls the source %r, and the executables with its version are %s" % (what, ", ".join(sorted(users)) or "none"))
+        else:
+            # The number in the name of a source is that source's: of GHC's release, not of a library in it.
+            number = ref.files("ghc")["VERSION"].decode().strip() if source == "ghc" else said and said[1]
+            if number and set(re.findall(r"\d+(?:\.\d+)+", what)) - {number}:
+                no("the record calls the source %r, and the source says that it is version %s" % (what, number))
+        if whole(c):
+            want = readers.bare(ref.archive.upstream(inside[0])["project"][0]) if "project" in c["shown_by"] else CALLED.get(source, name)
+            if said is None or said[0] != want:
+                no("its text is taken from the source %s, which %s" % (source, "says that it is %s" % said[0] if said else "does not say what it is"))
+            elif said[1] and version and not (version == said[1] or name == "libgcc" and version.startswith(said[1] + "-r")):
+                no("its text is taken from the source %s, which is of version %s, and it is %s" % (source, said[1], version))
+    if all(x.startswith("toolchain-") for x in named) and record.PROGRAM not in inside:
+        have, want = {says_itself(ref, c, x)[1] for x in named}, set(recorded(ref, "runtime", inside))
+        if have != want:
+            no("its text is taken from the toolchain %s, and it is inside executables made with %s" % (", ".join(sorted(have)), ", ".join(sorted(want))))
+    if whole(c) and name != "libgcc" and not c["place"].startswith("haskell/") and name != record.PROGRAM:
+        top = {n for n in ref.files(source_key(c, c["source"], inside[0])) if "/" not in n and LICENCE_FILE.search(n)}
+        taken = {n for item in c["text"] for part in item.split("+") for n in (fnmatch.filter(top, part) if "*" in part else [part])}
+        lost, other = sorted(top - taken - OF_THE_BUILD), sorted(n for n in taken - top if not n.startswith(".github/"))
+        if lost or other:
+            no("the licence files at the top of its source are %s, and the record takes %s" % (", ".join(sorted(top)), ", ".join(sorted(taken))))
+    if name == "libgcc" and {os.path.basename(ref.record[x].get("url", "")) for x in named} != {"COPYING.RUNTIME", "COPYING3"}:
+        no("its terms are GCC's exception and the licence that it is an exception to, and the record takes %s" % ", ".join(c["text"]))
+    if bool(c.get("extract")) != (whole(c) and name not in ("libgcc", record.PROGRAM)):
+        no("a component with a source of its own has an extract of the notices in it, and a work inside another one has none; the record says otherwise")
+
+
+def check_alike(c, ref, fail):
+    """An entry that is inside several of upstream's executables is the same thing in each: the same version and the same hash, commit or
+    toolchain."""
+    kinds, seen = set(c["shown_by"]), {}
+    for exe in c["inside"] if kinds & {"module", "toolchain", "project"} else ():
+        r = ref.archive.upstream(exe)
+        seen[exe] = r["toolchain"] if "toolchain" in kinds else (*r["project"], r["settings"].get("vcs.revision")) if "project" in kinds else next((tuple(m) for m in r["modules"] if readers.bare(m[0]) == c["name"]), None)
+    if len(set(seen.values())) > 1:
+        fail("module", c["name"], "it is not the same in each: %s" % "; ".join("%s records %s" % (e, " ".join(map(str, v)) if isinstance(v, tuple) else v) for e, v in seen.items()))
+
+
 def recorded(ref, name, executables):
     """The versions of a module, of the toolchain or of the project itself that upstream's executables record, in their order."""
     out = []
@@ -280,8 +395,10 @@ def version_of(c, ref):
         return ref.pins["GCC_RUNTIME_VERSION"] + ref.archive.gcc_build
     if {"module", "toolchain", "project"} & set(c["shown_by"]) and name != "fzf":
         return recorded(ref, name, inside)[0]
-    if source == "alpine" and "in" not in c:
+    if said == "installed":
         return ref.package(name)[0]
+    if {"built", "library", "symbol", "project"} & {x.partition(":")[0] for x in c["shown_by"]} and OWN_SOURCE.get(name, name) in DECLARED:
+        return declared(ref, OWN_SOURCE.get(name, name))
     if name == "xxHash":
         return ".".join(ghc("rts/xxhash.h", r"^#define XXH_VERSION_(?:MAJOR|MINOR|RELEASE) +(\d+)"))
     if name == "unicode-character-database" and record.PROGRAM in inside:
@@ -291,8 +408,6 @@ def version_of(c, ref):
         return " and ".join(sorted({re.search(rb'^const Version = "([\d.]+)"', t, re.M)[1].decode() for t in tables}))
     if name == "filepath-in-template-haskell":
         return ghc("libraries/template-haskell/vendored-filepath/System/FilePath/Posix.hs", r"^-- Vendored from filepath v([\d.]+)")[0].rstrip(".")
-    if {"built", "library", "symbol", "project"} & {s.partition(":")[0] for s in c["shown_by"]} and source in DECLARED:
-        return declared(ref, source)
     # A work inside something else is named after that, with its version.
     if said == record.PROGRAM:
         return "%s-%s" % (said, program())
@@ -317,9 +432,10 @@ def cabal_file(files, directory):
         raise ValueError("%s has a field whose value stands on another line, which is not read here" % names[0])
     fields = {k.lower(): v.strip() for k, v in reversed(re.findall(r"(?im)^(name|version|license|license-files?):[ \t]*(\S.*)$", text))}
     # Two libraries have the compiler's version, one of them as 9.1003 for 9.10.3.
-    whole = files["VERSION"].decode().strip()
-    major, minor, patch = whole.split(".")
-    fields["version"] = fields["version"].replace("@ProjectVersionMunged@", whole).replace("@ProjectVersionForLib@", major + "." + minor + patch.zfill(2))
+    if "@" in fields["version"]:
+        ghc = files["VERSION"].decode().strip()
+        major, minor, patch = ghc.split(".")
+        fields["version"] = fields["version"].replace("@ProjectVersionMunged@", ghc).replace("@ProjectVersionForLib@", major + "." + minor + patch.zfill(2))
     return fields
 
 
@@ -480,27 +596,34 @@ def check(archive, ref, evidence=None, searching=True):
         line = {"component": name, "inside": c["inside"], "version": None, "licence": c["licence"], "place": "licenses/" + c["place"], "texts": []}
         receipt.append(line)
         try:
-            version = version_of(c, ref)
+            # What the record chooses is compared also where the version cannot be found.
+            version, why = None, None
+            try:
+                version = version_of(c, ref)
+            except (KeyError, IndexError, TypeError, AttributeError, ValueError) as e:
+                why = e
+            check_tie(c, ref, version, fail)
+            check_alike(c, ref, fail)
+            if why:
+                raise why
             if c["version"] not in ("source", "recorded", "installed", record.PROGRAM, c.get("in")) and c["version"] != version:
                 fail("version", name, "the record says %s, its source or the executable %s" % (c["version"], version))
             place = c["place"].replace("{version}", version)
             # What the source itself declares. Where it names its licence file, the record is not asked.
             licence, items = c["licence"], c["text"]
-            if c["place"].startswith("haskell/"):
-                fields = cabal_file(ref.files("ghc"), c["in"])
+            if c["place"].startswith("haskell/") or name == record.PROGRAM:
+                fields = cabal_file(ref.files("ghc"), c["in"]) if name != record.PROGRAM else cabal_file(ref.files("own"), "")
                 licence = SPDX.get(fields.get("license"), fields.get("license"))
                 own = fields.get("license-file") or fields.get("license-files")
                 if own:
-                    items = ["cabal"]
-                    if c["text"] != items and c["text"] != [own]:
+                    items = ["cabal"] if name != record.PROGRAM else [own]
+                    if c["text"] != ["cabal"] and c["text"] != [own]:
                         fail("record", name, "the record names the licence file %s, the library's own Cabal file %s" % (" ".join(c["text"]), own))
                 if fields["name"] != name:
                     fail("record", name, "the source at %s is of %s" % (c["in"], fields["name"]))
             elif c["source"] == "alpine" and "in" not in c:
                 ref.package(name)
                 licence = ref.got["recipe:" + name]["licence"]
-            elif c["source"] == "own":
-                licence = re.search(r"^license:\s*(\S+)", ref.files("own")["himitsu-bako.cabal"].decode(), re.M)[1]
             if c["licence"] != licence:
                 fail("licence", name, "the record says %s, the source declares %s" % (c["licence"], licence))
             origin = origin_of(c, ref, version)
@@ -539,9 +662,9 @@ def check(archive, ref, evidence=None, searching=True):
     # ------------------------------------------------ the tables, whole and in both directions
     compare_rows(archive.rows, sorted(lines), unsure, fail)
     there, want = collections.Counter(archive.inside), collections.Counter(inside)
-    for row in sorted((want - there) + (there - want)):
+    for row, says in sorted([(x, "lacks") for x in want - there] + [(x, "has twice" if x in want else "has, and nothing shows it,") for x in there - want]):
         if len(row) < 2 or row[1] not in unsure:
-            fail("inside", row[1] if len(row) > 1 else "OBSERVED.tsv", "OBSERVED.tsv %s the line %r" % ("lacks" if row in want else "has, and nothing shows it,", " ".join(row)))
+            fail("inside", row[1] if len(row) > 1 else "OBSERVED.tsv", "OBSERVED.tsv %s the line %r" % (says, " ".join(row)))
     check_words(archive, ref, here, sorted(lines), unsure, fail)
 
     # ------------------------------------------------ the sources, and that nothing else is there
@@ -549,6 +672,8 @@ def check(archive, ref, evidence=None, searching=True):
     check_materials(archive, ref, here, versions, unsure, expected, fail)
     if platform.startswith("linux"):
         expected[PACKAGES] = "the container"
+        if not archive.files.get(PACKAGES):
+            fail("container", PACKAGES, "the list of the container's packages is not there")
     for path in sorted(set(archive.files) - set(expected) - TABLES):
         if not any(place and path.startswith(place) for place in unsure.values()):
             fail("unknown", path, "nothing accounts for licenses/%s" % path)
@@ -605,6 +730,7 @@ def check_words(archive, ref, here, lines, unsure, fail):
     address = lambda tool: "%s/%s, sha256 %s" % (pins[tool + "_URL_BASE"], pins["%s_ASSET_%s" % (tool, platform)], pins["%s_SHA256_%s" % (tool, platform)])  # noqa: E731
     sentences = {c["notice"]: c["name"] for c in here if c.get("notice")}
     want = record.NOTICE % {
+        "gmp_licence": next((l for n, _, l, *_ in lines if n == "gmp"), "").partition(" OR ")[0], "program_licence": next((l for n, _, l, *_ in lines if n == record.PROGRAM), ""),
         "version": version.get(record.PROGRAM), "platform": platform.replace("_", "-"), "sentences": "".join(x + "\n\n" for x in sentences),
         "rows": "".join("| %s | %s | %s | %s | `licenses/%s` |\n" % r for r in lines), "ghc": pins["GHC_VERSION"], "compiler": address("GHC"),
         "cabal": pins["CABAL_VERSION"], "build_tool": address("CABAL"), "container": "\n" + record.CONTAINER % pins["ALPINE_IMAGE"] if linux else ""}
@@ -667,26 +793,38 @@ def check_extract(name, path, archive, ref, files, head, fail):
         fail(*f)
 
 
+def as_written(text):
+    """A comment's text on one line, letter by letter with its case and punctuation, but without the marks of a comment at the ends of
+    each line."""
+    ends = " \t\r\f*/#;@!|-{}<>"
+    return " ".join(" ".join(re.sub(r"^(?:dnl|C)(?=\s|$)", "", line.strip(ends)).strip(ends) for line in text.splitlines()).split())
+
+
 def read_extract(name, path, archive, ref, files, head, fail):
     text = archive.text(path)
     body = text[len(head):] if text.startswith(head) else ""
-    if body != "\n\n%s\n" % record.NO_HOLDER and not body.startswith("\n\n" + "=" * 20 + " "):
+    sections = re.split(r"(?m)^={20} ", body)
+    if body != "\n\n%s\n" % record.NO_HOLDER and (sections[0] != "\n\n" or len(sections) < 2):
         fail("extract", name, "licenses/%s does not begin as it must, with its source and its first notice" % path)
     # The mark of a comment in GMP's assembly is a word, and stands between the lines of a notice.
-    texts = {n: ref.once(".asm" if n.endswith(".asm") else "plain", b, lambda b: plain(re.sub(r"(?m)^\s*(?:dnl|C)\b", "", b.decode("utf-8", "replace")) if n.endswith(".asm") else b.decode("utf-8", "replace")))
-             for n, b in files.items()}
-    whole = plain(text)
+    said = plain(text)
     for n in sorted(files):
         for line in ref.once("holders", files[n], lambda b: holder_lines(b.decode("utf-8", "replace"))):
-            if plain(line) not in whole:
+            if plain(line) not in said:
                 fail("holder", name, "%s names a holder that licenses/%s lacks: %s" % (n, path, line[:100]))
-    for part in re.split(r"^={20} ", text, flags=re.M)[1:]:
-        cited, _, body = part.partition("\n")
-        for line in body.splitlines():
-            m = re.fullmatch(r"(.*\S)  \[(\S+?)(?: and \d+ more)?\]", line)
-            quoted, where = (m[1], m[2]) if m else (line, cited.split()[0])
-            if plain(quoted) and plain(quoted) not in texts.get(where, ""):
-                fail("quote", name, "licenses/%s quotes from %s what is not there: %s" % (path, where, quoted[:100]))
+    written = lambda n: ref.once("written", files[n], lambda b: as_written(b.decode("utf-8", "replace")))  # noqa: E731
+    # A notice: the file that it is from, the lines that name a holder, each with a file, and the terms as that first file has them.
+    for section in sections[1:]:
+        cited, _, rest = section.partition("\n")
+        first, *lines = rest.split("\n")
+        holders = lines[:lines.index("")] if "" in lines else lines
+        named = [re.fullmatch(r"(.*\S)  \[(\S+?)(?: and \d+ more)?\]", x) for x in holders]
+        if cited not in files or first or not named or not all(named) or named[0][2] != cited:
+            fail("extract", name, "licenses/%s has a notice of no form that it can have: %s" % (path, repr(section[:120])))
+            continue
+        for quoted, where in [(m[1], m[2]) for m in named] + [(x, cited) for x in lines[len(holders):]]:
+            if as_written(quoted) and (where not in files or as_written(quoted) not in written(where)):
+                fail("quote", name, "licenses/%s quotes from %s what is not there as it is written: %s" % (path, where, quoted[:100]))
 
 
 def repository(files, top, name, want):
@@ -738,9 +876,9 @@ def check_materials(archive, ref, here, versions, unsure, expected, fail):
         elif pin.endswith("_SHA256"):
             want, algorithm = {os.path.basename(ref.pins[pin.replace("_SHA256", "_URL")]): ref.pins[pin]}, "sha256"
         else:
-            whole = "%s-%s" % (name, versions[name])
-            expected[top + whole + ".tar.gz"] = name
-            for what in repository(carried, top, whole, ref.files(c["source"])):
+            kept = "%s-%s" % (name, versions[name])
+            expected[top + kept + ".tar.gz"] = name
+            for what in repository(carried, top, kept, ref.files(c["source"])):
                 fail("material", name, what)
             continue
         expected.update({top + n: name for n in want})
@@ -753,9 +891,9 @@ def check_materials(archive, ref, here, versions, unsure, expected, fail):
     top = "sources/himitsu-bako/"
     try:
         own = {p[len(top):]: b for p, b in archive.files.items() if p.startswith(top)}
-        whole = "himitsu-bako-%s" % versions.get(record.PROGRAM)
-        expected[top + whole + ".tar.gz"] = record.PROGRAM
-        for what in repository(own, top, whole, ref.files("own"))[:5]:
+        name = "himitsu-bako-%s" % versions.get(record.PROGRAM)
+        expected[top + name + ".tar.gz"] = record.PROGRAM
+        for what in repository(own, top, name, ref.files("own"))[:5]:
             fail("material", record.PROGRAM, what)
         scripts, size = ref.files("scripts"), sum(len(b or b"") for b in own.values())
         for path in archive.build_scripts:
@@ -872,7 +1010,7 @@ def owner(path, member, apk):
 def check_evidence(archive, ref, here, versions, evidence, fail):
     """The set of components against the linkers' maps, the build plan, Alpine's database and the generators' log."""
     get = lambda n: evidence[n].decode("utf-8", "surrogateescape")  # noqa: E731
-    needed = ["archive.sha256", "program.sha256", "ghc-info.txt", "plan.json", "himitsu-bako.map"]
+    needed = ["given.txt", "archive.sha256", "program.sha256", "ghc-info.txt", "plan.json", "himitsu-bako.map"]
     tools = record.LINUX_TOOLS if archive.platform.startswith("linux") else ()
     needed += [t + ".map" for t in tools] + (["apk-installed.txt", "wl-clipboard-compile.log"] if tools else [])
     missing = [n for n in needed if not evidence.get(n)]
@@ -884,13 +1022,20 @@ def check_evidence(archive, ref, here, versions, evidence, fail):
         fail("evidence", "the build", "it is of the archive %s, not of %s %s" % (" ".join(get("archive.sha256").split()), digest, name))
     if get("program.sha256").strip() != sources.digest(archive.executables[record.PROGRAM]):
         fail("evidence", "the build", "it is of another program than the one in the archive")
+    info = re.search(r"^source: commit ([0-9a-f]{40}) \((tag|candidate) .*\)\npackaging scripts: commit ([0-9a-f]{40})$", archive.text("BUILD-INFO.txt"), re.M)
+    if get("given.txt") != ("source %s\nscripts %s\nkind %s\n" % (info[1], info[3], info[2]) if info else None):
+        fail("given", "the build", "BUILD-INFO.txt says %s, and the job was given %s" % (" ".join(info.group(1, 3, 2)) if info else "nothing of it", " ".join(get("given.txt").split())))
     commit = (re.search(r'"Project Git commit id","([0-9a-f]{40})"', get("ghc-info.txt")) or [None, None])[1]
     want = ref.files("ghc")["GIT_COMMIT_ID"].decode().strip()
     if commit != want:
         fail("compiler", "GHC", "the compiler that built the program is of commit %s, the source release of %s" % (commit, want))
     libraries = {c["name"] for c in here if c["place"].startswith("haskell/")}
     allowed = libraries | {x for e in ref.excluded for x in e.get("in_plan", ())}
-    plan = {p["pkg-name"] for p in json.loads(get("plan.json"))["install-plan"]} - {"himitsu-bako"}
+    planned = {p["pkg-name"]: p["pkg-version"] for p in json.loads(get("plan.json"))["install-plan"]}
+    plan = set(planned) - {record.PROGRAM}
+    for x in sorted(libraries | {record.PROGRAM}):
+        if x in planned and x in versions and planned[x] != versions[x]:
+            fail("plan", x, "it is %s in the build plan, and %s by its own source" % (planned[x], versions[x]))
     for x in sorted(plan ^ allowed):
         fail("plan", x, "it is in the build plan and not in the record" if x in plan else "the record has it, and the build plan does not")
     apk, installed = {}, {}
@@ -1019,10 +1164,11 @@ def read_evidence(directory, archive_file):
     return evidence
 
 
-def judged_by(files, used):
-    """Which record a check went by: its checksum, and whether it is the one in the archive (files: those of licenses/)."""
+def judged_by(files, used, what="archive"):
+    """Which record a check went by: its checksum, and whether it is the one in the archive, or in the tree when no archive was named
+    (files: those of licenses/)."""
     carried = files.get("sources/build-scripts/release/components.toml")
-    return {"sha256": sources.digest(used), "compared": "the archive carries none" if carried is None else "%sthe one that the archive carries" % ("" if carried == used else "not ")}
+    return {"sha256": sources.digest(used), "compared": "the %s carries none" % what if carried is None else "%sthe one that the %s carries" % ("" if carried == used else "not ", what)}
 
 
 def summary(platform, level, archive, program, by, found, receipt, search, told):
@@ -1066,11 +1212,11 @@ def main():
         evidence = read_evidence(a.evidence, a.archive) if a.evidence else None
         ref = Reference(os.path.abspath(a.work), archive, a.program)
         found, receipt, search = check(archive, ref, evidence)
-        whole = None
+        whole_file = None
         if a.archive:
             with open(a.archive, "rb") as f:
-                whole = os.path.basename(a.archive), sources.digest(f.read())
-            found = against(archive.whole, packed(a.archive), whole[0]) + found
+                whole_file = os.path.basename(a.archive), sources.digest(f.read())
+            found = against(archive.whole, packed(a.archive), whole_file[0]) + found
     except (OSError, ValueError, KeyError) as e:
         print("provenance: %s: %s" % (type(e).__name__, e), file=sys.stderr)
         return 1
@@ -1079,14 +1225,14 @@ def main():
         print("FAIL %s: %s: %s" % f)
     print("provenance: %s, %s: %d components, %d faults" % (a.platform, level, len(receipt), len(found)))
     if a.receipt:
-        name, digest = whole or (None, None)
+        name, digest = whole_file or (None, None)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "components.toml"), "rb") as f:
-            by = judged_by(archive.files, f.read())
+            by = judged_by(archive.files, f.read(), "archive" if whole_file else "tree")
         out = {"platform": a.platform, "level": level, "archive": name, "sha256": digest, "program": sources.digest(archive.executables[record.PROGRAM]), "program read from": a.program, "record": by, "components": receipt, "search": search, "sources": ref.told, "faults": [f._asdict() for f in found]}
         with open(a.receipt + ".json", "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1, ensure_ascii=False)
         with open(a.receipt + ".txt", "w", encoding="utf-8") as f:
-            f.write(summary(a.platform, level, whole, a.program, by, found, receipt, search, ref.told))
+            f.write(summary(a.platform, level, whole_file, a.program, by, found, receipt, search, ref.told))
     return 1 if found else 0
 
 

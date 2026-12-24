@@ -47,7 +47,7 @@ class Refused(Exception):
     pass
 
 
-FEWEST_CONTROLS = 80  # of the notices, for each platform
+FEWEST_CONTROLS = 125  # of the notices, for each platform
 
 # ---------------------------------------------------------------- calculations
 
@@ -221,6 +221,10 @@ def receipt_faults(receipts, bundle, tag):
                 found.append("%s: %s does not say of which archive it is" % (platform, name))
             elif (r["archive"], r["sha256"]) != (archive, digest):
                 found.append("%s: %s is of another archive (%s %s)" % (platform, name, r["archive"], r["sha256"]))
+            if r.get("record", {}).get("compared") != "the one that the archive carries":
+                found.append("%s: %s went by another record than the archive carries" % (platform, name))
+            if not str(r.get("program read from")).startswith("https://"):
+                found.append("%s: %s took the program's source from %s, and not from its repository" % (platform, name, r.get("program read from")))
             if level is None:
                 controls = r.get("controls", [])
                 if len(controls) < FEWEST_CONTROLS:
@@ -229,8 +233,6 @@ def receipt_faults(receipts, bundle, tag):
                 continue
             if r.get("level") != level or r.get("platform") != platform.replace("-", "_"):
                 found.append("%s: %s is not of the level %s for this platform" % (platform, name, level))
-            elif r.get("record", {}).get("compared") != "the one that the archive carries":
-                found.append("%s: %s went by another record than the archive carries" % (platform, name))
             elif not r.get("components"):
                 found.append("%s: %s names no component" % (platform, name))
             elif r.get("faults") != []:

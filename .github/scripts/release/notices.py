@@ -271,6 +271,7 @@ def notice(version, platform, rows, sentences, pinned):
     return record.NOTICE % {
         "version": version, "platform": platform.replace("_", "-"), "sentences": "".join(s + "\n\n" for s in sentences),
         "rows": "".join("| %s | %s | %s | %s | `licenses/%s` |\n" % r for r in rows),
+        **{key: next(r[2] for r in rows if r[0] == name).partition(" OR ")[0] for key, name in (("gmp_licence", "gmp"), ("program_licence", record.PROGRAM))},
         "ghc": pinned["GHC_VERSION"], "compiler": address("GHC"), "cabal": pinned["CABAL_VERSION"], "build_tool": address("CABAL"),
         "container": "\n" + record.CONTAINER % pinned["ALPINE_IMAGE"] if platform.startswith("linux") else ""}
 

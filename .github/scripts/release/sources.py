@@ -76,6 +76,11 @@ def fetch(cache, name, urls, want, algorithm="sha256"):
     raise Unauthentic("%s is not authentic: %s" % (name, "; ".join(wrong) or "no address"))
 
 
+def kept_as(cache, url):
+    """Where a repository is kept. The name shows the address, and the digest keeps two apart that differ in a sign only."""
+    return os.path.join(cache, "git", "%s-%s" % (re.sub(r"\W+", "-", url).strip("-"), digest(url.encode())[:12]))
+
+
 def git(cache, url, commit, path=""):
     """{path: bytes} of a repository's tree at a commit, or of one directory in it. Git names every object by its hash and
     checks what it gets, so a tree reached from the commit is the commit's."""
@@ -83,7 +88,7 @@ def git(cache, url, commit, path=""):
         raise Unauthentic("%s: not a commit: %r" % (url, commit))
     local = os.path.isdir(url)
     url = os.path.abspath(url) if local else url
-    repo = os.path.join(cache, "git", re.sub(r"\W+", "-", url).strip("-"))
+    repo = kept_as(cache, url)
     os.makedirs(os.path.dirname(repo), exist_ok=True)
     # Several checks may share a directory: one at a time reads or fills a repository in it.
     with open(repo + ".lock", "w") as lock:
@@ -92,7 +97,7 @@ def git(cache, url, commit, path=""):
 
 
 def _git(repo, url, local, commit, path):
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
 
     def run(*args):
         return subprocess.run(["git", "-C", repo, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -167,7 +172,7 @@ def module(cache, path, version, want):
     each file's SHA-256 and name."""
     escape = lambda s: re.sub("[A-Z]", lambda m: "!" + m.group(0).lower(), s)  # noqa: E731
     name = "modules/%s@%s.zip" % (path.replace("/", "_"), version)
-    kept = os.path.join(cache, name)
+    kept, got = os.path.join(cache, name), "no archive"
     for data in ([open(kept, "rb").read()] if os.path.isfile(kept) else []) + [None]:
         data = data or download("%s/%s/@v/%s.zip" % (MODULE_PROXY, escape(path), escape(version)))
         try:

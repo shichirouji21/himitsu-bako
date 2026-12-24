@@ -17,10 +17,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import notices as W  # noqa: E402
 import provenance as P  # noqa: E402
 import readers  # noqa: E402
 import record  # noqa: E402
@@ -30,6 +32,7 @@ import sources  # noqa: E402
 class Bench:
     def __init__(self, a):
         self.a, self.results, self.patched = a, [], []
+        self.planted = tempfile.mkdtemp(prefix="planted-", dir=a.work)
         self.archive = P.load(a.root, a.platform)
         self.evidence = P.read_evidence(a.evidence, a.archive)
         self.ref = P.Reference(os.path.abspath(a.work), self.archive, a.program)
@@ -108,6 +111,13 @@ def rename(archive, old, new):
         archive.files[new + n[len(old):]] = archive.files.pop(n)
 
 
+def swapped(info, archive):
+    """BUILD-INFO.txt of the other kind: a candidate for a tag, or the other way round."""
+    tag = "v" + row_of(archive, record.PROGRAM)[1]
+    one, other = ("(tag %s)" % tag).encode(), ("(candidate for %s, not a tag)" % tag).encode()
+    return info.replace(one, other) if one in info else info.replace(other, one)
+
+
 def flip(data):
     return data[:len(data) // 2] + bytes([data[len(data) // 2] ^ 1]) + data[len(data) // 2 + 1:]
 
@@ -128,8 +138,28 @@ def both(archive, row, change):
     line(archive, "NOTICE.md", "| %s | %s | %s |" % row[:3], lambda x: "| %s | %s | %s | %s | `licenses/%s` |\n" % tuple(new))
 
 
-def row_of(archive, name):
-    return next(x for x in archive.rows if x[0] == name)
+def row_of(archive, name, version=None):
+    return next(x for x in archive.rows if x[0] == name and version in (None, x[1]))
+
+
+def agree(archive, ref, name, **change):
+    """The record says something else of a component, and the archive has what the packaging makes of that: its texts, its extract and
+    its lines in the tables. The check has to see it by what the component or its source says itself."""
+    c, old = entry(ref, name), row_of(archive, name)
+    exe, version, place = c["inside"][0], old[1], old[4]
+    for n in [n for n in archive.files if n == place or n.startswith(place + "/")]:
+        del archive.files[n]
+    c.update(change)
+    for item in c["text"]:
+        for filename, data, _ in P.text_of(ref, c, item, exe):
+            archive.files[place if place.endswith(".LICENSE") else "%s/%s" % (place, filename or "LICENSE")] = data
+    origin = P.origin_of(c, ref, version)
+    if c.get("extract"):
+        tables = {e: ref.once("table", archive.executables[e], readers.function_table) for e in record.UPSTREAM}
+        files = {n: b.decode("utf-8", "replace") for n, b in P.covered(ref, c, tables, archive).items()}
+        authority = "in licenses/sources/" + c.get("in", name) if "source" in c["asks"].split() else origin
+        archive.files["%s/%s" % (place, P.EXTRACT)] = W.extract("%s %s" % (name, version), authority, files).encode()
+    both(archive, old, lambda f: [f[0], f[1], c["licence"], origin + (". " + c["why"] if c.get("why") else ""), f[4]])
 
 
 def repacked(data, change, *more):
@@ -227,6 +257,46 @@ def controls(b):
     b.case("another compiler in BUILD-INFO.txt", lambda a, r, e: replace(a, "toolchain: GHC 9.10.3", "toolchain: GHC 9.12.1", ("BUILD-INFO.txt",)), ["build info"], ["BUILD-INFO.txt"])
     b.case("another platform in BUILD-INFO.txt", lambda a, r, e: replace(a, "for " + a.platform.replace("_", "-"), "for macos-x64", ("BUILD-INFO.txt",)), ["build info"], ["BUILD-INFO.txt"])
 
+    # ---------------------------------------------------------------- the record's choices: record and archive agree on a wrong one
+    def agreed_on(name, **change):
+        return lambda a, r, e: agree(a, r, name, **change)
+    b.case("record and archive agree on another project's text for a module", agreed_on("hpke", source="curve25519-dalek"), ["record"], ["hpke"], evidence=False)
+    b.case("record and archive agree on another module's text for a module", agreed_on("hpke", **{"in": "x/crypto", "text": ["LICENSE", "PATENTS"]}), ["record"], ["hpke"], evidence=False)
+
+    def other_release(a, r, e):
+        c = next(c for c in r.entries if c["name"] == "runtime" and "fzf" in c["inside"])
+        r.entries.remove(c), r.entries.insert(0, c)
+        a.rows.sort(key=lambda x: x[1] != "1.23.12")
+        agree(a, r, "runtime", source="toolchain-1_25_5")
+    b.case("record and archive agree on another release's text for a toolchain", other_release, ["record"], ["runtime"], evidence=False)
+    b.case("record and archive agree on another project's repository for fzf", agreed_on("fzf", source="xclip", text=["COPYING"]), ["record"], ["fzf"], evidence=False)
+    b.case("record and archive agree on another file of the program as its licence", agreed_on(record.PROGRAM, text=["himitsu-bako.cabal"]), ["record", "text"], [record.PROGRAM], evidence=False)
+    b.case("record and archive agree on a module's text without one of its licence files", agreed_on("x/crypto", text=["LICENSE"]), ["record"], ["x/crypto"], evidence=False)
+    b.case("record and archive agree on a file that is no licence file", agreed_on("nistec", text=["LICENSE", "README.md"]), ["record"], ["nistec"], evidence=False)
+    b.case("record and archive agree that a module has no extract", agreed_on("nistec", extract=False), ["record"], ["nistec"], evidence=False)
+    b.case("record and archive agree on another toolchain for a work in one", agreed_on("msun", source="toolchain-1_23_12"), ["record"], ["msun"], evidence=False)
+
+    def called(name, old, new):
+        def plant(a, r, e):
+            r.record[name]["what"] = r.record[name]["what"].replace(old, new)
+            for n in [n for n in a.files if n in ("COMPONENTS.tsv", "NOTICE.md") or n.endswith("/" + P.EXTRACT)]:
+                a.files[n] = a.files[n].replace(b.ref.record[name]["what"].encode(), r.record[name]["what"].encode())
+        return plant
+    of_ghc = {c["name"] for c in b.ref.entries if "ghc" in (c["source"], *(x.partition(":")[0] for x in c["text"]))}
+    b.case("record and archive agree on another release in the name of GHC's source", called("ghc", "9.10.3", "9.8.4"), ["record"], list(of_ghc), evidence=False)
+    b.case("record and archive agree on another executable in the name of a toolchain's source", called("toolchain-1_23_12", "of fzf", "of age"), ["record"],
+           [c["name"] for c in b.ref.entries if "toolchain-1_23_12" in c["source"]], evidence=False)
+
+    def not_alike(name, change):
+        def plant(a, r, e):
+            real = readers.record_of
+            b.patch(readers, "record_of", lambda x: change(real(x)) if x == a.executables["age-keygen"] else real(x))
+        return plant
+    b.case("two executables that record another hash for one module", not_alike("x/crypto", lambda x: dict(x, modules=[(m[0], m[1], "h1:planted") if m[0].endswith("/crypto") else m for m in x["modules"]])), ["module"], ["x/crypto"], evidence=False)
+    b.case("two executables that record another version for one module", not_alike("x/sys", lambda x: dict(x, modules=[(m[0], "v0.0.1", m[2]) if m[0].endswith("x/sys") else m for m in x["modules"]])), ["module"], ["x/sys"], evidence=False)
+    b.case("two executables that were built from two commits", not_alike("age", lambda x: dict(x, settings=dict(x["settings"], **{"vcs.revision": "1" * 40}))), ["module"], ["age"], evidence=False)
+    b.case("two executables that were made with two toolchains", not_alike("runtime", lambda x: dict(x, toolchain="1.25.4")), ["module", "record", "version", "source", "inside", "notice"], ["runtime", "unicode-character-database", *{c["name"] for c in b.ref.entries if "age-keygen" in c["inside"] or "toolchain-1_25_5" in c["source"]}], evidence=False)
+
     # ---------------------------------------------------------------- what is there without an entry, and entries without a trace
     def no_library(a, r, e):
         without(a, "deepseq", "haskell/deepseq-1.5.0.0")
@@ -274,6 +344,11 @@ def controls(b):
     b.case("a holder's line taken out of an extract", lambda a, r, e: a.files.update({base: b"".join(x for x in a.files[base].splitlines(True) if b"Sven Panne" not in x)}), ["holder"], ["base"])
     b.case("a holder in an extract whom the cited file does not name", lambda a, r, e: a.files.update({base: a.files[base] + b"Copyright 2020 Planted Holder  [libraries/base/src/Data/Void.hs]\n"}), ["quote"], ["base"])
     b.case("an extract that is missing", lambda a, r, e: a.files.pop(base), ["extract"], ["base"])
+    section = re.search(rb"(?m)^={20} (\S+)$", b.archive.files[base])[0]
+    b.case("words behind the file that a notice in an extract is from", lambda a, r, e: a.files.update({base: a.files[base].replace(section, section + b" THIS LIBRARY IS IN THE PUBLIC DOMAIN.", 1)}), ["extract"], ["base"])
+    b.case("a holder's line in capitals", lambda a, r, e: a.files.update({base: re.sub(rb"(?m)^(\S.*)(  \[\S+(?: and \d+ more)?\])$", lambda m: m[1].upper() + m[2], a.files[base], count=1)}), ["quote"], ["base"])
+    b.case("a word of the terms in an extract changed", lambda a, r, e: a.files.update({base: re.sub(rb"(?m)^License +:", b"license :", a.files[base], count=1)}), ["quote"], ["base"])
+    b.case("a line in an extract that names no file", lambda a, r, e: a.files.update({base: a.files[base].replace(section + b"\n\n", section + b"\n\nCopyright 2020 Planted Holder\n", 1)}), ["extract"], ["base"])
     b.case("a head of an extract that names another source", lambda a, r, e: a.files.update({base: a.files[base].replace(r.pins["GHC_SOURCE_SHA256"].encode(), b"0" * 64)}), ["extract"], ["base"])
     b.case("words between the head of an extract and its first notice", lambda a, r, e: a.files.update({base: a.files[base].replace(b"\n" + b"=" * 20, b"\nCopyright 2026 Planted Holder.\n" + b"=" * 20, 1)}), ["extract"], ["base"])
 
@@ -298,8 +373,7 @@ def controls(b):
     b.case("a build script that was changed", lambda a, r, e: a.files.update({"sources/build-scripts/release/lib.sh": a.files["sources/build-scripts/release/lib.sh"] + b"#\n"}), ["script"], ["lib.sh"])
 
     # ---------------------------------------------------------------- whether a source is authentic: each way in which one is
-    planted = os.path.join(b.ref.work, "planted")
-    shutil.rmtree(planted, ignore_errors=True)
+    planted = b.planted
 
     def served(path, data):
         """The address of planted bytes, the last part of which is that of the real one."""
@@ -346,7 +420,7 @@ def controls(b):
 
     def tampered_repository(a, r, e):
         afresh(r, "age")
-        kept = "git/https-github-com-FiloSottile-age-git"
+        kept = "git/" + next(n for n in os.listdir(os.path.join(r.work, "git")) if n.startswith("https-github-com-FiloSottile-age-git-") and not n.endswith(".lock"))
         shutil.copytree(os.path.join(r.work, kept), os.path.join(planted, "cache", kept))
         repo = ["git", "-C", os.path.join(planted, "cache", kept)]
         run = lambda *x, **k: subprocess.run([*repo, *x], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, **k).stdout  # noqa: E731
@@ -420,6 +494,10 @@ def controls(b):
     b.case("an entry that no linker's map shows", lambda a, r, e: entry(r, "xxHash").update(shown_by=["object:libHSrts:none"]), ["dead", "linked"], ["xxHash"])
     b.case("the evidence of another archive", lambda a, r, e: e.update({"archive.sha256": b"%s  other.tar.gz\n" % (b"0" * 64)}), ["evidence"], ["the build"])
     b.case("the evidence of another program", lambda a, r, e: e.update({"program.sha256": b"0" * 64}), ["evidence"], ["the build"])
+    b.case("another commit of the scripts than the job was given", lambda a, r, e: e.update({"given.txt": re.sub(rb"(?m)^scripts .*", b"scripts " + b"1" * 40, e["given.txt"])}), ["given"], ["the build"])
+    b.case("another commit of the program than the job was given", lambda a, r, e: e.update({"given.txt": re.sub(rb"(?m)^source .*", b"source " + b"1" * 40, e["given.txt"])}), ["given"], ["the build"])
+    b.case("a candidate that is called a tag, or a tag that is called a candidate", lambda a, r, e: a.files.update({"BUILD-INFO.txt": swapped(a.files["BUILD-INFO.txt"], a)}), ["given"], ["the build"])
+    b.case("a library of another version in the build plan", lambda a, r, e: e.update({"plan.json": re.sub(rb'("pkg-name":"deepseq","pkg-version":")[^"]*', rb"\g<1>1.4.0.0", e["plan.json"])}), ["plan"], ["deepseq"])
     b.case("evidence that is not there", lambda a, r, e: e.pop("himitsu-bako.map"), ["evidence"], ["the build"])
     b.case("a map that no linker wrote", lambda a, r, e: e.update({"himitsu-bako.map": b"nothing\n"}), ["evidence", "reader", "dead"], ["himitsu-bako", "the linker's map of the program", *{c["name"] for c in b.ref.entries}])
 
@@ -436,6 +514,11 @@ def controls(b):
     b.judge("a tree of which one file is not the archive's", P.against(dict(b.archive.whole, **{"licenses/NOTICE.md": b"planted"}), held, "it"), ["archive"], ["licenses/NOTICE.md"], "archive only")
     b.judge("a tree with a file that the archive does not have", P.against(dict(b.archive.whole, planted=b""), held, "it"), ["archive"], ["planted"], "archive only")
     b.judge("a tree that lacks a file of the archive", P.against({n: x for n, x in b.archive.whole.items() if n != "bin/himitsu-bako"}, held, "it"), ["archive"], ["bin/himitsu-bako"], "archive only")
+    twice = os.path.join(planted, "twice.tar.gz")
+    with open(b.a.archive, "rb") as f, open(twice, "wb") as g:
+        g.write(repacked(f.read(), lambda n, x: x, "./licenses/NOTICE.md"))
+    b.judge("a packed archive that has a file twice", P.against(b.archive.whole, P.packed(twice), "it"), ["archive"], ["licenses/NOTICE.md"], "archive only")
+    commands(b)
     if not b.linux:
         b.case("a list of a container's packages in an archive that no container built", lambda a, r, e: a.files.update({P.PACKAGES: b"zlib-1.3.1-r2\n"}), ["unknown"], [P.PACKAGES])
         return
@@ -470,6 +553,11 @@ def controls(b):
     commit = b.ref.package("musl")[1].encode()
     b.case("another commit of a package in Alpine's database", lambda a, r, e: e.update({"apk-installed.txt": e["apk-installed.txt"].replace(b"c:" + commit, b"c:" + b"0" * 40)}), ["installed"], ["musl"])
     b.case("another version of gcc in Alpine's database", lambda a, r, e: e.update({"apk-installed.txt": re.sub(rb"(?m)^(P:(?:libgcc|gcc|libstdc\+\+[\w-]*|libgomp|libatomic|libquadmath|g\+\+)\nV:)[^\n]*", rb"\g<1>1-r0", e["apk-installed.txt"])}), ["installed", "container"], ["libgcc", P.PACKAGES])
+    b.case("a list of the container's packages that is missing", lambda a, r, e: a.files.pop(P.PACKAGES), ["container"], [P.PACKAGES], evidence=False)
+    b.case("record and archive agree on a tool's library without its source", lambda a, r, e: (agree(a, r, "libsm", asks="notice"), [a.files.pop(n) for n in list(a.files) if n.startswith("sources/libsm/")]), ["record"], ["libsm"], evidence=False)
+    b.case("record and archive agree on another package's text for one of Alpine's", agreed_on("libsm", source="libXt"), ["record", "unauthentic"], ["libsm"], evidence=False)
+    b.case("record and archive agree on one half of the terms of gcc's library", agreed_on("libgcc", text=["COPYING.RUNTIME"]), ["record"], ["libgcc"], evidence=False)
+    b.case("record and archive agree on another project's repository for xclip", agreed_on("xclip", source="wl-clipboard"), ["record", "material"], ["xclip"], evidence=False)
     b.case("another list of the container's packages", lambda a, r, e: a.files.update({P.PACKAGES: a.files[P.PACKAGES] + b"zlib-planted-1\n"}), ["container"], [P.PACKAGES])
 
     def no_library_of_a_tool(a, r, e):
@@ -479,7 +567,7 @@ def controls(b):
 
     xclip = "sources/xclip/xclip-%s.tar.gz" % row_of(b.archive, "xclip")[1]
     b.case("another repository in the place of a carried source", lambda a, r, e: a.files.update({xclip: a.files["sources/wl-clipboard/wl-clipboard-%s.tar.gz" % row_of(a, "wl-clipboard")[1]]}), ["material"], ["xclip"], evidence=False)
-    b.case("a work whose source lies in that of another one, which is not asked for", lambda a, r, e: entry(r, "wl-clipboard").update(asks="notice"), ["material", "unknown", "origin", "notice", "extract"],
+    b.case("a work whose source lies in that of another one, which is not asked for", lambda a, r, e: entry(r, "wl-clipboard").update(asks="notice"), ["record", "material", "unknown", "origin", "notice", "extract"],
            ["wl-clipboard", "gtk-shell", "gtk-primary-selection", "wlr-data-control", "sources/wl-clipboard/"], evidence=False)
 
     def no_description(a, r, e):
@@ -487,6 +575,47 @@ def controls(b):
         drop(r, "gtk-shell")
     b.case("a description that code was generated from, and neither archive nor record names it", no_description, ["linked"], ["gtk-shell.xml"])
     b.case("a generator's log that does not say what code was made from", lambda a, r, e: e.update({"wl-clipboard-compile.log": b"nothing\n"}), ["generated", "linked", "dead"], ["wl-copy", "wl-paste", *{c["name"] for c in b.ref.entries}])
+
+
+def commands(b):
+    """The command itself, with its exit status and its receipt, on the archive as it is and on faulty ones: at the same time, each on a
+    tree of its own."""
+    top, real = os.path.join(b.planted, "command"), b.a.archive
+    names = {"": None, "notice": "licenses/haskell/bytestring-0.12.2.0/LICENSE", "launcher": "bin/himitsu-bako"}
+    for name, changed in names.items():
+        if changed:
+            shutil.copytree(b.a.root, os.path.join(top, name), symlinks=True)
+            with open(os.path.join(top, name, changed), "ab") as f:
+                f.write(b"planted\n")
+    shutil.copytree(b.a.evidence, os.path.join(top, "evidence"))
+    with open(os.path.join(top, "evidence", "program.sha256"), "w") as f:
+        f.write("0" * 64)
+    given, other = ["--archive", real, "--evidence", b.a.evidence], ["--archive", real, "--evidence", os.path.join(top, "evidence")]
+    cases = (("the command on the archive as it is, with the evidence", b.a.root, given, 0, "with build evidence", []),
+             ("the command on the archive as it is, without the evidence", b.a.root, given[:2], 0, "archive only", []),
+             ("the command on a tree with a changed notice", os.path.join(top, "notice"), [], 1, "archive only", ["text"]),
+             ("the command on a tree that is not the archive's", os.path.join(top, "launcher"), given[:2], 1, "archive only", ["archive"]),
+             ("the command with the evidence of another program", b.a.root, other, 1, "with build evidence", ["evidence"]),
+             ("the command on a tree that is not there", os.path.join(top, "none"), given[:2], 1, None, None))
+    started = []
+    for n, (name, root, more, *_) in enumerate(cases):
+        receipt = os.path.join(top, "receipt-%d" % n)
+        with open(receipt + ".json", "w") as f:
+            f.write('{"level": "an older one", "faults": []}')
+        started.append((receipt, subprocess.Popen([sys.executable, "-B", os.path.join(os.path.dirname(os.path.abspath(P.__file__)), "provenance.py"), "--root", root, "--platform", b.a.platform, "--work", b.a.work,
+                                                   "--program", b.a.program, "--receipt", receipt, *more], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)))
+    with open(real, "rb") as f:
+        digest = sources.digest(f.read())
+    for (name, _, more, status, level, kinds), (receipt, process) in zip(cases, started):
+        said = process.communicate()[0].strip().splitlines()
+        got = None
+        if os.path.exists(receipt + ".json"):
+            with open(receipt + ".json", encoding="utf-8") as f:
+                got = json.load(f)
+        wanted = None if level is None else (level, os.path.basename(real) if more else None, digest if more else None, kinds)
+        have = None if got is None else (got["level"], got.get("archive"), got.get("sha256"), sorted({x["kind"] for x in got["faults"]}))
+        b.note(name, process.returncode == status and have == wanted, "exit status %d, receipt %s; %s" % (process.returncode, "none" if have is None else "%s, %s" % (have[0], ", ".join(have[3]) or "no fault"), said[-1][:150] if said else "nothing said"),
+               level or "archive only")
 
 
 def searched(b):
@@ -555,11 +684,14 @@ def main():
             print("the controls need an archive that passes", file=sys.stderr)
             return 1
     controls(b)
+    shutil.rmtree(b.planted, ignore_errors=True)
     bad = [r for r in b.results if not r["holds"]]
     print("provenance controls: %s: %d controls, %d do not hold" % (a.platform, len(b.results), len(bad)))
     if a.receipt:
         with open(a.receipt + ".json", "w", encoding="utf-8") as f:
-            json.dump({"platform": a.platform, "archive": b.evidence["archive"][0], "sha256": b.evidence["archive"][1], "controls": b.results}, f, indent=1, ensure_ascii=False)
+            with open(os.path.join(os.path.dirname(os.path.abspath(P.__file__)), "components.toml"), "rb") as g:
+                by = P.judged_by(b.archive.files, g.read())
+            json.dump({"platform": a.platform, "archive": b.evidence["archive"][0], "sha256": b.evidence["archive"][1], "program read from": a.program, "record": by, "controls": b.results}, f, indent=1, ensure_ascii=False)
         with open(a.receipt + ".txt", "w", encoding="utf-8") as f:
             f.write("Controls of the check of the notices, on %s, sha256 %s\n\n" % b.evidence["archive"] + "".join("%-5s%s  [%s]\n       %s\n" % ("ok" if r["holds"] else "FAIL", r["control"], r["level"], r["reported"]) for r in b.results))
     return 1 if bad else 0
