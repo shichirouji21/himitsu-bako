@@ -20,6 +20,57 @@ LINUX_TOOLS = ("wl-copy", "wl-paste", "xclip")
 NEEDED = ("name", "version", "inside", "platforms", "shown_by", "source", "text", "licence", "place", "asks")
 OPTIONAL = ("in", "elsewhere", "extract", "said_by", "notice", "why")
 ASKS = {"notice", "source", "relink", "nothing"}
+# The words of NOTICE.md and of the head of an extract. notices.py fills them in; provenance.py fills them in with what it
+# found itself and compares the whole.
+NOTICE = """# Third-party software in himitsu-bako %(version)s (%(platform)s)
+
+This archive bundles the programs and libraries below, with the licence text of each in `licenses/` or, for a work that has
+none, what its file says of itself. Every project whose code is inside an executable has an entry: a library that is linked, a
+file that a library took over from another project, a description or table that code was generated from, or code that a file
+says was carried over. Which is inside which executable is in `licenses/OBSERVED.tsv`.
+
+Each text comes from the project's own source at the version that is inside; the table names that source and the checksum,
+commit or hash that it was checked against. Where a version cannot be known, the entry says which source was taken.
+
+Where a licence asks for the source, it is in `licenses/sources/`. Beside many licences, `NOTICES-IN-SOURCE.txt` has the lines
+that name a holder in the project's source files. It is an extract by search and does not claim to be complete; the source is
+the authority.
+
+What is linked comes from the linkers and from what the compilers wrote into the executables. Works of other projects inside a
+component do not show there. They were found by reading and searching the sources. A work that no word in the source points to
+would have been missed.
+
+The modules inside age, age-keygen and fzf are named as in the record that their compiler wrote into them, without the host in
+front: x/sys is the module that the record calls HOST/x/sys. "runtime" is the language runtime and standard library.
+
+These notices are an engineering reading of the licences, not legal advice.
+
+%(sentences)s| Component | Version | Licence | Origin | Licence text |
+| --- | --- | --- | --- | --- |
+%(rows)s
+## Linking the program with another GMP
+
+The himitsu-bako program links GMP statically (LGPL-3.0-or-later). It can be rebuilt and relinked with a modified GMP. In this
+archive are:
+
+- the source of the GMP that was used: `licenses/sources/gmp/`
+- the program's own source (BSD-2-Clause): `licenses/sources/himitsu-bako/`
+- the scripts that built this archive, `package-release-asset.sh` first: `licenses/sources/build-scripts/`
+
+The last two are also in https://github.com/shichirouji21/himitsu-bako, at the two commits that `licenses/BUILD-INFO.txt` names.
+What else is needed is not in the archive:
+
+- the compiler, GHC %(ghc)s: %(compiler)s
+- its build tool, cabal-install %(cabal)s: %(build_tool)s%(container)s
+"""
+CONTAINER = "- on Linux the container in which the archive was built: %s"
+EXTRACT = """Notices in the source files of %(name)s
+
+An extract by search, made when the archive was built: the lines that name a holder in the comments of the files,
+each with a file that has it, and the terms that follow them there. Tests, manuals and build systems are left out.
+Some of the files are compiled for other systems only. It does not claim to be complete. The authority is the
+source itself: %(authority)s."""
+NO_HOLDER = "No such line was found."
 # How each kind of evidence is written: its number of parts after the kind.
 EVIDENCE = {"library": 1, "object": 2, "symbol": 2, "module": 0, "toolchain": 0, "project": 0, "file": 1, "package": 1,
             "apk": 0, "built": 0, "description": 1, "program": 1}

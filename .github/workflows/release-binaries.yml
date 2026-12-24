@@ -210,9 +210,9 @@ jobs:
         run: |
           # The archive alone, as anybody can check it, and then with what the tools of this build wrote.
           mkdir -p "$RUNNER_TEMP/receipts"
-          check=(--root "$RUNNER_TEMP/unpacked" --platform "${TARGET_OS}_$TARGET_ARCH" --work "$RUNNER_TEMP/notice-sources"
+          check=(--root "$RUNNER_TEMP/unpacked" --archive "$ARCHIVE" --platform "${TARGET_OS}_$TARGET_ARCH" --work "$RUNNER_TEMP/notice-sources"
             --program "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git")
-          evidence=(--evidence "$RUNNER_TEMP/build-evidence" --archive "$ARCHIVE")
+          evidence=(--evidence "$RUNNER_TEMP/build-evidence")
           python3 -B tooling/.github/scripts/release/provenance.py "${check[@]}" --receipt "$RUNNER_TEMP/receipts/archive-only"
           python3 -B tooling/.github/scripts/release/provenance.py "${check[@]}" "${evidence[@]}" --receipt "$RUNNER_TEMP/receipts/with-build-evidence"
           python3 -B tooling/.github/scripts/release/provenance_controls.py "${check[@]}" "${evidence[@]}" --receipt "$RUNNER_TEMP/receipts/controls"

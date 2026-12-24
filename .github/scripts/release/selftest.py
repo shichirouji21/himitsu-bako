@@ -223,13 +223,16 @@ control("a source without a notice says so", "No such line was found." in W.extr
 
 class Texts:
     """A stand-in for what check_extract asks of the sources."""
+    def __init__(self):
+        self.memo = {}
+
     def once(self, what, data, work):
         return work(data)
 
 
 def extracted(text, files=FILES):
     got, archive = [], type("A", (), {"files": {"q/N": text.encode()}, "text": lambda self, n: self.files[n].decode()})()
-    P.check_extract("q", "q/N", archive, Texts(), {n: t.encode() for n, t in files.items()}, lambda *f: got.append(f))
+    P.check_extract("q", "q/N", archive, Texts(), {n: t.encode() for n, t in files.items()}, K.EXTRACT % {"name": "q 1", "authority": "in licenses/sources/q"}, lambda *f: got.append(f))
     return got
 
 
@@ -249,14 +252,48 @@ with tempfile.TemporaryDirectory() as tmp:
 SAYS = b"/* first */\n/*\n  A thing by Somebody.\n  Free.\n\n  More. */ int x; /* Terms.\n\n All of them. */"
 got = W.piece({"src/x.c": SAYS}, "x.c~Somebody~Terms")[0][1]
 control("what a file says of itself: the first paragraph, and another comment whole", got == b"A thing by Somebody.\nFree.\n\nTerms.\n\nAll of them.\n", repr(got))
-control("the check of the notices agrees", P.says(got, SAYS, ["Somebody", "Terms"]) is None, str(P.says(got, SAYS, ["Somebody", "Terms"])))
-control("a statement with a word changed", "is not in it" in P.says(got.replace(b"Free", b"Fine"), SAYS, ["Somebody"]))
-control("a statement without the words that the record asks for", "it lacks" in P.says(b"Free.\n", SAYS, ["Somebody"]))
+control("the check of the notices cuts the same, by rules of its own", P.statement(SAYS, ["Somebody", "Terms"]) == got, repr(P.statement(SAYS, ["Somebody", "Terms"])))
+refuses("a statement whose words no comment has", lambda: P.statement(SAYS, ["Nobody"]), "no comment has")
+LIBRARY = {"VERSION": b"9.10.3\n", "l/q.cabal": b"name: q\nversion: @ProjectVersionForLib@.0\nlicense: BSD2\nlicense-file: COPYING\n"}
+control("a library's own Cabal file", P.cabal_file(LIBRARY, "l") == {"name": "q", "version": "9.1003.0", "license": "BSD2", "license-file": "COPYING"}, repr(P.cabal_file(LIBRARY, "l")))
+refuses("a Cabal file whose licence file stands on the next line", lambda: P.cabal_file(dict(LIBRARY, **{"l/q.cabal": b"name: q\nversion: 1\nlicense: BSD2\nlicense-file:\n  COPYING\n"}), "l"), "stands on another line")
+refuses("a library with two Cabal files", lambda: P.cabal_file(dict(LIBRARY, **{"l/r.cabal": b""}), "l"), "2 Cabal files")
+
+ROW, ROW2 = ("q", "1", "MIT", "there", "q"), ("q", "2", "MIT", "there", "r")
+
+
+def compared(rows, wanted=(ROW, ROW2), unsure=()):
+    got = []
+    P.compare_rows(list(rows), list(wanted), dict.fromkeys(unsure, ""), lambda *f: got.append(f[:2]))
+    return sorted(got)
+
+
+for name, rows, wanted in (("the lines that must be there", [ROW, ROW2], []), ("another order", [ROW2, ROW], []), ("a line that is missing", [ROW], [("entry", "q")]), ("a line twice", [ROW, ROW, ROW2], [("entry", "q")]),
+                           ("a line of something else", [ROW, ROW2, ("z", "1", "MIT", "there", "z")], [("entry", "z")]), ("a line with four fields", [ROW, ROW2, ("z", "1", "MIT", "there")], [("entry", "z")]), ("an empty line", [ROW, ROW2, ("",)], [("entry", "")]),
+                           *(("another " + kind, [ROW[:n] + ("x",) + ROW[n + 1:], ROW2], [(kind, "q")]) for n, kind in enumerate(("version", "licence", "origin", "place"), 1))):
+    control("the table of components: " + name, compared(rows) == wanted, repr(compared(rows)))
+control("the table of components: a line whose own source cannot tell is not a second fault", compared([ROW], [], ["q"]) == [])
+
+with tempfile.TemporaryDirectory() as tmp:
+    top = os.path.join(tmp, "t")
+    os.makedirs(os.path.join(top, "a/empty")), os.makedirs(os.path.join(top, "closed"))
+    for n in ("f", "a/g", "closed/h"):
+        with open(os.path.join(top, n), "w") as f:
+            f.write(n)
+    os.symlink("f", os.path.join(top, "link")), os.symlink("a", os.path.join(top, "linked"))
+    with tarfile.open(os.path.join(tmp, "t.tar.gz"), "w:gz") as t:
+        t.add(top, ".")
+    whole = {"f": b"f", "a/g": b"a/g", "a/empty": None, "closed/h": b"closed/h", "link": None, "linked": None}
+    control("what is in a tree: files, and what is none", P.tree(top) == whole, repr(P.tree(top)))
+    control("the same of the packed archive", P.packed(os.path.join(tmp, "t.tar.gz")) == whole, repr(P.packed(os.path.join(tmp, "t.tar.gz"))))
+    control("a tree against its own archive", P.against(whole, whole, "x") == [])
+    os.chmod(os.path.join(top, "closed"), 0)
+    control("a directory that cannot be listed", os.geteuid() == 0 or P.tree(top) == {**{n: b for n, b in whole.items() if n != "closed/h"}, "closed": None}, repr(P.tree(top)))
+    os.chmod(os.path.join(top, "closed"), 0o700)
 OWN = "sources/build-scripts/release/components.toml"
 for name, files, wanted in (("is the one", {OWN: b"r"}, "the one that the archive carries"), ("is not the one", {OWN: b"s"}, "not the one that the archive carries"), ("is in no place of the archive", {}, "the archive carries none")):
     got = P.judged_by(files, b"r")
     control("a receipt says whether the record that judged %s" % name, got == {"sha256": hashlib.sha256(b"r").hexdigest(), "compared": wanted}, repr(got))
-control("a statement that is empty", P.says(b"\n", SAYS, ["Somebody"]) == "it is empty")
 
 # ---------------------------------------------------------------- marks of another origin
 
@@ -538,9 +575,9 @@ with tempfile.TemporaryDirectory() as tmp:
         for p in R.PLATFORMS:
             d = os.path.join(receipts, "notice-receipts-" + p)
             os.makedirs(d, exist_ok=True)
-            for name, body in (("archive-only", {"level": "archive only", "faults": [], "components": [1]}),
-                               ("with-build-evidence", {"level": "with build evidence", "archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p], "faults": [], "components": [1]}),
-                               ("controls", {"controls": [{"control": "c", "holds": True}] * 40})):
+            of = {"archive": "himitsu-bako-%s-%s.tar.gz" % (TAG, p), "sha256": sums[p]}
+            for name, body in (("archive-only", dict(of, level="archive only", faults=[], components=[1])), ("with-build-evidence", dict(of, level="with build evidence", faults=[], components=[1])),
+                               ("controls", dict(of, controls=[{"control": "c", "holds": True}] * R.FEWEST_CONTROLS))):
                 if p == "linux-x64":
                     body.update(change.get(name.replace("-", "_"), {}))
                 with open(os.path.join(d, name + ".json"), "w") as f:
@@ -548,9 +585,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     write_receipts()
     control("receipts without a fault, for the archives of the bundle", R.receipt_faults(receipts, tmp, TAG) == [], "; ".join(R.receipt_faults(receipts, tmp, TAG)))
-    for name, words, change in (("a receipt with a fault", "1 faults", {"archive_only": {"faults": [{"kind": "text"}]}}), ("a receipt of another archive", "is of another archive", {"with_build_evidence": {"sha256": "0" * 64}}),
+    for name, words, change in (("a receipt with a fault", "1 faults", {"archive_only": {"faults": [{"kind": "text"}]}}), *(("a receipt of another archive: " + k, "is of another archive", {k: {"sha256": "0" * 64}}) for k in ("archive_only", "with_build_evidence", "controls")),
+                                *(("a receipt that names no archive: " + k, "does not say of which archive", {k: {"archive": None, "sha256": None}}) for k in ("archive_only", "with_build_evidence", "controls")),
                                 ("a receipt of the wrong level", "is not of the level", {"with_build_evidence": {"level": "archive only"}}), ("a receipt that names no component", "names no component", {"archive_only": {"components": []}}),
-                                ("a control that does not hold", "does not hold: c", {"controls": {"controls": [{"control": "c", "holds": False}] * 40}}), ("too few controls", "3 controls", {"controls": {"controls": [{"control": "c", "holds": True}] * 3}})):
+                                ("a control that does not hold", "does not hold: c", {"controls": {"controls": [{"control": "c", "holds": False}] * R.FEWEST_CONTROLS}}), ("too few controls", "3 controls", {"controls": {"controls": [{"control": "c", "holds": True}] * 3}})):
         write_receipts(**change)
         got = R.receipt_faults(receipts, tmp, TAG)
         control(name, bool(got) and all(words in g and "linux-x64" in g for g in got), "; ".join(got)[:160])

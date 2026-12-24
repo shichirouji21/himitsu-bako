@@ -47,7 +47,7 @@ class Refused(Exception):
     pass
 
 
-FEWEST_CONTROLS = 40  # of the notices, for each platform
+FEWEST_CONTROLS = 80  # of the notices, for each platform
 
 # ---------------------------------------------------------------- calculations
 
@@ -213,9 +213,19 @@ def receipt_faults(receipts, bundle, tag):
         archive = "himitsu-bako-%s-%s.tar.gz" % (tag, platform)
         with open(os.path.join(bundle, archive), "rb") as f:
             digest = hashlib.sha256(f.read()).hexdigest()
-        for name, level in (("archive-only", "archive only"), ("with-build-evidence", "with build evidence")):
+        for name, level in (("archive-only", "archive only"), ("with-build-evidence", "with build evidence"), ("controls", None)):
             r = read(name)
             if r is None:
+                continue
+            if not r.get("archive") or not r.get("sha256"):
+                found.append("%s: %s does not say of which archive it is" % (platform, name))
+            elif (r["archive"], r["sha256"]) != (archive, digest):
+                found.append("%s: %s is of another archive (%s %s)" % (platform, name, r["archive"], r["sha256"]))
+            if level is None:
+                controls = r.get("controls", [])
+                if len(controls) < FEWEST_CONTROLS:
+                    found.append("%s: the receipt has %d controls, at least %d are wanted" % (platform, len(controls), FEWEST_CONTROLS))
+                found += ["%s: a control does not hold: %s" % (platform, c.get("control")) for c in controls if c.get("holds") is not True]
                 continue
             if r.get("level") != level or r.get("platform") != platform.replace("-", "_"):
                 found.append("%s: %s is not of the level %s for this platform" % (platform, name, level))
@@ -223,14 +233,6 @@ def receipt_faults(receipts, bundle, tag):
                 found.append("%s: %s names no component" % (platform, name))
             elif r.get("faults") != []:
                 found.append("%s: %s has %d faults" % (platform, name, len(r.get("faults") or "?")))
-            elif level == "with build evidence" and (r.get("archive"), r.get("sha256")) != (archive, digest):
-                found.append("%s: %s is of another archive (%s %s)" % (platform, name, r.get("archive"), r.get("sha256")))
-        r = read("controls")
-        if r is not None:
-            controls = r.get("controls", [])
-            if len(controls) < FEWEST_CONTROLS:
-                found.append("%s: the receipt has %d controls, at least %d are wanted" % (platform, len(controls), FEWEST_CONTROLS))
-            found += ["%s: a control does not hold: %s" % (platform, c.get("control")) for c in controls if c.get("holds") is not True]
     return found
 
 

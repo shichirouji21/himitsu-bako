@@ -102,7 +102,12 @@ def git(cache, url, commit, path=""):
             time.sleep(5 * (n + 1))
         raise Unauthentic("%s has no %s: %s" % (url, things[0], said[-300:]))
 
-    if not os.path.isdir(repo):
+    if os.path.isdir(repo):
+        # What was kept is checked again: that each object has the content that its name is the hash of.
+        p = run("fsck", "--no-dangling", "--no-progress")
+        if p.returncode:
+            raise Unauthentic("the kept copy of %s is damaged, remove %s: %s" % (url, repo, p.stderr.decode("utf-8", "replace").strip()[-300:]))
+    else:
         os.makedirs(repo)
         run("init", "--quiet", "--bare")
         for key, value in (("remote.origin.url", url), ("remote.origin.promisor", "true"), ("fetch.fsckObjects", "true")):
@@ -224,7 +229,7 @@ class Shelf:
         self.got["ghc"] = {n: b for n, b in tree.items() if not n.startswith((gmp, ffi))}
         self.got["ghc-gmp-carried"] = {n[len(gmp):]: b for n, b in tree.items() if n.startswith(gmp)}
         self.got["ghc-gmp"] = tar(next(b for n, b in tree.items() if n.startswith(gmp + "gmp-") and ".tar." in n))
-        self.got["ghc-libffi"] = dict(tar(next(b for n, b in tree.items() if n.startswith(ffi + "libffi-") and ".tar." in n)), LICENSE=tree[ffi + "LICENSE"])
+        self.got["ghc-libffi"] = tar(next(b for n, b in tree.items() if n.startswith(ffi + "libffi-") and ".tar." in n))
         self.identity.update(dict.fromkeys(("ghc", "ghc-gmp", "ghc-libffi", "ghc-gmp-carried"), "sha256 " + p["GHC_SOURCE_SHA256"]))
 
 
