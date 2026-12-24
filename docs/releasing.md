@@ -1,6 +1,6 @@
 # Releasing
 
-How a maintainer turns a commit on `master` into a published release with its four archives. How the archives are
+How a maintainer turns a commit on `master` into a published release with its three archives. How the archives are
 built and checked is in [the packaging notes](../.github/scripts/release/README.md).
 
 Nothing is public until step 5, and until then every step can be repeated. After it the files of the release are
@@ -8,18 +8,15 @@ final: nothing is replaced or removed.
 
 ## Before
 
-The commit to release declares the new version everywhere. These places carry it: `himitsu-bako.cabal`,
-`nix/package.nix` (three times), `versionLine` in `src/HimitsuBako/Core/Error.hs`, `tests/Unit.hs`,
-`test/harness/hbh/expect.py`, `test/harness/hbh/catalogue/portonly.py`, `test/harness/allowances.json`,
-`test/class-i/packaging.sh`, `test/smoke/check.py`, `docs/smoke-checklist.md`, D10 in `docs/contract.md`, the badge in
-`README.md`, and the commands for installing by hand in `docs/installation.md`. `CHANGELOG.md` has a section with the
-version as its heading.
+The commit to release declares the new version everywhere. `version.py` lists the places, the documented commands and
+the changelog among them, and fails when one was forgotten or when the version before it still stands somewhere else.
+The release workflow runs it before it builds anything.
 
 ```bash
-git grep -nF "$(sed -n 's/^version: *//p' himitsu-bako.cabal)"
+python3 .github/scripts/release/version.py
 ```
 
-The pull request that brought the commit had a green run of the release workflow, which builds and verifies all four
+The pull request that brought the commit had a green run of the release workflow, which builds and verifies the three
 archives without a tag. The steps below run in a clone of the repository, on `master`, with `gh` signed in as someone
 who may write to it. All of them use these three values:
 
@@ -68,7 +65,7 @@ This starts the run and prints its number, which GitHub returns to `gh` (tried w
 check on the repository's Actions page whether the run has started; if it has, set `RUN` to the number at the end of its
 address. Do not take the number from `gh run list`: for some seconds the newest run there is still the one before.
 
-It takes about 45 minutes. The run finds the draft first, builds and verifies the four archives, attaches them with
+It takes about 45 minutes. The run finds the draft first, builds and verifies the three archives, attaches them with
 `SHA256SUMS`, downloads them again and compares. Wait for it:
 
 ```bash
@@ -84,7 +81,7 @@ gh release view "$TAG" -R "$REPO" --json isDraft,assets --jq '"draft: \(.isDraft
 python3 .github/scripts/release/release.py commit --repo "$REPO" --tag "$TAG"
 ```
 
-The draft holds exactly five files, the digests of the four archives are those in `SHA256SUMS`, and the tag still names
+The draft holds exactly four files, the digests of the three archives are those in `SHA256SUMS`, and the tag still names
 the commit. Keep `SHA256SUMS`.
 
 ## 5. Publish
@@ -99,7 +96,7 @@ gh release edit "$TAG" -R "$REPO" --draft=false
 gh workflow run release-binaries.yml -R "$REPO" --ref master -f release_tag="$TAG" -f action=verify-published
 ```
 
-On each of the four platforms this downloads the archive without credentials by the commands of
+On each of the three platforms this downloads the archive without credentials by the commands of
 [the installation guide](installation.md), checks and runs it, and installs it with mise, with a version and without.
 The checksums it prints are those kept in step 4.
 

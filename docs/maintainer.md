@@ -45,15 +45,17 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
   price is that the memory of a waiting command is not tidied: in the cleaner, copies of the secret stay in memory
   until its delay ends (they are never wiped in any case). The scenario `c2-no-collection-while-waiting` reads the
   option in the built program and fails without it. It cannot show that the option still prevents the fault with
-  another GHC. `test/harness/idle.py` measures that, by hand, when the pinned GHC changes: on macOS x86-64, for half
-  an hour or more. With one case in 1,000 signals, 20,000 signals without a case mean something and 1,000 do not. It
-  runs under the suite's own protection (class S): every clipboard tool it can reach is a substitute.
+  another GHC. `test/harness/idle.py` measures that, by hand, when the pinned GHC changes. While Intel Macs were
+  supported it was run there, for half an hour or more: with one case in 1,000 signals, 20,000 signals without a case
+  meant something. No platform is left on which "none" means as much. On Apple silicon the fault is too rare for that:
+  a case would show that it is back, and none shows little. The measurement runs under the suite's own protection
+  (class S): every clipboard tool it can reach is a substitute.
 - How the black-box suite treats the loss of a signal at the command's own end. In every reading, a caught signal lost
   there looks like one that a program dropped: the status, the output, the children and the kernel's record are the
   same. Only the rate differs. The exit sweeps (`lt-exit-sweep-*`) send each signal while the command is stopped, and
   only once its own end is all that remains: the final text is out and no child is left. Most calls are steered to the
   moment of the reset. Of the signals that were still caught there, a sweep may lose one in ten; it fails above that,
-  and when it met fewer than 25 of them. Measured on hosted runners without load, on all four platforms: the program
+  and when it met fewer than 25 of them. Measured on hosted runners without load, on the three platforms and on macOS on Intel: the program
   lost none of 1,692, the mutant `c2-default-before-final-wait` 1,325 of 1,798 (74 %). The mutant's single sweeps vary
   more than chance explains, from 50 % to 98 %. With 24 busy processes on 4 processors the program lost 1 of 1,231 at
   its own end, and 17 of 735 (2.3 %) when signals went to the running command in whatever state. Every such loss is

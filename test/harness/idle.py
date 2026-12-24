@@ -2,9 +2,10 @@
 
   python3 -I -B idle.py --rec R --python P --age-dir A --binary BIN --work DIR [--minutes 30] [--at-once 30]
 
-Run by hand, when the pinned GHC changes; no gate runs it. It means something on macOS x86-64, where the program
-without the option -I0 left about one signal in 1,000 without effect: "none" says little below 20,000 signals, which
-takes about half an hour on a hosted runner.
+Run by hand on macOS, when the pinned GHC changes; no gate runs it. On Intel Macs, which are not supported any more, the
+program without the option -I0 left about one signal in 1,000 without effect, and 20,000 signals without a case, half an
+hour on a hosted runner, meant something. On Apple silicon it was seen once: a case shows that the fault is back, and
+"none" says little however long it runs.
 
 Class S: every command gets an environment built from nothing and a throwaway store, and SAFE-4 is checked before it
 starts, so that no clipboard tool but the harness's substitutes can be reached. Commands are started in batches, one
