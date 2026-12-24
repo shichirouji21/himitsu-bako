@@ -53,6 +53,8 @@ class Bench:
         archive.read_tables()
         try:
             found, _, _ = P.check(archive, ref, built if evidence else None, searching=searching)
+        except Exception as e:  # a check that comes to an end reports nothing, whatever the reason
+            return self.note(name, False, "the check stopped: %s: %s" % (type(e).__name__, e), evidence and level or "archive only")
         finally:
             for module, what, kept in self.patched:
                 setattr(module, what, kept)
@@ -128,6 +130,19 @@ def both(archive, row, change):
 
 def row_of(archive, name):
     return next(x for x in archive.rows if x[0] == name)
+
+
+def repacked(data, change, *more):
+    """A tar archive again, readable as before, with what change(name, content) makes of its files, and with more members first."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(data)) as old, tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as new:
+        for name in more:
+            new.addfile(tarfile.TarInfo(name))
+        for m in old:
+            content = change(m.name, old.extractfile(m).read()) if m.isreg() else None
+            m.size = len(content or b"")
+            new.addfile(m, io.BytesIO(content) if content is not None else None)
+    return out.getvalue()
 
 
 def controls(b):
@@ -274,14 +289,8 @@ def controls(b):
     b.case("the program's source is missing", lambda a, r, e: a.files.pop(own), ["material"], ["himitsu-bako"])
     b.case("the program's source under another name", lambda a, r, e: a.files.update({"sources/himitsu-bako/anything.bin": a.files.pop(own)}), ["material", "unknown"], ["himitsu-bako", "sources/himitsu-bako/anything.bin"])
 
-    def beside(a, r, e):
-        out = io.BytesIO()
-        with tarfile.open(fileobj=io.BytesIO(a.files[own])) as old, tarfile.open(fileobj=out, mode="w:gz", compresslevel=1) as new:
-            new.addfile(tarfile.TarInfo("PLANTED"))
-            for m in old:
-                new.addfile(m, old.extractfile(m) if m.isreg() else None)
-        a.files[own] = out.getvalue()
-    b.case("a file beside the directory in a carried source", beside, ["material"], ["himitsu-bako"])
+    b.case("a carried source of the program with one file changed", lambda a, r, e: a.files.update({own: repacked(a.files[own], lambda n, x: x + b"planted" if n.endswith("/LICENSE") else x)}), ["material"], ["himitsu-bako"])
+    b.case("a file beside the directory in a carried source", lambda a, r, e: a.files.update({own: repacked(a.files[own], lambda n, x: x, "PLANTED")}), ["material"], ["himitsu-bako"])
     b.case("the program's source is no archive", lambda a, r, e: a.files.update({own: b"nothing"}), ["material"], ["himitsu-bako"])
     b.case("a commit of the scripts that the repository does not have", lambda a, r, e: (r.got.pop("scripts", None), replace(a, "scripts: commit " + a.commits["packaging scripts"], "scripts: commit " + "2" * 40, ("BUILD-INFO.txt",))),
            ["unauthentic"], ["himitsu-bako"], evidence=False)
@@ -455,7 +464,7 @@ def controls(b):
     def tampered_carried(a, r, e):
         r.got.pop("alpine:libsm", None), r.got.pop("recipe:libsm", None)
         for n in [n for n in a.files if n.startswith("sources/libsm/") and ".tar." in n]:
-            a.files[n] = flip(a.files[n])
+            a.files[n] = repacked(a.files[n], lambda name, x: x + b"planted" if name.endswith("/COPYING") else x)
     b.case("a carried source that Alpine's recipe does not authenticate", tampered_carried, ["unauthentic"], ["libsm"], evidence=False)
     b.case("a patch of Alpine's that is missing", lambda a, r, e: a.files.pop(next(n for n in sorted(a.files) if n.startswith("sources/musl/aports/") and n.endswith(".patch"))), ["material"], ["musl"], evidence=False)
     commit = b.ref.package("musl")[1].encode()
