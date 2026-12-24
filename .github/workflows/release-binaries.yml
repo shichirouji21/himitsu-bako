@@ -7,11 +7,11 @@
 #   commit. No tag is needed and nothing is uploaded to a release.
 # - Release: dispatched by hand from the default branch for an existing tag.
 #   Builds and verifies the tag's commit and, with "build-and-attach", attaches
-#   the four archives and SHA256SUMS to the tag's empty draft release. The
+#   the three archives and SHA256SUMS to the tag's empty draft release. The
 #   workflow never replaces or removes a file of a release and never publishes one.
 # - Verification: dispatched by hand with "verify-published" for a published
 #   release. Downloads its files as anybody would, checks and runs them on the
-#   four platforms, by hand and through mise. Nothing is built.
+#   three platforms, by hand and through mise. Nothing is built.
 #
 # The source commit is resolved once and checked in every job; the packaging
 # scripts come from the commit this run started on, so they can be newer than
@@ -152,7 +152,6 @@ jobs:
       matrix:
         include:
           - { runner: macos-15, target_os: macos, target_arch: arm64 }
-          - { runner: macos-15-intel, target_os: macos, target_arch: x64 }
           - { runner: ubuntu-24.04, target_os: linux, target_arch: x64 }
           - { runner: ubuntu-24.04-arm, target_os: linux, target_arch: arm64 }
     runs-on: ${{ matrix.runner }}
@@ -247,19 +246,19 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
-      - name: Check the four archives and write SHA256SUMS
+      - name: Check the three archives and write SHA256SUMS
         working-directory: dist
         run: |
           archives=()
-          for platform in linux-arm64 linux-x64 macos-arm64 macos-x64; do
+          for platform in linux-arm64 linux-x64 macos-arm64; do
             archives+=("himitsu-bako-$RELEASE_TAG-$platform.tar.gz")
           done
           # What each platform's job verified, by checksum, and nothing else.
           cat "${archives[@]/%/.sha256}" > SHA256SUMS
           rm -- *.sha256
           sha256sum --strict -c SHA256SUMS
-          [[ $(ls) == "$(printf '%s\n' SHA256SUMS "${archives[@]}" | sort)" ]] || { ls; echo "Not exactly the four archives"; exit 1; }
-          for platform in linux-arm64 linux-x64 macos-arm64 macos-x64; do
+          [[ $(ls) == "$(printf '%s\n' SHA256SUMS "${archives[@]}" | sort)" ]] || { ls; echo "Not exactly the three archives"; exit 1; }
+          for platform in linux-arm64 linux-x64 macos-arm64; do
             info=$(tar -xzOf "himitsu-bako-$RELEASE_TAG-$platform.tar.gz" ./licenses/BUILD-INFO.txt)
             [[ ${info%%$'\n'*} == "$CLI_NAME ${RELEASE_TAG#v} for $platform" ]] || { echo "$platform says: $info"; exit 1; }
           done
@@ -308,7 +307,6 @@ jobs:
       matrix:
         include:
           - { runner: macos-15, target_os: macos, target_arch: arm64 }
-          - { runner: macos-15-intel, target_os: macos, target_arch: x64 }
           - { runner: ubuntu-24.04, target_os: linux, target_arch: x64 }
           - { runner: ubuntu-24.04-arm, target_os: linux, target_arch: arm64 }
     runs-on: ${{ matrix.runner }}

@@ -6,6 +6,8 @@
       the id of the tag's draft release, if the archives may be attached to it
   python3 release.py attach  --repo OWNER/NAME --tag vX.Y.Z --id ID --commit SHA --bundle DIR
       attaches the bundle to that draft, downloads it again and compares
+  python3 release.py platform OS ARCH
+      nothing, or why a release has no archive for this platform
 
 The archives go only into an empty draft that nobody can see yet. A published or immutable release, and
 a draft that holds any file, whole or half uploaded, are refused before anything is written, with a list
@@ -25,7 +27,10 @@ import re
 import subprocess
 import sys
 
-PLATFORMS = ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64")
+# The platforms of a release. The workflow, the record of components and the documents repeat them; selftest.py
+# fails when a copy differs.
+PLATFORMS = ("linux-arm64", "linux-x64", "macos-arm64")
+RETIRED = {"macos-x64": "a release has no archive for macOS on Intel any more; 2.0.2 is the last release with an archive for it"}
 
 
 class Refused(Exception):
@@ -35,10 +40,17 @@ class Refused(Exception):
 # ---------------------------------------------------------------- calculations
 
 def expected_names(tag):
-    """The five files of a release: the four archives and their checksums."""
+    """The files of a release: an archive for each platform, and their checksums."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise Refused("not a release tag: %r" % tag)
     return ["himitsu-bako-%s-%s.tar.gz" % (tag, p) for p in PLATFORMS] + ["SHA256SUMS"]
+
+
+def refused_platform(platform):
+    """Why a release has no archive for a platform; None when it has one."""
+    if platform in PLATFORMS:
+        return None
+    return RETIRED.get(platform, "a release has no archive for %s, only for %s" % (platform, ", ".join(PLATFORMS)))
 
 
 def holdings(release):
@@ -149,6 +161,11 @@ def fill_and_compare(repo, tag, where, directory, digests):
 
 
 def main():
+    if sys.argv[1:2] == ["platform"] and len(sys.argv) == 4:
+        why = refused_platform("-".join(sys.argv[2:]))
+        if why:
+            print("release: refused: " + why, file=sys.stderr)
+        return 1 if why else 0
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=("commit", "draft", "attach"))
     ap.add_argument("--repo", required=True)

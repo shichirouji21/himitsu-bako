@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -204,7 +205,7 @@ def inner(objects, platforms, others="", library="libHSunix", platform="linux_x6
 
 
 control("a work inside a library that is linked", inner("Hash", "all", library="libHSrts") == [("work", "0")])
-control("the same on a platform that its entry names", inner("execvpe", "macos_x64 linux_x64") == [("work", "0")])
+control("the same on a platform that its entry names", inner("execvpe", "macos_arm64 linux_x64") == [("work", "0")])
 control("a work that is not linked here, and its entry says so", inner("Gone", "macos_arm64") == [])
 control("a work that counts where it is linked", inner("execvpe", "any") == [("work", "0")] and inner("Gone", "any") == [])
 refuses("an entry whose object is not linked", lambda: inner("Gone Lost", "all"),
@@ -332,8 +333,8 @@ def release(draft=True, immutable=False, assets=(), tag=TAG):
     return {"id": 7, "tag_name": tag, "draft": draft, "immutable": immutable, "assets": list(assets)}
 
 
-control("the five names of a release", NAMES == ["himitsu-bako-v1.2.3-%s.tar.gz" % p for p in
-        ("linux-arm64", "linux-x64", "macos-arm64", "macos-x64")] + ["SHA256SUMS"])
+control("the four names of a release", NAMES == ["himitsu-bako-v1.2.3-%s.tar.gz" % p for p in
+        ("linux-arm64", "linux-x64", "macos-arm64")] + ["SHA256SUMS"])
 control("an empty draft may be filled", R.require_fillable(release(), TAG)["id"] == 7)
 refuses("a draft with an unrelated file", lambda: R.require_fillable(release(assets=[asset("notes.txt")]), TAG), "is not empty")
 refuses("a published release", lambda: R.require_fillable(release(draft=False), TAG), "is published")
@@ -392,7 +393,7 @@ def attach(github, commit="c" * 40):
 
 github = GitHub()
 attach(github)
-control("an empty draft is filled with the five files", [a["name"] for a in github.assets] == NAMES)
+control("an empty draft is filled with the four files", [a["name"] for a in github.assets] == NAMES)
 github = GitHub(breaks_at=3)
 refuses("an upload that breaks off says what the draft holds", lambda: attach(github), "HTTP 502\nThe draft of v1.2.3 was being filled; "
         "it holds:\n  %s, %d bytes, uploaded" % (NAMES[0], len(NAMES[0])))
@@ -404,6 +405,53 @@ control("nothing was written to it", github.writes == 0)
 github = GitHub()
 refuses("a tag that points elsewhere", lambda: attach(github, commit="d" * 40), "the archives were built from ddd")
 control("nothing was written then either", github.writes == 0)
+
+# ---------------------------------------------------------------- the platforms of a release
+
+# release.py has the list. These are its copies: the record's, the matrices and loops of the workflow, and the table
+# of README.md beside this file.
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def platform_copies(workflow, notes):
+    """{where: the platforms named there} for every copy of the list, None where there is none."""
+    parts = re.split(r"^  (?=\w[\w-]*:$)", workflow, flags=re.M)
+    found = {}
+    for job in ("build", "verify"):
+        text = next((p for p in parts if p.startswith(job + ":")), "")
+        found["the matrix of " + job] = sorted("-".join(r) for r in re.findall(r"\{ runner: \S+, target_os: (\w+), target_arch: (\w+) \}", text)) or None
+    for n, loop in enumerate(re.findall(r"for platform in ([^;]*);", workflow), 1):
+        found["loop %d of the workflow" % n] = sorted(loop.split())
+    found["the table of the packaging notes"] = sorted(re.findall(r"^\| `himitsu-bako-vX\.Y\.Z-(\S+)\.tar\.gz` \|", notes, re.M)) or None
+    return found
+
+
+def differing(copies):
+    return ["%s: %s" % (where, " ".join(names or ["none"])) for where, names in copies.items() if names != sorted(R.PLATFORMS)]
+
+
+with open(os.path.join(HERE, "../../workflows/release-binaries.yml"), encoding="utf-8") as f:
+    WORKFLOW = f.read()
+with open(os.path.join(HERE, "README.md"), encoding="utf-8") as f:
+    NOTES = f.read()
+copies = dict(platform_copies(WORKFLOW, NOTES), **{"the record": sorted(p.replace("_", "-") for p in K.PLATFORMS)})
+control("the platforms are the same three everywhere", len(R.PLATFORMS) == 3 and len(copies) == 6 and not differing(copies), "; ".join(differing(copies)))
+control("no runner for macOS on Intel", "intel" not in WORKFLOW)
+for where, change in (("the matrix of verify", lambda w: w[:w.rindex("          - { runner")] + w[w.rindex("          - { runner"):].partition("\n")[2]),
+                      ("loop 2 of the workflow", lambda w: "linux-arm64 linux-x64;".join(w.rsplit(w.rsplit("for platform in ", 1)[1].partition(";")[0] + ";", 1)))):
+    got = differing(platform_copies(change(WORKFLOW), NOTES))
+    control("a platform missing in " + where, len(got) == 1 + len(differing(platform_copies(WORKFLOW, NOTES))) and any(g.startswith(where) for g in got), "; ".join(got))
+RETIRED = "2.0.2 is the last release with an archive for it"
+for script, args in (("package-release-asset.sh", ("source", "stage", "macos", "x64", "v1.2.3", "himitsu-bako")),
+                     ("verify-release-asset.sh", ("source", "unpacked", "macos", "x64", "v1.2.3", "himitsu-bako")),
+                     ("verify-mise-install.sh", ("installed", "macos", "x64", "v1.2.3", "himitsu-bako")),
+                     ("release/verify-installed.sh", ("root", "macos", "x64", "1.2.3", "work"))):
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("source", "unpacked", "installed", "root"):
+            os.mkdir(os.path.join(tmp, name))
+        p = subprocess.run(["bash", os.path.join(HERE, "..", script), *args], cwd=tmp, capture_output=True, text=True)
+        control("macOS on Intel is refused by " + script, p.returncode == 1 and RETIRED in p.stderr and sorted(os.listdir(tmp)) == ["installed", "root", "source", "unpacked"],
+                p.stderr.strip()[:160])
 
 # ---------------------------------------------------------------- the documented commands
 

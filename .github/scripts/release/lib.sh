@@ -184,6 +184,11 @@ inner_notices() {
   rm "$LICENCE_DIR/inner.tsv"
 }
 
+# release_platform OS ARCH: ends unless a release has an archive for this platform (release.py has the list).
+release_platform() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/release.py" platform "$1" "$2" || die "$1-$2 is not a platform of a release"
+}
+
 # The machine this runs on, in the archives' terms (macos_arm64, linux_x64, ...).
 host_platform() {
   local os arch

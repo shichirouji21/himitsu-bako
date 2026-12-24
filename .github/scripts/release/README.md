@@ -6,11 +6,12 @@ being installed. How a release is made with it, step by step, is in [`docs/relea
 | Archive | Runner | Program | Bundled tools |
 | --- | --- | --- | --- |
 | `himitsu-bako-vX.Y.Z-macos-arm64.tar.gz` | `macos-15` | links libraries of macOS only | age, age-keygen, fzf |
-| `himitsu-bako-vX.Y.Z-macos-x64.tar.gz` | `macos-15-intel` | links libraries of macOS only | age, age-keygen, fzf |
 | `himitsu-bako-vX.Y.Z-linux-arm64.tar.gz` | `ubuntu-24.04-arm` | static (musl) | age, age-keygen, fzf, wl-copy, wl-paste, xclip |
 | `himitsu-bako-vX.Y.Z-linux-x64.tar.gz` | `ubuntu-24.04` | static (musl) | age, age-keygen, fzf, wl-copy, wl-paste, xclip |
 
-`SHA256SUMS` covers the four. Each archive unpacks to:
+`SHA256SUMS` covers the three. 2.0.2 is the last release with an archive for macOS on Intel.
+
+Each archive unpacks to:
 
 ```text
 bin/himitsu-bako                      launcher: puts tools/ ahead of PATH, runs the program
@@ -25,13 +26,13 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, OBSERVED.tsv, C
   program needs only libraries that come with GHC, so it is built before any package index exists.
 - **Linux is static.** The program, xclip and wl-clipboard are linked against musl in an Alpine container named by
   digest. One archive per architecture then serves glibc and musl systems, and nothing of the build machine can
-  get in. Shared libraries in the archive would need one archive per C library, which the four names do not
+  get in. Shared libraries in the archive would need one archive per C library, which the names do not
   allow. A bundled loader does not work here: the clipboard cleaner is the program started again by the path that
   the system reports for it, and that would be the loader's. A static build from Nix leaves `/nix/store` paths in
   the X11 libraries.
 - **Two builds of one commit can differ on Linux x86-64.** There the linker gets two of GHC's libraries, bytestring and
   containers, now in one order and now in the other. The program has the same parts then, in other places, and
-  another checksum. On the other three platforms every build of one program gave the same bytes.
+  another checksum. On the other platforms every build of one program gave the same bytes.
 - **age and fzf are the upstream executables**, by checksum.
 - **A launcher sets PATH.** The program looks its tools up on PATH, as with the Nix package, whose wrapper does the
   same. The cleaner inherits it. PATH cannot express a directory with `:` in its name, so the launcher refuses to

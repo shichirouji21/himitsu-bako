@@ -44,10 +44,7 @@ tag=$5
 cli=$6
 
 [[ $cli == himitsu-bako ]] || die "this packaging is for himitsu-bako, not $cli"
-case "$target_os-$target_arch" in
-  macos-arm64 | macos-x64 | linux-arm64 | linux-x64) ;;
-  *) die "unsupported target $target_os-$target_arch" ;;
-esac
+release_platform "$target_os" "$target_arch"
 platform=${target_os}_${target_arch}
 [[ $(host_platform) == "$platform" ]] || die "native builds only: this machine is $(host_platform), the target $platform"
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "release tag $tag is not vMAJOR.MINOR.PATCH"

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # A current bash for the smoke checklist on macOS, whose own is 3.2. It is a tool of the tests and not
-# shipped. Built from the pinned source: on Intel, Homebrew would build it and two libraries from source as
-# well, from one server.
+# shipped. Built from the pinned source: it is the same one in every run, and no package server is asked for it.
 #
 #   test-bash.sh WORK_DIR      prints the path of the bash it built
 set -euo pipefail

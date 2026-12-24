@@ -9,7 +9,7 @@
 # WORK_DIR/evidence has what the tools themselves say: the compiler's report of itself (ghc-info.txt) and
 # Cabal's build plan of the executable (plan.json).
 #
-# PLATFORM is macos_arm64, macos_x64, linux_arm64 or linux_x64 and must be
+# PLATFORM is macos_arm64, linux_arm64 or linux_x64 and must be
 # the machine this runs on (Linux: inside the Alpine build container). On
 # Linux the executable is linked statically against musl.
 #

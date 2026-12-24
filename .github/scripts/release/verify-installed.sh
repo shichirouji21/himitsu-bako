@@ -16,6 +16,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
 os=$2 arch=$3 version=$4 work=$5
 shift 5
+release_platform "$os" "$arch"
 mkdir -p "$work"
 if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
   [[ ${CI:-} != true ]] || die "CI verifies the real clipboard, on hosted runners"
