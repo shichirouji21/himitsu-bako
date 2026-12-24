@@ -252,6 +252,10 @@ control("what a file says of itself: the first paragraph, and another comment wh
 control("the check of the notices agrees", P.says(got, SAYS, ["Somebody", "Terms"]) is None, str(P.says(got, SAYS, ["Somebody", "Terms"])))
 control("a statement with a word changed", "is not in it" in P.says(got.replace(b"Free", b"Fine"), SAYS, ["Somebody"]))
 control("a statement without the words that the record asks for", "it lacks" in P.says(b"Free.\n", SAYS, ["Somebody"]))
+OWN = "sources/build-scripts/release/components.toml"
+for name, files, wanted in (("is the one", {OWN: b"r"}, "the one that the archive carries"), ("is not the one", {OWN: b"s"}, "not the one that the archive carries"), ("is in no place of the archive", {}, "the archive carries none")):
+    got = P.judged_by(files, b"r")
+    control("a receipt says whether the record that judged %s" % name, got == {"sha256": hashlib.sha256(b"r").hexdigest(), "compared": wanted}, repr(got))
 control("a statement that is empty", P.says(b"\n", SAYS, ["Somebody"]) == "it is empty")
 
 # ---------------------------------------------------------------- marks of another origin

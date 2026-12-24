@@ -818,9 +818,16 @@ def read_evidence(directory, archive_file):
     return evidence
 
 
-def summary(platform, level, archive, program, found, receipt, search, told):
+def judged_by(files, used):
+    """Which record a check went by: its checksum, and whether it is the one in the archive (files: those of licenses/)."""
+    carried = files.get("sources/build-scripts/release/components.toml")
+    return {"sha256": sources.digest(used), "compared": "the archive carries none" if carried is None else "%sthe one that the archive carries" % ("" if carried == used else "not ")}
+
+
+def summary(platform, level, archive, program, by, found, receipt, search, told):
     """The readable receipt."""
     out = ["Notices of the archive for %s, checked against their sources" % platform, "", "Level: %s" % level] + (["Archive: %s, sha256 %s" % archive] if archive else []) + ["Program and scripts read from: %s" % program,
+           "Record of components: sha256 %(sha256)s, %(compared)s" % by,
            "Result: %d components, %d faults" % (len(receipt), len(found)), ""]
     for r in receipt:
         out.append("%-5s%s %s  [%s]  in %s, at %s" % (r["result"], r["component"], r["version"], r["licence"], ", ".join(r["inside"]), r["place"]))
@@ -866,11 +873,13 @@ def main():
     print("provenance: %s, %s: %d components, %d faults" % (a.platform, level, len(receipt), len(found)))
     if a.receipt:
         name, digest = evidence["archive"] if evidence else (None, None)
-        out = {"platform": a.platform, "level": level, "archive": name, "sha256": digest, "program": sources.digest(archive.executables[record.PROGRAM]), "program read from": a.program, "components": receipt, "search": search, "sources": ref.told, "faults": [f._asdict() for f in found]}
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "components.toml"), "rb") as f:
+            by = judged_by(archive.files, f.read())
+        out = {"platform": a.platform, "level": level, "archive": name, "sha256": digest, "program": sources.digest(archive.executables[record.PROGRAM]), "program read from": a.program, "record": by, "components": receipt, "search": search, "sources": ref.told, "faults": [f._asdict() for f in found]}
         with open(a.receipt + ".json", "w", encoding="utf-8") as f:
             json.dump(out, f, indent=1, ensure_ascii=False)
         with open(a.receipt + ".txt", "w", encoding="utf-8") as f:
-            f.write(summary(a.platform, level, evidence and evidence["archive"], a.program, found, receipt, search, ref.told))
+            f.write(summary(a.platform, level, evidence and evidence["archive"], a.program, by, found, receipt, search, ref.told))
     return 1 if found else 0
 
 

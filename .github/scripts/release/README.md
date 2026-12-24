@@ -63,7 +63,9 @@ it is an engineering reading of the licences, not legal advice.
 3. **Notices of single files.** A licence file stands for its project and does not name every holder in its files. For GHC's
    libraries, the upstream executables and their modules, and every project whose source is in the archive,
    `NOTICES-IN-SOURCE.txt` beside the licence has the lines that name a holder, each with a file that has it, and the terms beside
-   them. This is an extract by search and does not claim to be complete; the source is the authority.
+   them. This is an extract by search and does not claim to be complete; the source is the authority. The check asks that each
+   holder's line stands somewhere in the extract and that a cited file has it. It does not ask that every file with the same line
+   is cited.
 4. **Materials.** The archive has the source of every project inside xclip, wl-copy and wl-paste, which are under the GPL. The
    compiler's runtime library is covered by its exception. It has GMP's source (LGPL), and what linking the program with
    another GMP needs besides: the program's own source and every script that the build of an archive reads. `NOTICE.md` names the
@@ -137,6 +139,9 @@ The build job runs both and keeps their receipts (`notice-receipts-*`) and the e
 ```bash
 python3 .github/scripts/release/provenance.py --root UNPACKED --platform linux_x64 --work WORK_DIR --receipt RECEIPT
 ```
+
+A receipt names the record that the check went by and says whether the archive carries the same one. A newer record may judge an
+older archive.
 
 A fault is never repaired by changing the record or a pin to what the archive has: the source is read again first.
 
