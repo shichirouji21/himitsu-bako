@@ -47,7 +47,7 @@ Version 2.0.2 is the last one with an archive for Intel Macs; see [installation 
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-Every release has an archive for each platform above; to install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
+mise 2026.1.9 or later is needed; an older one fails to extract the archive. This release has an archive for each platform above; to install one by hand, see [installation details](docs/installation.md#release-archive-by-hand).
 
 ### Declarative (Nix)
 

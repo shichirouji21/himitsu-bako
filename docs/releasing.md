@@ -80,12 +80,15 @@ This starts the run and prints its number, which GitHub returns to `gh` (tried w
 check on the repository's Actions page whether the run has started; if it has, write the number at the end of its address into
 the file `run` in `KEEP` and start with the first block of this page again. Do not take the number from `gh run list`: for some seconds the newest run there is still the one before.
 
-It takes about 45 minutes. The run finds the draft first, builds and verifies the three archives, attaches them with
+It takes 30 to 45 minutes. The run finds the draft first, builds and verifies the three archives, attaches them with
 `SHA256SUMS`, downloads them again and compares. Wait for it:
 
 ```bash
 gh run watch "${RUN:?no run}" -R "$REPO" --exit-status
 ```
+
+If the watching breaks off, for example with a network error, start it again; the run goes on without it. What counts is the result
+that GitHub shows for the run, not how the watching ended.
 
 ## 4. Compare what was built with what was tested
 

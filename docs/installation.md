@@ -10,7 +10,11 @@ Detailed installation, build, and runtime requirements for Himitsu Bako.
 mise use -g github:shichirouji21/himitsu-bako
 ```
 
-Every release has an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`. By default mise offers a release only 24 hours after its publication (seen with mise 2026.12.14). To have it at once, or to stay on it, name the version:
+This release has an archive for each supported platform; mise picks the one for your machine and puts `himitsu-bako` on your `PATH`.
+
+You need mise 2026.1.9 or later. An older one downloads the archive, stops with `failed to extract tar` and installs nothing: it misreads paths that begin with `./`, as those in the archives do. This holds for every release that has archives. It was tried on Apple silicon with 15 versions of mise from 2025.10.0 to 2026.12.15, and on Linux x86-64 with 2026.1.8, which fails, and 2026.1.9, which works. On Linux ARM64 only 2026.12.16 was tried, and it works.
+
+By default mise offers a release only 24 hours after its publication (seen with mise 2026.12.14). To have it at once, or to stay on it, name the version:
 
 ```bash
 mise use -g github:shichirouji21/himitsu-bako@2.0.3
@@ -44,6 +48,8 @@ mkdir -p ~/.local/bin
 ln -sf ~/.local/opt/himitsu-bako-2.0.3/bin/himitsu-bako ~/.local/bin/himitsu-bako
 ```
 
+Leave this out on a machine without an archive. On an Intel Mac, for example, the link would point to nothing and replace the one to an installed 2.0.2.
+
 ### What a release archive holds
 
 The archives bring the program, `age`, `age-keygen` and `fzf`, and on Linux also `wl-copy`, `wl-paste` and `xclip`, so nothing else has to be installed. As with the Nix package, a launcher puts these tools ahead of your own `PATH`. Licence texts, and the source where a licence asks for it, are in `licenses/`.
@@ -62,7 +68,14 @@ The archives bring the program, `age`, `age-keygen` and `fzf`, and on Linux also
 
 Intel Macs are not supported from version 2.0.3 on: there is no archive for them, and the flake has no package for `x86_64-darwin`. Version 2.0.2 is the last release with an archive for Intel Macs. It stays on its [release page](https://github.com/shichirouji21/himitsu-bako/releases/tag/v2.0.2) as it is and gets no corrections. Some licence notices in the archives of 2.0.2 are wrong: for most of the Haskell libraries they give the text of the compiler's licence. The stores of 2.0.2 and later versions are the same.
 
-With mise, name version 2.0.2 on an Intel Mac, also before `mise upgrade`: `mise use -g github:shichirouji21/himitsu-bako@2.0.2`. Without a version, mise from 2026.1.3 on finds no archive of a later release for the machine and says so; an older mise takes the one for Apple silicon, which an Intel Mac cannot run.
+With mise, name version 2.0.2 on an Intel Mac, also before `mise upgrade`: `mise use -g github:shichirouji21/himitsu-bako@2.0.2`. This was tried on an Intel Mac with macOS 15 and mise 2026.12.16.
+
+Without a version, or with a later one, mise ends with an error on an Intel Mac and installs nothing. No version of mise installs the archive for Apple silicon there:
+
+- From 2026.1.3 on, mise refuses with `No matching asset found for platform macos-x64`. This was seen on an Intel Mac with 2026.12.16; that it began with 2026.1.3 is read from mise's source.
+- An older mise chooses the archive for Apple silicon and cannot extract it. This was seen on an Intel Mac with 2026.1.2.
+
+By mise's source, an upgrade that fails in this way leaves an installed 2.0.2 in place on the Intel Mac. That was not tried.
 
 ### Nix
 
