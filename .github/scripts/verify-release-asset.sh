@@ -36,7 +36,7 @@ version=${tag#v}
 release_platform "$target_os" "$target_arch"
 platform=${target_os}_${target_arch}
 [[ $(host_platform) == "$platform" ]] || die "verify on the target itself: this machine is $(host_platform)"
-python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' || die "python3 3.10 or later is needed"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' || die "python3 3.11 or later is needed"
 
 work=${VERIFY_WORK_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hb-verify-$platform}
 rm -rf "$work"
