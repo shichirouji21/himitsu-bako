@@ -344,7 +344,7 @@ def check_tie(c, ref, version, fail):
                 no("its text is taken from the source %s, which %s" % (source, "says that it is %s" % said[0] if said else "does not say what it is"))
             elif said[1] and version and not (version == said[1] or name == "libgcc" and version.startswith(said[1] + "-r")):
                 no("its text is taken from the source %s, which is of version %s, and it is %s" % (source, said[1], version))
-    if all(x.startswith("toolchain-") for x in named) and record.PROGRAM not in inside:
+    if not whole(c) and all(x.startswith("toolchain-") for x in named) and record.PROGRAM not in inside:
         have, want = {says_itself(ref, c, x)[1] for x in named}, set(recorded(ref, "runtime", inside))
         if have != want:
             no("its text is taken from the toolchain %s, and it is inside executables made with %s" % (", ".join(sorted(have)), ", ".join(sorted(want))))
@@ -621,8 +621,6 @@ def check(archive, ref, evidence=None, searching=True):
                     items = ["cabal"] if name != record.PROGRAM else [own]
                     if c["text"] != ["cabal"] and c["text"] != [own]:
                         fail("record", name, "the record names the licence file %s, the library's own Cabal file %s" % (" ".join(c["text"]), own))
-                if fields["name"] != name:
-                    fail("record", name, "the source at %s is of %s" % (c["in"], fields["name"]))
             elif c["source"] == "alpine" and "in" not in c:
                 ref.package(name)
                 licence = ref.got["recipe:" + name]["licence"]

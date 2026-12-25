@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -266,6 +267,10 @@ LIBRARY = {"VERSION": b"9.10.3\n", "l/q.cabal": b"name: q\nversion: @ProjectVers
 control("a library's own Cabal file", P.cabal_file(LIBRARY, "l") == {"name": "q", "version": "9.1003.0", "license": "BSD2", "license-file": "COPYING"}, repr(P.cabal_file(LIBRARY, "l")))
 refuses("a Cabal file whose licence file stands on the next line", lambda: P.cabal_file(dict(LIBRARY, **{"l/q.cabal": b"name: q\nversion: 1\nlicense: BSD2\nlicense-file:\n  COPYING\n"}), "l"), "stands on another line")
 refuses("a library with two Cabal files", lambda: P.cabal_file(dict(LIBRARY, **{"l/r.cabal": b""}), "l"), "2 Cabal files")
+TWO = {"one": {"LICENSE": b"Terms.\n", "PATENTS": b"A grant.\n"}, "two": {"LICENSE": b"Terms.\n", "PATENTS": b"Another grant.\n"}}
+BOTH = types.SimpleNamespace(record={}, told={}, files=TWO.__getitem__)
+control("a text that two sources have alike", P.text_of(BOTH, {"name": "q", "source": ["one", "two"]}, "LICENSE", "x")[0][:2] == ("LICENSE", b"Terms.\n"))
+refuses("a text that differs between two sources", lambda: P.text_of(BOTH, {"name": "q", "source": ["one", "two"]}, "PATENTS", "x"), "is not the same in one and two")
 
 
 
