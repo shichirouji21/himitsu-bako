@@ -141,7 +141,10 @@ class Reference:
             told[name] = shelf.identity[name]
         elif name.startswith("module:"):
             _, exe, module = name.split(":")
-            module = next(m for m in self.archive.upstream(exe)["modules"] if readers.bare(m[0]) == module)
+            of = {readers.bare(m[0]): m for m in self.archive.upstream(exe)["modules"]}
+            if module not in of:
+                raise ValueError("%s records no module %s" % (exe, module))
+            module = of[module]
             files, told[name] = shelf.recorded("module", None, module), module[2]
         elif name in ("own", "scripts"):
             commit = self.archive.commits.get({"own": "source", "scripts": "packaging scripts"}[name], "")

@@ -291,6 +291,7 @@ def controls(b):
 
     b.case("record and archive agree that age-keygen lacks a work that it has", lambda a, r, e: only_in(a, r, "fiat-crypto", "age"), ["work"], ["fiat-crypto"], evidence=False)
     b.case("record and archive agree that age-keygen has a work that it lacks", lambda a, r, e: only_in(a, r, "ecgfp5", "age", "age-keygen"), ["work"], ["ecgfp5"], evidence=False)
+    b.case("record and archive agree that a module of fzf is in age", lambda a, r, e: only_in(a, r, "rivo/uniseg", "age"), ["module", "source"], ["rivo/uniseg"], evidence=False)
     b.case("record and archive agree that age-keygen is not built from age", lambda a, r, e: only_in(a, r, "age", "age"), ["module"], ["age"], evidence=False)
     b.case("record and archive agree that age has a library that is linked into the program", lambda a, r, e: only_in(a, r, "bytestring", record.PROGRAM, "age"), ["record"], ["bytestring"], evidence=False)
     if b.linux:
