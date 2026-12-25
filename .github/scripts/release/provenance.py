@@ -271,9 +271,12 @@ NAMED = {
 # The source of a component that the table of sources has under another name.
 OWN_SOURCE = {"gmp": "ghc-gmp", "libffi-ghc": "ghc-libffi"}
 CALLED = {"ghc-gmp": "GNU MP", "ghc-libffi": "libffi"}
+# In which executables each kind of evidence can show something. The others are read from the linkers' maps, which only what is
+# built here has.
+SEEN_IN = {**dict.fromkeys(("module", "toolchain", "project", "file", "package"), record.UPSTREAM), "program": (record.PROGRAM,)}
+# What is built here, and from which component's own code.
+MADE_FROM = {record.PROGRAM: record.PROGRAM, "xclip": "xclip", "wl-copy": "wl-clipboard", "wl-paste": "wl-clipboard"}
 LICENCE_FILE = re.compile(r"(?i)^(un)?licen[cs]e|^copying|^copyright|^notice|^patents|\.licen[cs]e(\.txt)?$")
-# Of the tools with which libffi is built; nothing of them is in the library.
-OF_THE_BUILD = {"LICENSE-BUILDTOOLS"}
 
 
 def whole(c):
@@ -320,6 +323,12 @@ def check_tie(c, ref, version, fail):
     no = lambda what: fail("record", name, what)  # noqa: E731
     named = {c["source"]} if isinstance(c["source"], str) else set(c["source"])
     named |= {x.partition(":")[0] for x in c["text"] if ":" in x and x.partition(":")[0] in ref.record}
+    kinds = {x.partition(":")[0] for x in c["shown_by"]}
+    unseen = [e for e in inside if not any(e in SEEN_IN.get(k, (record.PROGRAM, *record.LINUX_TOOLS)) for k in kinds)]
+    if unseen:
+        no("it is said to be inside %s, and what shows it (%s) shows nothing there" % (", ".join(unseen), ", ".join(sorted(kinds))))
+    for exe in [e for e, n in MADE_FROM.items() if n == name and e not in inside]:
+        no("%s is built from it, and the record does not say so" % exe)
     tools = set(inside) & set(record.LINUX_TOOLS)
     if tools and name != "libgcc" and "source" not in c["asks"].split():
         no("it is inside %s, which is under the GPL, and the record does not ask for its source" % ", ".join(sorted(tools)))
@@ -351,7 +360,7 @@ def check_tie(c, ref, version, fail):
     if whole(c) and name != "libgcc" and not c["place"].startswith("haskell/") and name != record.PROGRAM:
         top = {n for n in ref.files(source_key(c, c["source"], inside[0])) if "/" not in n and LICENCE_FILE.search(n)}
         taken = {n for item in c["text"] for part in item.split("+") for n in (fnmatch.filter(top, part) if "*" in part else [part])}
-        lost, other = sorted(top - taken - OF_THE_BUILD), sorted(n for n in taken - top if not n.startswith(".github/"))
+        lost, other = sorted(top - taken), sorted(n for n in taken - top if not n.startswith(".github/"))
         if lost or other:
             no("the licence files at the top of its source are %s, and the record takes %s" % (", ".join(sorted(top)), ", ".join(sorted(taken))))
     if name == "libgcc" and {os.path.basename(ref.record[x].get("url", "")) for x in named} != {"COPYING.RUNTIME", "COPYING3"}:
@@ -583,8 +592,8 @@ def check(archive, ref, evidence=None, searching=True):
         except (ValueError, KeyError) as e:
             trouble(fail, exe, e)
             continue
-        has = {readers.bare(m[0]) for m in r["modules"]} | {"runtime"}
-        named = {c["name"] for c in here if exe in c["inside"] and {"module", "toolchain"} & set(c["shown_by"])}
+        has = {readers.bare(m[0]) for m in r["modules"]} | {"runtime", r["project"][0].rpartition("/")[2]}
+        named = {c["name"] for c in here if exe in c["inside"] and {"module", "toolchain", "project"} & set(c["shown_by"])}
         for c in sorted(has - named):
             fail("module", c, "%s records it, and no entry has it" % exe)
         for c in sorted(named - has):
@@ -681,11 +690,11 @@ def check(archive, ref, evidence=None, searching=True):
     # ------------------------------------------------ works inside the upstream executables, both ways
     for c in ref.entries:
         shown = [s.partition(":")[::2] for s in c["shown_by"] if s.startswith(("file:", "package:"))]
-        for exe in c["inside"] if shown else ():
-            hits = [p for kind, p in shown if p in tables[exe][kind == "file"]]
-            if hits and c not in here:
-                fail("work", c["name"], "%s has %s inside, and the entry does not name %s" % (exe, hits[0], platform))
-            if not hits and c in here:
+        for exe in record.UPSTREAM if shown else ():
+            hits, named = [p for kind, p in shown if p in tables[exe][kind == "file"]], c in here and exe in c["inside"]
+            if hits and not named:
+                fail("work", c["name"], "%s has %s inside, and the entry does not name it on %s" % (exe, hits[0], platform))
+            if named and not hits:
                 fail("work", c["name"], "the entry says that %s has it, and its table names none of %s" % (exe, ", ".join(p for _, p in shown)))
     for pin, value in sorted(archive.reviewed.items()):
         if ref.pins.get(pin) != value:
@@ -1094,10 +1103,13 @@ def check_evidence(archive, ref, here, versions, evidence, fail):
             if member:
                 linked.add("object:%s:%s" % (readers.library_name(path), readers.object_name(member)))
         for c in ref.entries:
-            if exe not in c["inside"]:
-                continue
             marks_of = ["apk:" + c["name"] if s == "apk" else "built:" + c["name"] if s == "built" else s for s in c["shown_by"]]
             own = [s for s in marks_of if s in shown or s in linked or s.startswith("symbol:") and s.split(":", 2)[2] in symbols]
+            if exe not in c["inside"]:
+                # Libraries, packages and descriptions are asked for below, by what is linked.
+                for s in [s for s in own if s.startswith(("object:", "symbol:"))][:1]:
+                    fail("linked", c["name"], "%s is linked into %s, and the entry does not name it" % (s, exe))
+                continue
             held[(c["name"], c["version"])] |= set(own)
             if s_program(c, exe):
                 continue
@@ -1113,7 +1125,6 @@ def check_evidence(archive, ref, here, versions, evidence, fail):
         for s in sorted(shown - known):
             fail("linked", s.partition(":")[2], "%s of %s is linked or generated, and no entry has it" % (s, exe))
 
-
     for c in here:
         for s in c["shown_by"]:
             if s.startswith(("library:", "object:", "symbol:", "description:")) and s not in held[(c["name"], c["version"])]:
@@ -1121,8 +1132,8 @@ def check_evidence(archive, ref, here, versions, evidence, fail):
 
 
 def s_program(component, exe):
-    """Whether an entry rests on something else than the linker's map of this executable."""
-    return all(s.startswith("program:") for s in component["shown_by"]) or exe in ("wl-copy", "wl-paste") and component["name"] == "wl-clipboard" or exe == component["name"] == "xclip"
+    """Whether an entry rests on something else than the linker's map of this executable: it is the executable's own code."""
+    return all(s.startswith("program:") for s in component["shown_by"]) or MADE_FROM.get(exe) == component["name"]
 
 
 # ---------------------------------------------------------------- known content, and the command

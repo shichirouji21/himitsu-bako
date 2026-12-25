@@ -478,11 +478,12 @@ inside = ["himitsu-bako"]
 platforms = ["linux_arm64", "linux_x64"]
 shown_by = ["library:libCffi"]
 source = "ghc-libffi"
-text = ["LICENSE"]
+text = ["LICENSE", "LICENSE-BUILDTOOLS"]
 licence = "MIT"
 place = "libffi-ghc"
 asks = "notice"
 extract = true
+why = "LICENSE-BUILDTOOLS is, as it says itself, for tools and tests that lie in the source of libffi. Nothing of them is in the library."
 
 # ---------------------------------------------------------------- works of others inside GHC's libraries
 
@@ -1092,6 +1093,7 @@ family = "alpine"
 name = "libffi"
 inside = ["wl-copy", "wl-paste"]
 text = ["LICENSE", "LICENSE-BUILDTOOLS"]
+why = "LICENSE-BUILDTOOLS is, as it says itself, for tools and tests that lie in the source of libffi. Nothing of them is in the library."
 
 [[component]]
 family = "alpine"

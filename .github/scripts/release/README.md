@@ -37,6 +37,9 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, COMPONENTS.tsv,
 - **A launcher sets PATH.** The program looks its tools up on PATH, as with the Nix package, whose wrapper does the
   same. The cleaner inherits it. PATH cannot express a directory with `:` in its name, so the launcher refuses to
   run from one. macOS brings `pbcopy` and `pbpaste`; on Linux the bundled `wl-copy` runs the system's `cat`.
+- **Every path in an archive begins with `./`.** That is why mise needs to be 2026.1.9 or later, and it is also what stops
+  a mise before 2026.1.3 from installing the archive for Apple silicon on an Intel Mac: it chooses that archive there and
+  cannot extract it.
 
 The macOS executables are built for macOS 12, which is age's own minimum, and that minimum is checked in each file;
 they are run on macOS 15. They are signed ad hoc and not notarized. The Linux archives are run on Ubuntu 24.04 and,
@@ -128,12 +131,13 @@ the archives of all platforms.
 - **Archive only** needs the archive and the network. The check works out from the authenticated sources what `licenses/` must
   hold, and compares the whole in both directions: each text, chosen by the project's own metadata where it has some; every
   line of `COMPONENTS.tsv` and `OBSERVED.tsv`; `NOTICE.md` and `BUILD-INFO.txt` word for word; the head, the holders and the
-  quotations of each extract; the sources and scripts that are carried, by name and content. Versions, and
-  licence names where the metadata has one, are those that the sources, Alpine's recipes and the upstream executables state
-  themselves, and these executables are upstream's. Nothing is there that no entry explains.
+  quotations of each extract; the sources and scripts that are carried, by name and content. Versions, and licence names where
+  the metadata has one, are those that the sources, Alpine's recipes and the upstream executables state themselves, and these
+  executables are upstream's. Nothing is there that no entry explains.
 
-  This level cannot tell whether the executable `himitsu-bako` and the Linux tools were built from the sources beside them. A
-  component that neither the archive nor the record names it finds only when an upstream executable records it.
+  This level cannot tell whether the executable `himitsu-bako` and the Linux tools were built from the sources beside them,
+  nor in which of these executables a linked library or work lies. A component that neither the archive nor the record names
+  it finds only when an upstream executable records it.
 - **With build evidence** adds what the tools of the build and the job wrote: the libraries and objects in the linkers' maps,
   the build plan with its versions and the generators' log are those of the entries, in both directions; the compiler is built
   from the source release that the texts come from; Alpine's versions and commits and the list of the container's packages are
@@ -148,14 +152,19 @@ Everything that an archive says under `licenses/`, and every choice that the rec
   these the record's version, its source, the number by which it calls that source, the files that it takes as the licence,
   and whether there is an extract are compared with what the component or its source says. A Cabal file names its licence
   file; elsewhere every licence file at the top of the source has to be among the texts, and nothing else. What several
-  upstream executables record of one component has to be alike. That a tool under the GPL needs the source of everything
-  inside it, and GMP what linking it again needs, is compared too.
+  upstream executables record of one component has to be alike. In which executables a component or work is, is compared in
+  both directions: with what age, age-keygen and fzf record and with their tables of functions, and for what is linked here,
+  with the evidence, with the linkers' maps. An executable that has it and is not named is a fault, and so is one that is
+  named and shows nothing of it. That a tool under the GPL needs the source of everything inside it, and GMP what linking it
+  again needs, is compared too.
 - **The record's reviewed word**, where nothing else says it. For a work inside another component: its name, `source`, `text`
   and `licence`. For any component whose own metadata names no licence: `licence`. For a source that does not state its
-  version, as a single file from a repository: `what`, the words that name it; the checksum beside them is checked.
-  Everywhere: `place`, `asks` beyond the two rules above, `why`, `notice` and `elsewhere`. Besides the entries: `excluded`,
-  `dismissed`, `reviewed`, `rests_on_reading`, `own_objects`, `build_scripts` (the self-test looks whether a listed script uses
-  one that is not listed), and the words of `NOTICE.md` and of an extract's head but for what is filled in. The terms of GCC's library come from GCC's repository on its mirror, by checksum, with the version in the address.
+  version, as a single file from a repository: `what`, the words that name it; the checksum beside them is checked. Without
+  the evidence: in which of `himitsu-bako`, `xclip`, `wl-copy` and `wl-paste` something linked is (`inside`). Everywhere:
+  `place`, `asks` beyond the two rules above, `why`, `notice` and `elsewhere`. Besides the entries: `excluded`, `dismissed`,
+  `reviewed`, `rests_on_reading`, `own_objects`, `build_scripts` (the self-test looks whether a listed script uses one that is
+  not listed), and the words of `NOTICE.md` and of an extract's head but for what is filled in. The terms of GCC's library
+  come from GCC's repository on its mirror, by checksum, with the version in the address.
 - **The archive's own word**, because nothing else says it: the number of Alpine's build of gcc without the evidence, and the
   run that built it. Without the evidence also the commits of the program and of the scripts, whether a tag or a candidate was
   built, the commit of each Alpine package's recipe, and what the list of the container's packages has.

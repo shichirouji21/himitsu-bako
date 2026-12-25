@@ -162,6 +162,16 @@ def agree(archive, ref, name, **change):
     both(archive, old, lambda f: [f[0], f[1], c["licence"], origin + (". " + c["why"] if c.get("why") else ""), f[4]])
 
 
+def only_in(archive, ref, name, *executables):
+    """The record names other executables for a component, and the archive's table follows it."""
+    c = next(c for c in ref.entries if c["name"] == name and archive.platform in record.platforms(c))
+    lines = archive.files["OBSERVED.tsv"].decode().splitlines(True)
+    mine = [x for x in lines if x.split("\t")[1] == name and x.split("\t")[0] in c["inside"]]
+    assert len(mine) == len(c["inside"]) and set(executables) != set(c["inside"]), (name, mine)
+    c["inside"] = list(executables)
+    archive.files["OBSERVED.tsv"] = "".join(sorted([x for x in lines if x not in mine] + ["\t".join([e, *mine[0].split("\t")[1:]]) for e in executables])).encode()
+
+
 def repacked(data, change, *more):
     """A tar archive again, readable as before, with what change(name, content) makes of its files, and with more members first."""
     out = io.BytesIO()
@@ -278,6 +288,15 @@ def controls(b):
 
     b.case("record and archive agree on no more than a notice for GMP", agreed_on("gmp", asks="source"), ["record"], ["gmp"], evidence=False)
     b.case("record and archive agree on a file of another module for a work in one", agreed_on("blowfish", **{"in": "x/sys", "text": ["LICENSE"]}), ["record"], ["blowfish"], evidence=False)
+
+    b.case("record and archive agree that age-keygen lacks a work that it has", lambda a, r, e: only_in(a, r, "fiat-crypto", "age"), ["work"], ["fiat-crypto"], evidence=False)
+    b.case("record and archive agree that age-keygen has a work that it lacks", lambda a, r, e: only_in(a, r, "ecgfp5", "age", "age-keygen"), ["work"], ["ecgfp5"], evidence=False)
+    b.case("record and archive agree that age-keygen is not built from age", lambda a, r, e: only_in(a, r, "age", "age"), ["module"], ["age"], evidence=False)
+    b.case("record and archive agree that age has a library that is linked into the program", lambda a, r, e: only_in(a, r, "bytestring", record.PROGRAM, "age"), ["record"], ["bytestring"], evidence=False)
+    if b.linux:
+        b.case("record and archive agree that wl-paste is not built from wl-clipboard", lambda a, r, e: only_in(a, r, "wl-clipboard", "wl-copy"), ["record"], ["wl-clipboard"], evidence=False)
+    if b.a.platform == "linux_arm64":
+        b.case("record and archive agree that wl-paste lacks a work that is linked into it", lambda a, r, e: only_in(a, r, "dlmalloc", "wl-copy"), ["linked"], ["dlmalloc"])
 
     def called(name, old, new):
         def plant(a, r, e):
