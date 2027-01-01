@@ -19,6 +19,7 @@ import types
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import checks as H  # noqa: E402
 import components as C  # noqa: E402
 import documented as D  # noqa: E402
 import e2e as E  # noqa: E402
@@ -737,6 +738,21 @@ for backend in ("macos", "x11", "wayland"):
                                                     dict(HOSTED, RUNNER_ENVIRONMENT="self-hosted"))), str(E.refusal(backend, {})))
     control("and used on a hosted runner", E.refusal(backend, HOSTED) is None)
 control("the stand-in is accepted anywhere", E.refusal("substitute", {}) is None and E.refusal("substitute", HOSTED) is None)
+
+# ---------------------------------------------------------------- the native part of the program
+
+NATIVE, LINKED = ["hb-1/cbits/enclave.m", "hb-1/app/Main.hs"], b"\0/System/Library/Frameworks/LocalAuthentication.framework/Versions/A/LocalAuthentication\0"
+for name, platform, program, source, fault in (
+        ("linked on macOS", "macos", LINKED, NATIVE, None),
+        ("a version without one", "macos", b"", ["hb-1/app/Main.hs"], None),
+        ("no trace on Linux", "linux", b"", NATIVE, None),
+        ("left out on macOS", "macos", b"", NATIVE, "is not linked"),
+        ("linked, and not in the source", "macos", LINKED, [], "LocalAuthentication is linked"),
+        ("its function on Linux", "linux", b"hb_enclave_unwrap", NATIVE, "a function of the native part"),
+        ("the stand-in on macOS", "macos", LINKED + H.STAND_IN, NATIVE, "the stand-in of a test build"),
+        ("the stand-in on Linux", "linux", H.STAND_IN, NATIVE, "the stand-in of a test build")):
+    found = H.native_part(platform, program, source)
+    control("native part: " + name, found == [] if fault is None else len(found) == 1 and fault in found[0], "; ".join(found))
 
 print("selftest: %d failed" % len(failed))
 sys.exit(1 if failed else 0)

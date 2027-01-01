@@ -20,6 +20,11 @@ Backends (the clipboard the program meets):
 Every backend but the last is refused unless this runs on a hosted runner of GitHub Actions, a machine that
 is thrown away afterwards: on any other machine a mistake here could reach somebody's clipboard.
 
+On macOS a program with the native part makes protected identities. Nobody can answer macOS's own question on a hosted
+machine, so none is asked here: the test shows that a first save is refused without a terminal, and ends at the
+unanswered question about the backup, each before a key is made; then it goes on with a store whose identity.txt
+the bundled age-keygen made, as an older version would have.
+
 The workflows: first save (identity created, ciphertext checked with the bundled age), more saves with a
 non-ASCII value, reveal by name, reveal through the bundled fzf on a pseudo-terminal, the detached
 cleaner (its process, its environment, the clear within the bound, a changed clipboard kept), rename
@@ -354,6 +359,8 @@ class Run:
         ok = rc == 0 and ('Saved "%s".' % name) in text
         if first:
             ok = ok and "Creating local age identity at " in text
+        elif os.listdir(os.path.join(self.store, "secrets")) == []:
+            ok = False
         return check(ok, "save %s%s" % (name, " (PATH unset)" if not path else ""), repr((rc, text.strip()[-200:])))
 
     def reveal(self, name, timeout=0, path=True):
@@ -363,6 +370,19 @@ class Run:
                      "reveal %s by name%s: the clipboard holds its value" % (name, " (PATH unset)" if not path else ""),
                      repr((rc, (out + err).strip()[-200:], got[:60])))
 
+    def refused_first_saves(self, ident):
+        """A new store on macOS, up to the question that nobody answers; then an identity.txt as older versions make it."""
+        def nothing_made(what, rc, text, words):
+            left = sorted(n for n in os.listdir(self.store) if n != "secrets") + os.listdir(os.path.join(self.store, "secrets"))
+            check(rc == 1 and words in text and not left, what, repr((rc, text.strip()[-200:], left)))
+        self.clip.set(self.values["alpha"])
+        rc, out, err = self.hb(["-s"], stdin=b"skip\nalpha\n")
+        nothing_made("a first save without a terminal is refused, whatever the pipe holds", rc, out + err, "this needs a terminal")
+        code, text, pending = self.hb_pty(["-s"], [("line", "or skip to go on without one: ", "")])
+        nothing_made("a first save ends at the unanswered question about the backup", code, text if not pending else "", 'neither "backup" nor "skip" was answered')
+        p = subprocess.run([os.path.join(self.tools, "age-keygen"), "-o", ident], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env={"PATH": "/usr/bin:/bin"})
+        check(p.returncode == 0 and os.stat(ident).st_mode & 0o777 == 0o600, "the bundled age-keygen makes an identity.txt", p.stderr.decode("utf-8", "replace")[:100])
+
     def run_all(self):
         a = self.a
         print("== versions", flush=True)
@@ -370,8 +390,12 @@ class Run:
         check(rc == 0 and out.strip() == "himitsu-bako %s" % a.version, "--version through the launcher", out.strip())
 
         print("== save", flush=True)
-        self.save("alpha", first=True)
         ident = os.path.join(self.store, "identity.txt")
+        with open(self.program, "rb") as f:
+            protects = b"/LocalAuthentication.framework/" in f.read()
+        if protects:
+            self.refused_first_saves(ident)
+        self.save("alpha", first=not protects)
         with open(ident, "rb") as f:
             id_text = f.read()
         check(b"AGE-SECRET-KEY-1" in id_text, "identity.txt holds an age identity (made by the bundled age-keygen)")

@@ -9,6 +9,8 @@ Checked, each reported on its own line, any failure making the exit status 1:
   executables only;
 - every executable is built for the target: Mach-O or ELF, 64-bit, the target's CPU, a single
   architecture;
+- the native part: a source that has one is linked with macOS's LocalAuthentication, on Linux with nothing of it, and
+  no program holds the stand-in of the test builds;
 - linkage: on macOS only libraries of the operating system (/usr/lib, /System/Library), no
   run-path entries, a minimum macOS no later than the one the archives promise, and a valid
   signature where Apple silicon requires one; on Linux fully static executables (no interpreter,
@@ -30,6 +32,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -225,6 +228,35 @@ def check_binaries(root, target_os, target_arch, executables):
                   "" if info is None else "interpreter %s, %d needed" % (info[1], info[2]))
 
 
+# What the stand-in for the Secure Enclave in test builds carries (test/substitute/Enclave.hs).
+STAND_IN = b"HB-SUBSTITUTE-ENCLAVE"
+
+
+def native_part(target_os, program, source_names):
+    """What is wrong with the program's native part, as a list of sentences. program: the executable's bytes;
+    source_names: the files of the program's source that the archive carries."""
+    found = ["the stand-in of a test build is inside"] if STAND_IN in program else []
+    linked = b"/LocalAuthentication.framework/" in program
+    expected = target_os == "macos" and any(n.endswith("/cbits/enclave.m") for n in source_names)
+    if linked != expected:
+        found.append("LocalAuthentication is %slinked" % ("" if linked else "not "))
+    if target_os != "macos" and b"hb_enclave" in program:
+        found.append("a function of the native part is inside")
+    return found
+
+
+def check_native_part(root, target_os, version):
+    source = os.path.join(root, "licenses", "sources", "himitsu-bako", "himitsu-bako-%s.tar.gz" % version)
+    try:
+        with tarfile.open(source) as t:
+            names = t.getnames()
+        with open(os.path.join(root, "libexec", "himitsu-bako", "himitsu-bako"), "rb") as f:
+            found = native_part(target_os, f.read(), names)
+    except (OSError, tarfile.TarError) as e:
+        found = [str(e)]
+    check(not found, "the native part is the one that the source has", "; ".join(found))
+
+
 def check_strings(root, forbid):
     """The sources the archive carries are others' texts and the packaging scripts; they are not run."""
     sources = os.path.join(root, "licenses", "sources")
@@ -306,6 +338,7 @@ def main():
     noticed = check_components(root, "%s_%s" % (a.os, a.arch))
     print("== binaries")
     check_binaries(root, a.os, a.arch, executables)
+    check_native_part(root, a.os, a.version)
     print("== strings")
     check_strings(root, a.forbid)
     print("== versions")
