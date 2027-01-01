@@ -1,5 +1,7 @@
 """Smoke scenarios: the harness itself end to end on the simplest flows."""
 
+import os
+
 from . import scenario
 from ..core import Call
 from .. import expect as E
@@ -23,6 +25,8 @@ def _save_setup(ctx):
 
 def _save(ctx, obs):
     o = obs[0]
+    if E.protects(ctx):
+        return E.first_save_refused(ctx, o)
     E.exit_ok(ctx, o)
     E.stdout(ctx, o, b"")
     E.stderr(ctx, o, b"Creating local age identity at " + ctx.root.pb("store", "identity.txt") + b"\n"
@@ -53,4 +57,18 @@ def _reveal(ctx, obs):
     E.children(ctx, o, ["pbcopy"])
 
 
+# macOS: the frameworks that the program is linked with add this variable to an environment that lacks it. Every other
+# scenario shows that no child finds it then (core.age_child_problems); here the user has it, with a value of its form.
+GIVEN = b"0x%X:0x1:0xE" % os.getuid()
+
+
+def _given(ctx, obs):
+    _reveal(ctx, obs)
+    for c in obs[0]["children"]:
+        if c["env_delta"]:
+            ctx.fail("%s's environment differs from the command's: %r" % (c["tool"], c["env_delta"]))
+
+
+scenario("smoke-variable-of-the-frameworks-given", setup=_reveal_setup, expect=_given, machines=("darwin",), sides=("port",),
+         calls=[Call([b"--timeout=0", b"bravo"], env={"__CF_USER_TEXT_ENCODING": GIVEN})])
 scenario("smoke-reveal-by-name", setup=_reveal_setup, calls=[Call([b"--timeout=0", b"bravo"])], expect=_reveal)

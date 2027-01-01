@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -341,7 +341,7 @@
+         pure $ case (same, link, plain) of
+           (RecipientAbsent, Right _, _) -> Same
+           (NotSame, _, Same) -> Same
+-          _ -> same
++          _ -> NotSame
+     lastPart = B.takeWhileEnd (/= 47)
+ 
+ -- | W3's comparison. Only "recipient.txt does not exist" skips it; any other

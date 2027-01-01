@@ -1,0 +1,11 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -217,7 +217,7 @@
+   say ctx (warning asking)
+   line <- ask question
+   case answer line of
+-    Nothing -> refuse st NotAnswered
++    Nothing -> pure Nothing
+     Just SkipBackup -> pure Nothing
+     Just MakeBackup -> do
+       file <- trimTypedLine <$> ask placeQuestion

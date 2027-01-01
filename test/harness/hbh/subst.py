@@ -205,7 +205,7 @@ def run_age(config, tool, step, args, action, inherited, finish, note):
     kind = action.get("do", "pass")
     alter = kind == "exit0_other_payload" and step == "encrypt"
     info, data = {}, None
-    if kind in ("exit", "exit0_garbage") or alter or step in ("decrypt", "verify", "recipient"):
+    if kind in ("exit", "exit0_garbage") or alter or step in ("decrypt", "verify", "recipient", "lock"):
         data = sys.stdin.buffer.read()
         info = {"in_len": len(data), "in_sha256": sha(data)}
     if kind == "exit":
@@ -270,11 +270,15 @@ def claim_call(sub, tool):
 
 def age_step(tool, args):
     """Which step of the port an age call is: encrypt, verify (a decrypt of
-    the port's temporary file, P1), decrypt; for age-keygen generate or
-    recipient. None for other tools."""
+    the port's temporary file, P1), decrypt; lock and unlock (with a
+    passphrase); for age-keygen generate or recipient. None for other tools."""
     if tool == "age":
+        if args == [b"-p"]:
+            return "lock"
         if b"-e" in args:
             return "encrypt"
+        if b"-d" in args and b"-i" not in args:
+            return "unlock"
         if args and os.path.basename(args[-1]).startswith(b".hb-new-"):
             return "verify"
         return "decrypt"

@@ -1,0 +1,11 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -213,7 +213,7 @@
+ askForBackup :: Ctx -> StoreLayout -> Asking -> App (Maybe ByteString)
+ askForBackup ctx st asking = do
+   terminal <- io (try (hIsTerminalDevice stdin) :: IO (Either IOException Bool))
+-  unless (terminal == Right True) (refuse st NoTerminal)
++  unless (terminal == Right True || terminal == Right False) (refuse st NoTerminal)
+   say ctx (warning asking)
+   line <- ask question
+   case answer line of

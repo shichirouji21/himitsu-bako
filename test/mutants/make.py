@@ -17,8 +17,128 @@ Sg = "src/HimitsuBako/Shell/Signals.hs"
 C = "src/HimitsuBako/Shell/Cleaner.hs"
 Cl = "src/HimitsuBako/Core/Clear.hs"
 Cb = "himitsu-bako.cabal"
+Cm = "src/HimitsuBako/Shell/Command.hs"
+St = "platform/macos/HimitsuBako/Shell/Store.hs"
+Pr = "src/HimitsuBako/Core/Enclave.hs"
+Ss = "src/HimitsuBako/Core/StoreState.hs"
 
 M = {
+    # macOS: the variable that CoreFoundation adds stays in the environment, and every tool inherits it.
+    "e7-variable-of-the-frameworks": [("cbits/enclave.m", """    unsetenv("__CF_USER_TEXT_ENCODING");
+""", """    (void)unsetenv;
+""")],
+    # The protected side (names with "pi-"), built on the stand-in for the Secure Enclave.
+    # The key lies in a file of its own while the command works, and is gone at the end.
+    "pi-key-in-a-file-meanwhile": [(St,
+        """  sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
+  let file = encodeProtected sealed
+""",
+        """  _ <- io (writeBackup syncFully (guard ctx) (storeDir st <> BC.pack "/.plain") (keyLineBytes key))
+  sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
+  let file = encodeProtected sealed
+""")],
+    # The backup's registration ends after the publication, in a step of its own.
+    "pi-backup-kept-too-late": [(St,
+        """(keeping (cLife ctx) kept) ready st file""", """id ready st file"""),
+        (St, """      pure (Just file)
+  where
+    kept = maybe [] pure backup
+""", """      forM_ backup (io . releaseTemp (cLife ctx))
+      pure (Just file)
+""")],
+    # ... or before it.
+    "pi-backup-kept-too-early": [(St,
+        """  forM_ backup (makeBackup ctx st age key)
+""", """  forM_ backup (makeBackup ctx st age key)
+  forM_ backup (io . releaseTemp (cLife ctx))
+""")],
+    # A failure after the backup leaves it.
+    "pi-backup-left-after-a-failure": [(St,
+        """dropBackup ctx file = removeTemp file >> releaseTemp (cLife ctx) file""", """dropBackup ctx file = releaseTemp (cLife ctx) file""")],
+    # The backup is called good without being opened.
+    "pi-backup-not-opened": [(St, """  check `catchApp` discard ctx file
+  where""", """  when False (check `catchApp` discard ctx file)
+  where""")],
+    # A name in the store is recognised by its spelling.
+    "pi-backup-place-by-spelling": [(F,
+        """or [deviceID x == deviceID y && fileID x == fileID y | Right y <- store] -> PlaceInStore""",
+        """or [dir == d' <> BC.pack "/" | d' <- [storeDir st, secretsDir st], _ <- store] -> PlaceInStore""")],
+    # The plaintext identity is removed on the word of what this command wrote, not of what is there.
+    "pi-removal-from-memory": [(F, """    _ | either (const True) (/= opened) there -> pure ProtectedChanged
+""", """    _ | either (const False) (const False) there && opened == mempty -> pure ProtectedChanged
+""")],
+    # Whatever is now called identity.txt is removed.
+    "pi-removal-of-another-file": [(F, """    (Right f, _) | plainBytes f == plainBytes was && plainPlace f == plainPlace was ->
+""", """    (_, _) | not (plainBytes was == mempty) ->
+""")],
+    # A migration does not look at what else the plaintext file holds or is called.
+    "pi-removal-loses-a-line": [(F, """              Right _ | furtherLine bytes -> Left PlainFurtherLine
+""", "")],
+    "pi-removal-leaves-a-second-name": [(F, """              _ | linkCount x /= 1 -> Left (PlainNames (fromIntegral (linkCount x)))
+""", """              _ | linkCount x < 1 -> Left (PlainNames (fromIntegral (linkCount x)))
+""")],
+    # The publication replaces what is there.
+    "pi-publish-by-rename": [(F, """                  l <- keep (try' (createLink tmp (protectedFile st)))
+""", """                  l <- keep (try' (rename tmp (protectedFile st)))
+"""), (F, """              ok <- either (const (pure True)) (const ready) w
+""", """              ok <- either (const (pure True)) (const (True <$ ready)) w
+""")],
+    # The disk's word is not waited for.
+    "pi-directory-not-confirmed": [(St,
+        """      (flushPath syncFully (storeDir st) `orFail` (RawFailure . problemText st . NotConfirmed)) `saying` backup
+""", """      _ <- io (flushPath syncFully (storeDir st))
+      when (kept /= kept) (() <$ refuse st SealedOtherwise `saying` backup)
+""")],
+    # A save does not look again before it commits its record.
+    "pi-no-last-look": [(A, """recipient (stillThere st identity)
+""", """recipient (pure (Right ()) <* stillThere st identity)
+""")],
+    # A listing or a look that fails counts as an absence.
+    "pi-failed-listing-is-empty": [(Ss, """    byRecords (NoListing e) = Unclear e
+""", """    byRecords (NoListing _) = Empty
+""")],
+    # Two identities, and the protected one is taken without a word.
+    "pi-both-is-protected": [(Ss, """  (There, There) -> Just Both
+""", """  (There, There) -> Just Protected
+""")],
+    # A pipe answers the question about the backup.
+    "pi-a-pipe-answers": [(St, """  unless (terminal == Right True) (refuse st NoTerminal)
+""", """  unless (terminal == Right True || terminal == Right False) (refuse st NoTerminal)
+""")],
+    # Any other answer counts as no backup.
+    "pi-any-answer-skips": [(St, """    Nothing -> refuse st NotAnswered
+""", """    Nothing -> pure Nothing
+""")],
+    # macOS asks a second time for the same command.
+    "pi-asks-twice": [(St, """  line <- io (unseal MayAsk why sealed) >>= either (refuse st . NotOpened) pure
+  key <- either (const (refuse st ContentNoKey))""", """  _ <- io (unseal MayAsk why sealed) >>= either (refuse st . NotOpened) pure
+  line <- io (unseal MayAsk why sealed) >>= either (refuse st . NotOpened) pure
+  key <- either (const (refuse st ContentNoKey))""")],
+    # The terminal keeps the settings of an interrupted age (they are given back in two places: when the tool is done, and
+    # when the command ends before that).
+    "pi-echo-stays-off": [(Sg, """  forM_ (terminal was) $ \\restore -> attempt (installHandler sigTTOU Ignore Nothing >> restore)
+""", """  forM_ (terminal was) $ \\_ -> attempt (() <$ installHandler sigTTOU Ignore Nothing)
+"""), (Sg, """  modifyMVar_ (lcState lc) $ \\st -> restore >> pure st {terminal = Nothing}
+""", """  modifyMVar_ (lcState lc) $ \\st -> pure st {terminal = Nothing}
+""")],
+    # recipient.txt is written through a link to a removed identity.txt.
+    "pi-recipient-through-a-link": [(St, """  Opened _ _ -> ProtectedOnly
+""", """  Opened _ _ -> if False then ProtectedOnly else PlainOrProtected
+""")],
+    # recipient.txt is not compared with the protected file.
+    "pi-recipient-not-compared": [(F, """          (NotSame, _, Same) -> Same
+          _ -> same
+""", """          (NotSame, _, Same) -> Same
+          _ -> NotSame
+""")],
+    # An error that explains nothing leads to the advice to move the file aside.
+    "pi-advice-without-a-reason": [(Pr, """  | otherwise = Unexplained
+""", """  | otherwise = if code == 0 then Unexplained else KeyUnusable
+""")],
+    # A backup of another store is taken for records that it does not open.
+    "pi-restore-without-a-look": [(St, """      when (n == 0) (refuse st (BackupOpensNothing file (length paths)))
+""", """      when (n < 0) (refuse st (BackupOpensNothing file (length paths)))
+""")],
     # W1: the target is removed before the rename (E5's trace must be red).
     "w1-remove-before-rename": [(F,
         """                      Right () -> either (Left . renderOs . osError (BC.pack "rename") (tmp <> BC.pack " " <> target)) Right <$> try' (rename tmp target)""",
@@ -67,7 +187,7 @@ M = {
     when (removeDuplicate name (outcome again)) $ io (removeFile (recordPath dup)) >> pure ()""",
         """    io (removeFile (recordPath dup)) >> pure ()""")],
     # A6: discovery without a bound.
-    "a6-unbounded": [(A, """discoveryBound = 8""", """discoveryBound = 100000""")],
+    "a6-unbounded": [(Cm, """discoveryBound = 8""", """discoveryBound = 100000""")],
     # A2: the identity handed to age as the file age-keygen writes, comments included.
     "a2-identity-with-comment": [(G,
         """      r <- runTool sp age (map BC.pack ["-d", "-i", "-", "--"] ++ [path]) (keyLineBytes key <> BC.pack "\\n")""",

@@ -27,6 +27,8 @@ def save_ok(name, stored_name, value=None, *, store="existing", stdin=None, umas
 
     def expect(ctx, obs):
         o = obs[0]
+        if store != "existing" and E.protects(ctx):
+            return E.first_save_refused(ctx, o)
         v = value(ctx) if callable(value) else (value if value is not None else ctx.canary)
         E.exit_ok(ctx, o)
         E.stdout(ctx, o, b"")
@@ -308,6 +310,8 @@ def order_identity_before_prompt():
 
     def expect(ctx, obs):
         o = obs[0]
+        if E.protects(ctx):
+            return E.first_save_refused(ctx, o)
         E.exit_fail(ctx, o)
         E.stderr(ctx, o, b"Creating local age identity at " + ctx.root.pb("store", "identity.txt") + b"\n"
                  b"Secret name: " + E.err(b"secret name must not be empty"))

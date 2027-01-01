@@ -1,7 +1,7 @@
 """Command line of the black-box harness.
 
   python3 -I -B main.py --rec R --python P --age-dir A [--fzf-dir F]
-      --work DIR [--baseline BIN] [--port BIN] [--only REGEX]... [--jobs N]
+      --work DIR [--baseline BIN] [--port BIN] [--substitute BIN] [--only REGEX]... [--jobs N]
       [--report FILE] [--keep] [--list]
 
 Every run is class S (docs/contract.md, Test safety) unless a scenario says otherwise and the
@@ -46,6 +46,7 @@ def main():
     ap.add_argument("--strace", help="strace, for traced scenarios (class I only)")
     ap.add_argument("--baseline")
     ap.add_argument("--port")
+    ap.add_argument("--substitute", help="the macOS form with a stand-in for the Secure Enclave (nix/substitute.nix), never the product")
     ap.add_argument("--libc", choices=sorted(expect.ELOOP), default="system",
                     help="the C library of the --port binary, whose words for a system error it prints (D8)")
     ap.add_argument("--work", required=True)
@@ -77,13 +78,18 @@ def main():
             print(s.name, ",".join(s.tags))
         return 0
 
-    for b in (a.baseline, a.port):
+    for b in (a.baseline, a.port, a.substitute):
         if b:  # noqa: SIM102
             with open(b, "rb") as f:
                 if b"makeCWrapper" in f.read():
                     # SAFE-5: a wrapped binary puts real tools ahead of every substitute.
                     print("refusing %s: it is a wrapper, the harness runs unwrapped executables only" % b)
                     return 2
+    for b, stand_in in ((a.port, False), (a.substitute, True)):
+        # A result of the stand-in is never one of the product, nor the other way round.
+        if b and (fixtures.STAND_IN in open(b, "rb").read()) != stand_in:
+            print("refusing %s: it %s the stand-in for the Secure Enclave" % (b, "lacks" if stand_in else "has"))
+            return 2
     tools = sandbox.Tools(rec=a.rec, python=a.python, age_dir=a.age_dir, fzf_dir=a.fzf_dir, strace=a.strace)
     os.makedirs(a.work, mode=0o700, exist_ok=True)
     work = sandbox.invocation_dir(a.work, 'main')  # one work directory per invocation
@@ -96,7 +102,7 @@ def main():
             return 1
         return run_compare(a, sel, tools, work, ident, other)
 
-    sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port)) if b]
+    sides = [(n, b) for n, b in (("baseline", a.baseline), ("port", a.port), ("protected", a.substitute)) if b]
     if a.baseline and a.port:
         # E4: scenarios that use both binaries, call by call.
         sides.append(("interop", {"baseline": a.baseline, "port": a.port}))

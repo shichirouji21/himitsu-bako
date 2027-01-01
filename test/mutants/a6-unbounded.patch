@@ -1,11 +1,11 @@
---- a/src/HimitsuBako/App.hs
-+++ b/src/HimitsuBako/App.hs
-@@ -100,7 +100,7 @@
+--- a/src/HimitsuBako/Shell/Command.hs
++++ b/src/HimitsuBako/Shell/Command.hs
+@@ -81,7 +81,7 @@
  
  -- | Discovery runs at most this many age processes at once (A6).
  discoveryBound :: Int
 -discoveryBound = 8
 +discoveryBound = 100000
  
- data Ending = Done | ShowHelp
- 
+ -- | Every record decrypted (A5, A6); a tool failure ends the command.
+ discover :: Ctx -> Age -> KeyLine -> [ByteString] -> App Discovery

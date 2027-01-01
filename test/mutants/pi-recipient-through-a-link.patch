@@ -1,0 +1,11 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -129,7 +129,7 @@
+ recipientRule :: Identity -> RecipientRule
+ recipientRule i = case i of
+   Plain _ -> PlainOrProtected
+-  Opened _ _ -> ProtectedOnly
++  Opened _ _ -> if False then ProtectedOnly else PlainOrProtected
+ 
+ -- | Directly before a save commits its record: the identity it encrypts to is
+ -- still the store's only one. Left: why not.

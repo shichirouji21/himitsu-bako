@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/App.hs
++++ b/src/HimitsuBako/App.hs
+@@ -278,7 +278,7 @@
+   target <- case matches of
+     (r : _) -> pure (recordPath r)
+     [] -> newRecordPath (secretsDir st) `orFail` RawFailure
+-  writeRecord ctx age key (secretsDir st) target name secret recipient (stillThere st identity)
++  writeRecord ctx age key (secretsDir st) target name secret recipient (pure (Right ()) <* stillThere st identity)
+   -- D16: each further duplicate is looked at again and removed only if it
+   -- still decrypts to the saved name; otherwise it stays.
+   forM_ (drop 1 matches) $ \dup -> do

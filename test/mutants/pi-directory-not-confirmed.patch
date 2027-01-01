@@ -1,0 +1,12 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -184,7 +184,8 @@
+       say ctx (overtaken backup)
+       pure Nothing
+     PublishedOurs -> do
+-      (flushPath syncFully (storeDir st) `orFail` (RawFailure . problemText st . NotConfirmed)) `saying` backup
++      _ <- io (flushPath syncFully (storeDir st))
++      when (kept /= kept) (() <$ refuse st SealedOtherwise `saying` backup)
+       pure (Just file)
+   where
+     kept = maybe [] pure backup

@@ -5,10 +5,13 @@ environment and by absolute path.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
+import select
 import stat
 import subprocess
+import termios
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -173,3 +176,71 @@ def recover_all(tools: Tools, key_line: bytes | None, paths: list[str]) -> dict[
 
     with ThreadPoolExecutor(8) as pool:
         return dict(pool.map(one, paths))
+
+
+# ---------------------------------------------------------------- the stand-in for the Secure Enclave
+
+STAND_IN = b"HB-SUBSTITUTE-ENCLAVE"
+PROTECTED_TITLE = b"himitsu-bako protected identity 1\n"
+
+
+def seal_stand_in(line: bytes, machine: bytes = b"here", tag: bytes = b"0.0") -> bytes:
+    """An identity.enclave as test/substitute/Enclave.hs and the format make it, written here by hand."""
+    key = STAND_IN + b":" + machine + b":" + tag
+    data = bytes(c ^ 0x5A for c in line) + bytes([sum(line) & 255])
+    return PROTECTED_TITLE + len(key).to_bytes(2, "big") + len(data).to_bytes(2, "big") + key + data
+
+
+def unseal_stand_in(file: bytes) -> bytes | None:
+    """The key line inside such a file, or None."""
+    if not file.startswith(PROTECTED_TITLE + b"\x00") or STAND_IN not in file:
+        return None
+    body = file[len(PROTECTED_TITLE):]
+    n = int.from_bytes(body[:2], "big")
+    return bytes(c ^ 0x5A for c in body[4 + n:-1])
+
+
+def passphrase_file(tools: Tools, line: bytes, passphrase: bytes) -> bytes:
+    """A backup made with the pinned age alone, on a pseudo-terminal."""
+    return memo(("passphrase", line, passphrase), lambda: _on_terminal(tools, [b"-p"], line, [passphrase] * 2)[1])
+
+
+def open_passphrase_file(tools: Tools, path: str, passphrase: bytes) -> tuple[int, bytes]:
+    """age -d in an environment of its own: (exit status, content)."""
+    return _on_terminal(tools, [b"-d", os.fsencode(path)], b"", [passphrase])
+
+
+def _on_terminal(tools: Tools, args: list[bytes], stdin: bytes, answers: list[bytes]) -> tuple[int, bytes]:
+    master, slave = os.openpty()
+    p = procs.start([tools.real_age()] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         env={}, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0))
+    try:
+        if stdin:
+            p.stdin.write(stdin)
+        p.stdin.close()
+        seen, out, left = b"", b"", list(answers)
+        while True:
+            ready = select.select([master, p.stdout], [], [], 30)[0]
+            if not ready:
+                raise RuntimeError("age said %r and waits" % seen)
+            if master in ready:
+                try:
+                    seen += os.read(master, 4096)
+                except OSError:
+                    pass
+                if seen.rstrip(b" ").endswith(b":") and left:
+                    os.write(master, left.pop(0) + b"\n")
+                    seen = b""
+            if p.stdout in ready:
+                chunk = os.read(p.stdout.fileno(), 65536)
+                if not chunk:
+                    return p.wait(), out
+                out += chunk
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        # Open until here: a terminal that nobody holds open is gone on macOS, for age too.
+        os.close(slave)
+        os.close(master)
+        p.stdout.close()

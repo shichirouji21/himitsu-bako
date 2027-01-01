@@ -1,0 +1,17 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -512,12 +512,12 @@
+         Right fd ->
+           ( do
+               w <- (fill tmp fd bytes >>= either (pure . Left) (const (flushed flush tmp fd))) `finally` closeFd fd
+-              ok <- either (const (pure True)) (const ready) w
++              ok <- either (const (pure True)) (const (True <$ ready)) w
+               case w of
+                 Left e -> pure (Left (renderOs e))
+                 Right () | not ok -> pure (Right FoundTheirs)
+                 Right () -> do
+-                  l <- keep (try' (createLink tmp (protectedFile st)))
++                  l <- keep (try' (rename tmp (protectedFile st)))
+                   pure $ case l of
+                     Right () -> Right PublishedOurs
+                     Left e

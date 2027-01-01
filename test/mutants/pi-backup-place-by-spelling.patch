@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -612,7 +612,7 @@
+     Left e -> PlaceError (osError (BC.pack "open") dir e)
+     Right x
+       | not (isDirectory x) -> PlaceError (OsError (BC.pack "open") dir (BC.pack "not a directory") OtherOs)
+-      | or [deviceID x == deviceID y && fileID x == fileID y | Right y <- store] -> PlaceInStore
++      | or [dir == d' <> BC.pack "/" | d' <- [storeDir st, secretsDir st], _ <- store] -> PlaceInStore
+       | otherwise -> case entry of
+           Missing -> PlaceFree
+           There -> PlaceTaken

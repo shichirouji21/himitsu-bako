@@ -1,0 +1,11 @@
+--- a/cbits/enclave.m
++++ b/cbits/enclave.m
+@@ -30,7 +30,7 @@
+     for (; *given; given++) {
+         if (!strncmp(*given, name, sizeof name - 1)) return;
+     }
+-    unsetenv("__CF_USER_TEXT_ENCODING");
++    (void)unsetenv;
+ }
+ 
+ static SecKeyAlgorithm algorithm(void) {

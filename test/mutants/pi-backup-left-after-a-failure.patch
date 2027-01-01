@@ -1,0 +1,11 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -200,7 +200,7 @@
+ saying act backup = act `catchApp` \e -> failWith (maybe e (\f -> RawFailure (withBackupKept f (errorText e))) backup)
+ 
+ dropBackup :: Ctx -> ByteString -> IO ()
+-dropBackup ctx file = removeTemp file >> releaseTemp (cLife ctx) file
++dropBackup ctx file = releaseTemp (cLife ctx) file
+ 
+ -- | A failure after the backup was made and before the publication.
+ discard :: Ctx -> ByteString -> AppError -> App a

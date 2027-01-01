@@ -1,0 +1,11 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -266,7 +266,7 @@
+   say ctx passphraseNotice
+   text <- atTerminal ctx (encryptWithPassphrase (cSpawner ctx) age key) `orFail` failedWith
+   writeBackup syncFully (guard ctx) file text `orFail` failedWith
+-  check `catchApp` discard ctx file
++  when False (check `catchApp` discard ctx file)
+   where
+     failedWith = RawFailure . problemText st . BackupFailed file
+     check = do

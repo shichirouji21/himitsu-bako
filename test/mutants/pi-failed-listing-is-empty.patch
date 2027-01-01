@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Core/StoreState.hs
++++ b/src/HimitsuBako/Core/StoreState.hs
+@@ -48,7 +48,7 @@
+       Just (listing, second) -> fromMaybe (byRecords listing) (identities second)
+     byRecords NoRecords = Empty
+     byRecords Records = Lost
+-    byRecords (NoListing e) = Unclear e
++    byRecords (NoListing _) = Empty
+ 
+ identities :: (Look, Look) -> Maybe StoreState
+ identities looks = case looks of

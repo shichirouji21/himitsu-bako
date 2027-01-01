@@ -355,6 +355,9 @@ def location(name, env, store_rel, *, cwd_rel=None, prefix_dirs=(), status=0, me
 
     def expect(ctx, obs):
         o = obs[0]
+        if status == 0 and E.protects(ctx):
+            # The location shows all the same: its directories are made before the question.
+            return E.first_save_refused(ctx, o, os.path.normpath(store_rel))
         E.status(ctx, o, "exit", status)
         if status == 0:
             ident = shown if shown is not None else os.path.normpath(ctx.root.pb(store_rel, "identity.txt"))

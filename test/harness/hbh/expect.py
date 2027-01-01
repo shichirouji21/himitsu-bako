@@ -22,6 +22,7 @@ USAGE_BODY = (
     b"  -d, --delete   Delete a secret with fzf.\n"
     b"  -r, --rename   Rename a secret with fzf.\n"
     b"  --timeout=N    Clear the clipboard N seconds after reveal (default 30, 0 disables).\n"
+    b"%s"
     b"  -v, --version  Print version and exit.\n"
     b"  -h, --help     Show this help.\n"
     b"\n"
@@ -30,10 +31,53 @@ USAGE_BODY = (
 )
 
 
+# The commands on the identity, which only macOS has.
+USAGE_IDENTITY = (
+    b"  --migrate      Protect the store's identity with this Mac's Secure Enclave.\n"
+    b"  --backup FILE  Write a backup of the identity, encrypted with a passphrase.\n"
+    b"  --restore FILE Restore the identity from such a backup.\n"
+)
+
+
 def usage(side: str, prog: bytes = b"himitsu-bako") -> bytes:
-    if side == "port":
-        return b"Usage: " + os.path.basename(prog) + b" [--timeout=N] [-s|-d|-r|name]\n" + USAGE_BODY
-    return b"Usage: " + prog + b" [-s|-d|-r|name] [--timeout=N]\n" + USAGE_BODY
+    if side in ("port", "protected"):
+        return (b"Usage: " + os.path.basename(prog) + b" [--timeout=N] [-s|-d|-r|name]\n"
+                + USAGE_BODY % (USAGE_IDENTITY if side == "protected" or IS_DARWIN else b""))
+    return b"Usage: " + prog + b" [-s|-d|-r|name] [--timeout=N]\n" + USAGE_BODY % b""
+
+
+NEEDS_TERMINAL = (b"this needs a terminal: the program asks whether to make a backup of the identity first. "
+                  b"No identity was created or changed")
+
+
+def protects(ctx) -> bool:
+    """Whether this binary makes protected identities: the product on macOS. Its first save asks on a terminal, and
+    nobody can answer macOS's own question in a test. So a scenario with a first save shows there that it is refused
+    (first_save_refused); what it shows on Linux is shown for protected stores by catalogue/protected.py."""
+    return IS_DARWIN and ctx.side == "port"
+
+
+def first_save_refused(ctx: Ctx, o: dict, store: str = "store", call=0):
+    """The store's directories are where they belong, and nothing else was made, asked or started."""
+    exit_fail(ctx, o, call)
+    stdout(ctx, o, b"", call)
+    stderr(ctx, o, err(NEEDS_TERMINAL), call)
+    s = os.fsencode(store)
+    for d in (s, s + b"/secrets"):
+        mode(ctx, o, d, "0700", call)
+    parents = {os.path.dirname(s)}
+    while b"/" in max(parents, key=len) and os.path.dirname(min(parents, key=len)) not in parents | {b""}:
+        parents.add(os.path.dirname(min(parents, key=len)))
+    more = [p for p in o["diff"]["added"] if p not in {s, s + b"/secrets"} | parents]
+    if more or o["diff"]["removed"]:
+        ctx.fail("call %d: a refused first save made %r, removed %r" % (call, more, o["diff"]["removed"]))
+    children(ctx, o, [], call, ignore=())
+
+
+def no_identity(store: bytes) -> bytes:
+    """macOS: one text for every command in a store that has records and no identity."""
+    return err(b"the store " + goq(store) + b" contains secrets and no identity; put its identity file back, or restore a backup of it "
+               b"with himitsu-bako --restore FILE")
 
 
 def flag_error(side: str, line: bytes) -> bytes:

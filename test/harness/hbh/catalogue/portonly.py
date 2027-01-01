@@ -120,7 +120,8 @@ d9_unneeded("bad-name", [b"a\tb"], lambda ctx: ctx.standard_store(),
 def without_idle_collection(ctx, obs):
     E.exit_ok(ctx, obs[0])
     with open(glob.glob(ctx.path("sub", "exe", "*"))[0], "rb") as f:
-        found = len(re.findall(rb"(?<=\x00)-I0(?=\x00)", f.read()))
+        # A string among strings: the four bytes alone can also come about in a symbol table.
+        found = len(re.findall(rb"(?<=[\x20-\x7e]\x00)-I0(?=\x00)", f.read()))
     if found != 1:
         ctx.fail("the program does not carry the runtime option -I0 (found %d times)" % found)
 
@@ -326,7 +327,8 @@ def first_save_held(sig):
             E.no_pending(ctx, o)
 
     scenario("e6-first-save-%s-held-at-generate" % sig.name.lower(), setup=lambda ctx: ctx.clipboard(ctx.canary),
-             calls=calls, expect=expect, sides=PORT, tags=("E6",) + (("allow_leftovers",) if killed else ()))
+             calls=calls, expect=expect, sides=PORT, tags=("E6",) + (("allow_leftovers",) if killed else ()),
+             machines=("linux",))  # macOS: pi-new-sig* hold a first save at each of its steps
 
 
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
@@ -372,7 +374,7 @@ def race(label, held_step):
             ctx.fail("store directory holds %r" % top)
 
     scenario("e6-race-first-held-at-" + label, setup=setup, calls=calls, expect=expect, sides=PORT,
-             tags=("E6", "W2", "D4"))
+             tags=("E6", "W2", "D4"), machines=("linux",))  # macOS: pi-two-first-saves
 
 
 race("generate", "generate")

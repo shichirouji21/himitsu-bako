@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -589,7 +589,7 @@
+   gone <- (== Missing) <$> lookAt (identityFile st)
+   there <- readProtected (protectedFile st)
+   case (now, there) of
+-    _ | either (const True) (/= opened) there -> pure ProtectedChanged
++    _ | either (const False) (const False) there && opened == mempty -> pure ProtectedChanged
+     -- Another command finished the same migration.
+     _ | gone -> pure Retired
+     (Right f, _) | plainBytes f == plainBytes was && plainPlace f == plainPlace was ->

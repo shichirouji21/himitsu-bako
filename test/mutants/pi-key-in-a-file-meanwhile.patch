@@ -1,0 +1,10 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -169,6 +169,7 @@
+ -- and the same step that publishes ends that (`keeping`).
+ protect :: Ctx -> StoreLayout -> Age -> ByteString -> Maybe ByteString -> IO Bool -> KeyLine -> App (Maybe ByteString)
+ protect ctx st age why backup ready key = do
++  _ <- io (writeBackup syncFully (guard ctx) (storeDir st <> BC.pack "/.plain") (keyLineBytes key))
+   sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
+   let file = encodeProtected sealed
+   again <- either (const (refuse st SealedOtherwise)) pure (decodeProtected file)

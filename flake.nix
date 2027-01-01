@@ -15,7 +15,13 @@
         pkgs = nixpkgs.legacyPackages.${system};
         himitsu-bako = mkHimitsuBako pkgs;
         harness = import ./nix/harness.nix { inherit pkgs; };
-        suites = import ./nix/checks.nix { inherit pkgs harness himitsu-bako; src = self; };
+        protectedSide = import ./nix/substitute.nix { inherit pkgs himitsu-bako; };
+        suites = import ./nix/checks.nix {
+          inherit pkgs harness himitsu-bako;
+          inherit (protectedSide) substitute;
+          substituteMutants = protectedSide.mutants;
+          src = self;
+        };
       in {
         packages.default = himitsu-bako;
         packages.himitsu-bako = himitsu-bako;
@@ -35,7 +41,7 @@
         # black-box suite against the Haskell executable alone.
         checks = {
           unit = himitsu-bako.unwrapped;
-          inherit (suites) e2 blackbox;
+          inherit (suites) e2 blackbox protected;
         };
 
         # Test-only attributes, outside `checks` and `packages`: a plain
@@ -44,6 +50,10 @@
           baseline = import ./nix/baseline.nix { inherit pkgs; };
           inherit harness;
           mutants = import ./nix/mutants.nix { inherit pkgs himitsu-bako; };
+          # The macOS form with a stand-in for the Secure Enclave, and its mutants.
+          inherit (protectedSide) substitute;
+          substituteMutants = protectedSide.mutants;
+          inherit (suites) protectedRed;
           # The native part on a real Mac (test/native/README.md).
           nativeTest = pkgs.lib.optionalAttrs pkgs.stdenv.isDarwin (import ./nix/native-test.nix { inherit pkgs himitsu-bako; });
           # E3 and E4, opt-in: the baseline is built (and fetched) only here; a

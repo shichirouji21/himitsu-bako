@@ -64,6 +64,7 @@ PATTERNS = [
     ("negative-timeout", rb"Error: --timeout must not be negative\n$"),
     ("action-with-name", rb"Error: -[sdr] does not accept a secret name\n$"),
     ("no-secrets", rb"Error: no secrets saved yet\n$"),
+    ("save-prompt", rb"Error: this needs a terminal: the program asks whether to make a backup [^\n]*\n$"),  # macOS: a first save's first question
     ("name-validation", rb"Error: secret name must not (be empty|contain tabs or newlines)\n$"),
     ("not-found", rb'Error: secret ".*" was not found\n$'),
     ("fzf-cancel", rb"Error: no secret selected\n$"),

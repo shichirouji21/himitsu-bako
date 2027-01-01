@@ -60,7 +60,7 @@ def main():
             continue
         for e in entries:
             sc = cat[e["scenario"]]
-            r = core.run_scenario(sc, "port", path, tools, work, ident, other, name_suffix="-" + name)
+            r = core.run_scenario(sc, "protected" if name.startswith("pi-") else "port", path, tools, work, ident, other, name_suffix="-" + name)
             ran += 1
             msgs = r.failures + ([r.error] if r.error else [])
             hit = [m for m in msgs if re.search(e["failure"], m)]

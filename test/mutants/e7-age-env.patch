@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Age.hs
 +++ b/src/HimitsuBako/Shell/Age.hs
-@@ -51,7 +51,7 @@
+@@ -53,7 +53,7 @@
  -- failure, A5).
  runTool :: Spawner -> ByteString -> [ByteString] -> ByteString -> IO (Either ByteString (ChildExit, ByteString, ByteString))
  runTool sp exe args input = do

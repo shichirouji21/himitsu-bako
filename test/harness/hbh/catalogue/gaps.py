@@ -234,7 +234,8 @@ def identity_before_name():
 
         scenario("c3-identity-before-name-%d" % i, setup=setup, calls=[Call([name])],
                  expect=lambda ctx, obs: (E.exit_fail(ctx, obs[0]),
-                                          E.stderr(ctx, obs[0], S(b"open " + p(ctx, "store/identity.txt") + b": no such file or directory"))))
+                                          E.stderr(ctx, obs[0], E.no_identity(ctx.root.pb("store")) if E.protects(ctx) else
+                                                   S(b"open " + p(ctx, "store/identity.txt") + b": no such file or directory"))))
 
 
 identity_before_name()

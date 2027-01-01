@@ -1,0 +1,9 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -392,5 +392,5 @@
+     opens (age, key) = do
+       paths <- io (recordsOf (secretsDir st)) >>= either (refuse st . StateUnclear) pure
+       n <- length . readable <$> discover ctx age key paths
+-      when (n == 0) (refuse st (BackupOpensNothing file (length paths)))
++      when (n < 0) (refuse st (BackupOpensNothing file (length paths)))
+       pure (length paths, n)

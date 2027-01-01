@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -155,7 +155,7 @@
+@@ -185,7 +185,7 @@
        -- signal (the phase is Finishing), so this thread never wakes. Then end
        -- at once: during the runtime's own shutdown (exitWith) no handler runs.
        -- Output is unbuffered.

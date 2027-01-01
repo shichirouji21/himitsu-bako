@@ -78,7 +78,8 @@ def missing_save(ctx, o):
     old ones become unreadable); the port refuses."""
     if ctx.side == "port":
         E.exit_fail(ctx, o)
-        E.stderr(ctx, o, E.err(b"identity file " + E.goq(ident_path(ctx)) + b" is missing but the store contains secrets; "
+        E.stderr(ctx, o, E.no_identity(ctx.root.pb("store")) if E.protects(ctx) else
+                 E.err(b"identity file " + E.goq(ident_path(ctx)) + b" is missing but the store contains secrets; "
                                b"restore the identity file, or move the old secret files away to start a new store"))
         E.unchanged(ctx, o)
         E.children(ctx, o, [], ignore=())  # refused before any tool starts
@@ -90,7 +91,8 @@ def missing_save(ctx, o):
 
 
 problem("missing", lambda ctx: os.remove(ctx.path("store", "identity.txt")),
-        lambda ctx: E.err(b"open " + ident_path(ctx) + b": no such file or directory"), save_creates=missing_save)
+        lambda ctx: E.no_identity(ctx.root.pb("store")) if E.protects(ctx) else E.err(b"open " + ident_path(ctx) + b": no such file or directory"),
+        save_creates=missing_save)
 problem("empty", lambda ctx: ctx.write(ctx.path("store", "identity.txt"), b""),
         lambda ctx: E.err(b"identity file " + E.goq(ident_path(ctx)) + b" does not contain an age identity"))
 problem("comments-only", lambda ctx: ctx.write(ctx.path("store", "identity.txt"), b"# created: x\n\n   \n# public key: y\n"),

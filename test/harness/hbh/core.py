@@ -125,6 +125,7 @@ class Call:
     umask: int = 0o022
     steps: list = field(default_factory=list)
     tty: bool = False
+    ctty: bool = False  # a controlling terminal beside the stdin given
     cwd: str | None = None
     settle: float = 0.0  # seconds to wait for detached processes to finish
     pending_grace: float = 0.0  # seconds a process may take to end before it counts as pending (a cleaner that ends at once)
@@ -298,7 +299,7 @@ def pending_cleaner_problems(o: dict, ctx: "Ctx") -> list[str]:
 AGE_RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
 
 
-def age_child_problems(c: dict, key_lines: list[bytes]) -> list[str]:
+def age_child_problems(c: dict, key_lines: list[bytes], protected: bool = False) -> list[str]:
     """E7 (2) and A2 for one age or age-keygen child: the fixed vector of its
     step (A1-A9), the command's own environment byte for byte, stdio on pipes
     (age's stderr captured, never passed through), no other descriptor, and on
@@ -309,8 +310,11 @@ def age_child_problems(c: dict, key_lines: list[bytes]) -> list[str]:
         # store beginning with "-" included ("--" ends age's options).
         decrypt = len(a) == 5 and a[:4] == ["-d", "-i", "-", "--"] and re.search(r"(^|/)secrets/[^/]+$", a[4]) is not None
         encrypt = len(a) == 3 and a[:2] == ["-e", "-r"] and AGE_RECIPIENT.fullmatch(a[2]) is not None
-        ok = decrypt or encrypt
-        keyed = decrypt
+        # A backup of the identity: the passphrase is asked on the terminal, the file's name never read as an option.
+        lock = protected and a == ["-p"]
+        unlock = protected and len(a) == 3 and a[:2] == ["-d", "--"] and a[2].startswith(("/", "./"))
+        ok = decrypt or encrypt or lock or unlock
+        keyed = decrypt or lock
     elif t == "age-keygen":
         ok = a in ([], ["-y"])
         keyed = a == ["-y"]
@@ -344,7 +348,13 @@ def store_key_lines(ctx: Ctx, o: dict) -> list[bytes]:
                     keys.append(k)
             except OSError:
                 pass
-    return keys
+        if "identity.enclave" in filenames:
+            try:
+                with open(os.path.join(dirpath, "identity.enclave"), "rb") as f:
+                    keys.append(fixtures.unseal_stand_in(f.read()) or b"")
+            except OSError:
+                pass
+    return keys + [k for k in ctx.notes.get("keys", ())]
 
 
 GHC_TEXT = re.compile(rb"(^|\n)himitsu-bako: |CallStack \(from|\bPrelude\.|Non-exhaustive|<<loop>>|\*\*\* Exception"
@@ -400,6 +410,11 @@ def _recover_store(ctx, root, ident_path, sec):
             with open(real, "rb") as f:
                 ident_bytes = f.read()
     key = fixtures.first_key_line(ident_bytes) if ident_bytes else None
+    sealed = os.path.join(os.path.dirname(ident_path), b"identity.enclave")
+    if key is None and os.path.isfile(sealed) and os.access(sealed, os.R_OK):
+        # What the stand-in sealed, the harness opens; a real one would stay closed.
+        with open(sealed, "rb") as f:
+            key = ident_bytes = fixtures.unseal_stand_in(f.read())
     recovered = {}
     if os.path.isdir(sec):
         with snapshot.readable(sec):
@@ -476,6 +491,7 @@ def observe(ctx: Ctx, call: Call, result: runner.Result, env: dict[bytes, bytes]
         "tty_tail": result.tty[-1500:],
         "elapsed": round(result.elapsed, 3),
         "pipes_held": result.pipes_held,
+        "echo": result.echo,
         "step_failures": result.step_failures,
         "clipboard": None if clip is None else {"sha256": sha(clip), "len": len(clip)},
         "clipboard_writes": [{"len": w["len"], "sha256": w["sha256"]} for w in writes],
@@ -635,7 +651,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 call_exe = exe
             inv = runner.Invocation(binary=call_exe, argv=call.argv, argv0=call.argv0, env=env, cwd=call.cwd or root.p("cwd"),
                                     stdin=call.stdin, stdin_path=call.stdin_path, keep_stdin_open=call.keep_stdin_open,
-                                    umask=call.umask, tty=call.tty, steps=call.steps, deadline=call.deadline,
+                                    umask=call.umask, tty=call.tty, ctty=call.ctty, steps=call.steps, deadline=call.deadline,
                                     allow_fzf=call.allow_fzf, skip_safe4=call.skip_safe4,
                                     trace=root.p("sub", "trace.txt") if call.trace else None,
                                     trace_calls=call.trace_calls,
@@ -686,7 +702,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                          "not signalled: %s" % (i, [(l["argv"], l.get("unconfirmed")) for l in o["survivors"]]))
             if o["step_failures"]:
                 ctx.fail("call %d: steps failed: %s" % (i, o["step_failures"]))
-            if side == "port":
+            if side in ("port", "protected"):
                 for t in pending_cleaner_problems(o, ctx):
                     ctx.fail("call %d: %s" % (i, t))
                 for t in ghc_exception_text(o["stderr"]):
@@ -698,7 +714,7 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                 if "identity_changes" not in sc.tags:
                     for t in identity_touched(o):
                         ctx.fail("call %d: %s" % (i, t))
-            if side in ("baseline", "port"):
+            if side in ("baseline", "port", "protected"):
                 # A7: every child the binary starts holds stdin, stdout
                 # and stderr and nothing else (descriptor records in every scenario).
                 for c in o["children"]:
@@ -708,7 +724,11 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
             for c in o["children"]:
                 if c["tool"] in ("age", "age-keygen"):
                     keys = keys if keys is not None else store_key_lines(ctx, o)
-                    for prob in age_child_problems(c, keys):
+                    for prob in age_child_problems(c, keys, side == "protected"):
+                        if ctx.notes.get("key_lost") and prob.startswith("age ['-p'] received 75 bytes"):
+                            continue
+                        if ctx.notes.get("aside") and prob.endswith("environment differs from the command's: ['~HB_SUBSTITUTE']"):
+                            continue  # a child of the second process, whose stand-in has a directory of its own
                         ctx.fail("call %d: %s" % (i, prob))
     except Exception:
         error = traceback.format_exc()

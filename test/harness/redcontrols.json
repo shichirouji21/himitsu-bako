@@ -31,7 +31,10 @@
  "w2-truncate-identity": [
   {
    "scenario": "e6-race-first-held-at-generate",
-   "failure": "recovered|unreadable records"
+   "failure": "recovered|unreadable records",
+   "machines": [
+    "linux"
+   ]
   },
   {
    "scenario": "trace-first-save",
@@ -80,7 +83,10 @@
   },
   {
    "scenario": "smoke-save-new-store",
-   "failure": "environment differs from the command's"
+   "failure": "environment differs from the command's",
+   "machines": [
+    "linux"
+   ]
   }
  ],
  "a7-no-cloexec-pass": [
@@ -272,6 +278,233 @@
    "scenario": "trace-exit-reset-usage-error",
    "failure": "no default disposition for SIGINT, SIGTERM, SIGHUP",
    "class_i": true
+  }
+ ],
+ "pi-key-in-a-file-meanwhile": [
+  {
+   "scenario": "pi-new-store-without-a-backup",
+   "failure": "at moment|the tree changed|added"
+  },
+  {
+   "scenario": "pi-migrate-without-a-backup",
+   "failure": "at moment|tree changed"
+  }
+ ],
+ "pi-backup-kept-too-late": [
+  {
+   "scenario": "pi-new-sigterm-just-published",
+   "failure": "the backup of a published identity is gone"
+  },
+  {
+   "scenario": "pi-migrate-sigint-just-published",
+   "failure": "the backup of a published identity is gone"
+  }
+ ],
+ "pi-backup-kept-too-early": [
+  {
+   "scenario": "pi-new-sighup-ready",
+   "failure": "a backup file is left"
+  },
+  {
+   "scenario": "pi-migrate-sigterm-ready",
+   "failure": "a backup file is left"
+  }
+ ],
+ "pi-backup-left-after-a-failure": [
+  {
+   "scenario": "pi-backup-passphrase-checked-with-another",
+   "failure": "tree changed|backup file is left"
+  },
+  {
+   "scenario": "pi-two-first-saves",
+   "failure": "the backup of an identity that was not published is left"
+  },
+  {
+   "scenario": "pi-migrate-flush-3-fails",
+   "failure": "tree changed"
+  }
+ ],
+ "pi-backup-not-opened": [
+  {
+   "scenario": "pi-backup-of-another-key",
+   "failure": "status|stderr"
+  }
+ ],
+ "pi-backup-place-by-spelling": [
+  {
+   "scenario": "pi-backup-place-store-by-alias",
+   "failure": "status|stderr"
+  },
+  {
+   "scenario": "pi-migrate-place-store-by-alias",
+   "failure": "stderr|the Enclave was used"
+  }
+ ],
+ "pi-removal-from-memory": [
+  {
+   "scenario": "pi-migrate-enclave-replaced-by-another-key",
+   "failure": "identity.txt was removed"
+  },
+  {
+   "scenario": "pi-finishing-enclave-replaced",
+   "failure": "identity.txt was removed"
+  },
+  {
+   "scenario": "pi-migrate-enclave-gone",
+   "failure": "identity.txt was removed"
+  }
+ ],
+ "pi-removal-of-another-file": [
+  {
+   "scenario": "pi-migrate-plain-replaced-by-another-key",
+   "failure": "identity.txt was removed"
+  },
+  {
+   "scenario": "pi-finishing-plain-replaced",
+   "failure": "identity.txt was removed"
+  }
+ ],
+ "pi-removal-loses-a-line": [
+  {
+   "scenario": "pi-migrate-finishing-a-further-key",
+   "failure": "status|tree changed"
+  }
+ ],
+ "pi-removal-leaves-a-second-name": [
+  {
+   "scenario": "pi-migrate-finishing-a-leftover-of-a-killed-save",
+   "failure": "status|tree changed"
+  },
+  {
+   "scenario": "pi-migrate-plain-gets-a-second-name",
+   "failure": "identity.txt was removed"
+  }
+ ],
+ "pi-publish-by-rename": [
+  {
+   "scenario": "pi-migration-meets-another-key",
+   "failure": "stderr|identity.enclave is"
+  },
+  {
+   "scenario": "pi-two-first-saves",
+   "failure": "recovered|stderr"
+  }
+ ],
+ "pi-directory-not-confirmed": [
+  {
+   "scenario": "pi-migrate-flush-4-fails",
+   "failure": "status|identity.txt was changed"
+  },
+  {
+   "scenario": "pi-new-flush-4-fails",
+   "failure": "status"
+  }
+ ],
+ "pi-no-last-look": [
+  {
+   "scenario": "pi-save-older-version-at-the-last-moment",
+   "failure": "a record was written"
+  },
+  {
+   "scenario": "pi-second-save-at-the-name-enclave-replaced",
+   "failure": "a record was written"
+  }
+ ],
+ "pi-failed-listing-is-empty": [
+  {
+   "scenario": "pi-unlistable-reveal",
+   "failure": "stderr"
+  },
+  {
+   "scenario": "pi-migrate-unlistable",
+   "failure": "stderr"
+  }
+ ],
+ "pi-both-is-protected": [
+  {
+   "scenario": "pi-both-reveal",
+   "failure": "status|stderr"
+  },
+  {
+   "scenario": "pi-both-save",
+   "failure": "status|stderr"
+  }
+ ],
+ "pi-a-pipe-answers": [
+  {
+   "scenario": "pi-new-pipe-holds-the-exact-answer",
+   "failure": "the Enclave was used"
+  },
+  {
+   "scenario": "pi-migrate-pipe-holds-the-exact-answer-with-a-terminal",
+   "failure": "the Enclave was used"
+  }
+ ],
+ "pi-any-answer-skips": [
+  {
+   "scenario": "pi-new-answer-a-name",
+   "failure": "the Enclave was used"
+  },
+  {
+   "scenario": "pi-migrate-answer-empty",
+   "failure": "the Enclave was used"
+  }
+ ],
+ "pi-asks-twice": [
+  {
+   "scenario": "pi-new-store-then-every-command",
+   "failure": "macOS would have asked 2 times, expected 1"
+  }
+ ],
+ "pi-echo-stays-off": [
+  {
+   "scenario": "pi-backup-ctrl-c-first-prompt",
+   "failure": "does not echo"
+  },
+  {
+   "scenario": "pi-migrate-sigterm-third-prompt",
+   "failure": "does not echo"
+  }
+ ],
+ "pi-recipient-through-a-link": [
+  {
+   "scenario": "pi-recipient-linked-to-the-removed-plain-file",
+   "failure": "status|tree changed"
+  }
+ ],
+ "pi-advice-without-a-reason": [
+  {
+   "scenario": "pi-not-opened-busy-reveal",
+   "failure": "stderr"
+  },
+  {
+   "scenario": "pi-not-opened-other-save",
+   "failure": "stderr"
+  }
+ ],
+ "pi-restore-without-a-look": [
+  {
+   "scenario": "pi-restore-of-another-store",
+   "failure": "status|tree changed"
+  }
+ ],
+ "pi-recipient-not-compared": [
+  {
+   "scenario": "pi-recipient-linked-to-the-protected-file",
+   "failure": "status|tree changed"
+  },
+  {
+   "scenario": "pi-recipient-same-file-as-the-protected-one",
+   "failure": "status|tree changed"
+  }
+ ],
+ "e7-variable-of-the-frameworks": [
+  {
+   "scenario": "smoke-reveal-by-name",
+   "failure": "environment differs from the command's.*__CF_USER_TEXT_ENCODING",
+   "machines": [
+    "darwin"
+   ]
   }
  ]
 }

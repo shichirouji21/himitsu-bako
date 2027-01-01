@@ -1,0 +1,8 @@
+--- a/src/HimitsuBako/Core/Enclave.hs
++++ b/src/HimitsuBako/Core/Enclave.hs
+@@ -61,4 +61,4 @@
+       _ -> NotAuthorized
+   | domain == BC.pack "CryptoTokenKit" && code `elem` [-3, -6, -8] = KeyUnusable
+   | domain == BC.pack "NSOSStatusErrorDomain" && code == -50 && step == UnsealLine = NotDecrypted
+-  | otherwise = Unexplained
++  | otherwise = if code == 0 then Unexplained else KeyUnusable

@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Core/StoreState.hs
++++ b/src/HimitsuBako/Core/StoreState.hs
+@@ -54,7 +54,7 @@
+ identities looks = case looks of
+   (NoLook e, _) -> Just (Unclear e)
+   (_, NoLook e) -> Just (Unclear e)
+-  (There, There) -> Just Both
++  (There, There) -> Just Protected
+   (There, Missing) -> Just Legacy
+   (Missing, There) -> Just Protected
+   (Missing, Missing) -> Nothing

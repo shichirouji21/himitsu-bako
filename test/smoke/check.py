@@ -74,7 +74,7 @@ from hbh import procs, sandbox  # noqa: E402
 
 DOC = os.path.join(ROOT, "docs", "smoke-checklist.md")
 CLIPBOARD_TOOLS = ("pbcopy", "pbpaste", "wl-copy", "wl-paste", "xclip", "xsel")
-UTILS = ("mktemp", "touch", "grep", "ls", "sleep", "find", "rm", "cat")
+UTILS = ("mktemp", "mkdir", "touch", "grep", "ls", "sleep", "find", "rm", "cat")
 FENCE = re.compile(r"^( *)```bash ([a-z0-9-]+)\n(.*?)^\1```", re.M | re.S)
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>78DEHMc]")
 NOT_SET = "HB_SMOKE_DIR: is not set in this terminal: nothing was removed"
@@ -93,6 +93,7 @@ VARIANTS = {
 # The step's own last line, and the lines that must come just before it (regular expressions).
 EXPECT = {
     "setup": ("OK: testing himitsu-bako 2.0.3", []),
+    "store-macos": ("store: with an identity.txt", []),
     "step-1": ("step 1 done", [r"Creating local age identity at .*/store/identity\.txt", r'Secret name: Saved "alpha"\.',
                                r"identity\.txt", r"recipient\.txt", r"secrets"]),
     "step-2": ("step 2 done", [r'Secret name: Saved "beta"\.', r'Secret name: Saved "gamma"\.']),
@@ -228,6 +229,9 @@ class Run:
     def __init__(self, a, shell_name, shell_path, bash_path, variant):
         self.a, self.name, self.shell, self.variant = a, shell_name, shell_path, variant
         self.label = "%s/%s" % (shell_name, variant)
+        # The product on macOS: a first save there asks on the terminal, and then macOS asks.
+        with open(a.binary, "rb") as f:
+            self.protects = b"/LocalAuthentication.framework/" in f.read()
         self.fails = []
         self.work = os.path.join(os.path.abspath(a.work), "%s-%s-%d" % (shell_name, variant, os.getpid()))
         for d in ("bin", "home", "tmp", "run", "zdot", "checkout/result/bin", "canary"):
@@ -359,9 +363,10 @@ class Run:
         with open(self.clip, "w", encoding="utf-8") as f:
             f.write(text)
 
-    def step(self, t, name, block, timeout=60, interact=None):
-        """Copy the block (the clipboard holds it), paste it whole, press Enter, check the lines."""
+    def step(self, t, name, block, timeout=60, interact=None, skip=0):
+        """Copy the block (the clipboard holds it), paste it whole, press Enter, check the lines (without the first `skip`)."""
         last, before = EXPECT[name]
+        before = before[skip:]
         if interact is not None:
             before = [r".*?" + r if r else r for r in before]
         self.set_clipboard(block)
@@ -435,7 +440,11 @@ class Run:
         self.step(t, "setup", b["setup"])
         self.store_guard(t)
         self.step(t, VARIANTS[self.variant][0], b[VARIANTS[self.variant][0]])
-        for n in ("step-1", "step-2", "step-3", "step-4"):
+        if self.protects:
+            self.step(t, "store-macos", b["store-macos"])
+        # Where the store has its identity already, step 1 creates none.
+        self.step(t, "step-1", b["step-1"], skip=1 if self.protects else 0)
+        for n in ("step-2", "step-3", "step-4"):
             self.step(t, n, b[n])
         self.step(t, "step-5", b["step-5"], interact=self.pick(b"beta"))
         self.step(t, "step-6", b["step-6"])

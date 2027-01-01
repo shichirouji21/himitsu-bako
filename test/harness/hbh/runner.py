@@ -46,6 +46,7 @@ class Invocation:
     keep_stdin_open: bool = False
     umask: int = 0o022
     tty: bool = False
+    ctty: bool = False  # a controlling terminal, and the stdin given above all the same
     steps: list[Step] = field(default_factory=list)
     deadline: float = 30.0
     drain_after_exit: float = 1.0
@@ -76,6 +77,7 @@ class Result:
     survivors: list[dict]  # processes still alive after the final kill
     stdio_ids: dict  # (dev, ino) of the pipes and terminal the binary was given
     lost: list = field(default_factory=list)  # (seconds, pid, argv): alive, but missing from the run's listing
+    echo: bool | None = None  # whether the terminal echoes after the end
     at_deadline: dict | None = None  # what the kernel said of a binary that had not ended at its deadline (procs.stuck)
 
 
@@ -91,13 +93,13 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         safe4_check(root, tools, inv.env, os.fsencode(inv.cwd), allow_fzf=inv.allow_fzf)
 
     master = slave = None
-    if inv.tty:
+    if inv.tty or inv.ctty:
         master, slave = os.openpty()
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
 
     def child_setup():
-        if inv.tty:
-            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        if inv.tty or inv.ctty:
+            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
         for s in inv.ignore_signals:
             signal.signal(s, signal.SIG_IGN)
 
@@ -169,10 +171,11 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             start_new_session=True,
             umask=inv.umask,
             close_fds=True,
-            preexec_fn=child_setup if (inv.tty or inv.ignore_signals) else None,
+            preexec_fn=child_setup if (inv.tty or inv.ctty or inv.ignore_signals) else None,
         )
     finally:
-        for fd in (out_w, err_w, in_r, slave):
+        # A controlling terminal that is nobody's stdin stays open here: on macOS it is gone when nobody holds it.
+        for fd in (out_w, err_w, in_r, None if inv.ctty else slave):
             if fd is not None:
                 os.close(fd)
 
@@ -223,6 +226,10 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
     def watch(fd):
         os.set_blocking(fd, False)
         sel.register(fd, selectors.EVENT_READ)
+
+    def echo():
+        """Whether the terminal still echoes what is typed."""
+        return bool(termios.tcgetattr(master)[3] & termios.ECHO)
 
     def said():
         """What the binary has written to stderr so far, with what still waits in the pipe. For a stopped
@@ -281,6 +288,14 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                             fcntl.ioctl(probe, termios.FIONREAD, left)
                         done = (stdin_fd is None and not pending_in and probe is not None
                                 and struct.unpack("i", bytes(left))[0] == 0)
+                    elif step.kind == "echo_off":
+                        done = not echo()
+                    elif step.kind == "answer_tty":
+                        # An answer made from what the terminal shows; asked again until there is one.
+                        made = step.arg(bytes(tty))
+                        if made is not None:
+                            os.write(master, made)
+                            done = True
                     elif step.kind == "call_said":
                         # Like call_pid, for an action that also needs what the binary has written so far.
                         step.arg(proc.pid, said)
@@ -325,6 +340,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         if [st for st in steps if not st.optional]:
             # A step list that did not run to its end proves nothing about the steps it skipped.
             step_failures.append("steps not reached before the binary ended: %s" % [(st.kind, st.arg) for st in steps])
+        echo_at_end = echo() if master is not None else None
         pipes_held = bool(sel.get_map()) and any(k.fd != master for k in sel.get_map().values())
         if after_exit is not None:
             after_exit()
@@ -343,7 +359,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
         close_stdin()
         if probe is not None:
             os.close(probe)
-        for fd in [f for f, dead in ((out_r, inv.dead_stdout), (err_r, inv.dead_stderr), (master, False)) if not dead]:
+        for fd in [f for f, dead in ((out_r, inv.dead_stdout), (err_r, inv.dead_stderr), (master, False), (slave, not inv.ctty)) if not dead]:
             if fd is not None:
                 try:
                     os.close(fd)
@@ -358,7 +374,7 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
             step_failures.append("full_stderr: the filler did not come back intact")
         err = err[prefill:]
     return Result(status, bytes(out), bytes(err), bytes(tty), proc.pid, elapsed, ended_wall or time.time(),
-                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids, lost, at_deadline)
+                  pipes_held, step_failures, pending, leftovers, survivors, stdio_ids, lost, echo_at_end, at_deadline)
 
 
 def _try_step(step: Step, proc, root: Root, err: bytearray, tty: bytearray, master) -> bool:

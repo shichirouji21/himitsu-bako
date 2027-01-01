@@ -55,6 +55,16 @@ hb_copy() { xclip -selection clipboard -in; }; hb_paste() { xclip -selection cli
 Expected: the `tools:` line. (On Linux, `hb_paste` prints nothing for an empty clipboard instead of the tool's
 complaint.)
 
+On macOS one block more. A new store there gets a protected identity, which a script cannot answer for, so these steps
+use a store with an `identity.txt`, as older versions make it. The block needs `age-keygen` on your `PATH`
+(`brew install age`, for example). The protected identity has steps of its own, after step 11.
+
+```bash store-macos
+mkdir -p -m 700 "$SECRET_STORE_DIR/secrets" && age-keygen -o "$SECRET_STORE_DIR/identity.txt" 2>/dev/null && echo 'store: with an identity.txt' || echo 'STOP: no identity.txt was made'
+```
+
+Expected: `store: with an identity.txt`.
+
 ## Steps
 
 1. **Save.**
@@ -63,8 +73,9 @@ complaint.)
    printf 'smoke-alpha-1' | hb_copy && printf 'alpha\n' | "$HB" -s && ls -1 "$SECRET_STORE_DIR" && echo 'step 1 done'
    ```
 
-   Expected: `Creating local age identity at …/store/identity.txt`, then `Secret name: Saved "alpha".`, then
-   `identity.txt`, `recipient.txt` and `secrets` on lines of their own, then `step 1 done`.
+   Expected: on Linux first `Creating local age identity at …/store/identity.txt`; then on both systems
+   `Secret name: Saved "alpha".`, `identity.txt`, `recipient.txt` and `secrets` on lines of their own, and
+   `step 1 done`.
 
 2. **Save a second one and a non-ASCII value.**
 
@@ -162,6 +173,52 @@ complaint.)
     ```
 
     Expected: `step 11 list:` directly followed by `step 11 done`, with no file named between them.
+
+## The protected identity (macOS)
+
+Here macOS asks you, five times in all: use Touch ID in some steps and the password in others. The store is a second one in
+the smoke directory. Run the blocks one after another in the same window.
+
+1. **A new store, with a backup.** Type `backup`, then the file name that the block printed, then a passphrase of
+   your own three times, then `one`.
+
+   ```bash
+   export SECRET_STORE_DIR="$HB_SMOKE_DIR/protected"; echo "file name: $HB_SMOKE_DIR/identity-backup.age"; printf 'smoke-one' | hb_copy; "$HB" -s
+   ```
+
+   Expected: one question of macOS, then `Created the protected identity`, `The backup … was checked`, `Saved "one".`
+
+2. **A reveal asks once.**
+
+   ```bash
+   "$HB" --timeout=0 one && hb_paste; echo; ls -1 "$SECRET_STORE_DIR"
+   ```
+
+   Expected: one question, `smoke-one`, and a list with `identity.enclave` and without `identity.txt`.
+
+3. **Cancel changes nothing.** Click Cancel.
+
+   ```bash
+   "$HB" --timeout=0 one
+   ```
+
+   Expected: `Error: the identity was not opened: the request was cancelled`.
+
+4. **Restore.** Type the passphrase of step 1.
+
+   ```bash
+   mv "$SECRET_STORE_DIR/identity.enclave" "$HB_SMOKE_DIR/old.enclave"; "$HB" --restore "$HB_SMOKE_DIR/identity-backup.age"
+   ```
+
+   Expected: one question, then `Restored the identity as`.
+
+5. **Migrate the first store.** Type `skip`.
+
+   ```bash
+   export SECRET_STORE_DIR="$HB_SMOKE_DIR/store"; "$HB" --migrate; ls -1 "$SECRET_STORE_DIR"
+   ```
+
+   Expected: one question, then `The identity is now protected`, and a list without `identity.txt`.
 
 ## Clean up
 
