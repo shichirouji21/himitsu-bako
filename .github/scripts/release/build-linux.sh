@@ -30,6 +30,8 @@ owner=$5
 [[ $(host_platform) == "$platform" ]] || die "container is $(host_platform), asked for $platform"
 
 log "Alpine $(cat /etc/alpine-release), $(uname -m)"
+# The image's own packages first: `apk add` leaves musl-utils at the image's version when it takes a newer musl.
+apk upgrade --no-cache > "$work/apk-upgrade.log" 2>&1 || { tail -n 40 "$work/apk-upgrade.log" >&2; die "apk upgrade failed"; }
 apk add --no-cache \
   bash curl git tar xz file binutils build-base python3 \
   gmp-dev gmp-static libffi-dev ncurses-dev \

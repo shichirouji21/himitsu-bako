@@ -26,10 +26,11 @@ licenses/                             NOTICE.md, BUILD-INFO.txt, COMPONENTS.tsv,
   program needs only libraries that come with GHC, so it is built before any package index exists.
 - **Linux is static.** The program, xclip and wl-clipboard are linked against musl in an Alpine container named by
   digest. One archive per architecture then serves glibc and musl systems, and nothing of the build machine can
-  get in. Shared libraries in the archive would need one archive per C library, which the names do not
-  allow. A bundled loader does not work here: the clipboard cleaner is the program started again by the path that
-  the system reports for it, and that would be the loader's. A static build from Nix leaves `/nix/store` paths in
-  the X11 libraries.
+  get in. The image's own packages are upgraded before others are added. Otherwise, once Alpine has rebuilt musl, the
+  container has the new musl beside the image's older musl-utils, and the notices cannot name one version. Shared
+  libraries in the archive would need one archive per C library, which the names do not allow. A bundled loader does
+  not work here: the clipboard cleaner is the program started again by the path that the system reports for it, and
+  that would be the loader's. A static build from Nix leaves `/nix/store` paths in the X11 libraries.
 - **Two builds of one commit can differ on Linux x86-64.** There the linker gets two of GHC's libraries, bytestring and
   containers, now in one order and now in the other. The program has the same parts then, in other places, and
   another checksum. On the other platforms every build of one program gave the same bytes.
