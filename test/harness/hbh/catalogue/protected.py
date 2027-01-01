@@ -1216,3 +1216,74 @@ def not_finished(ctx, obs):
 for n in (1, 2):
     sc("finishing-flush-%d-fails" % n, setup=both, tags=("identity_changes",), expect=not_finished,
        calls=lambda ctx, n=n: [call(ctx, [b"--migrate"], files={"fail-flush-%d" % n: "5"}), call(ctx, [b"--migrate"])])
+
+
+# ---------------------------------------------------------------- a new store that is not finished
+
+def new_refused(text):
+    """Refused after the backup was chosen: a new store is left with its directories and nothing in them."""
+    def expect(ctx, obs):
+        o = obs[0]
+        E.exit_fail(ctx, o)
+        E.stderr(ctx, o, WARN_NEW + ASK + ASK_FILE + E.err(text(ctx)))
+        E.tree_changes(ctx, o, added=[rb"store", rb"store/secrets"])
+        questions(ctx, 1)
+    return expect
+
+
+for word in NO_ADVICE:
+    sc("new-not-opened-%s" % word, setup=setup_new, calls=lambda ctx, word=word: [operation(ctx, NEW, [], answers=[word])],
+       expect=new_refused(lambda ctx, word=word: (b"this Mac's Secure Enclave did not protect the identity: " if word in ("busy", "other") else NOT_OPENED)
+                          + OPENING[word](ctx)[len(NOT_OPENED):]))
+
+
+def restore_interrupted(sig):
+    def expect(ctx, obs):
+        E.status(ctx, obs[0], "signal", int(sig))
+        same_store(ctx, obs[0])
+        questions(ctx, 0)
+        if not obs[0]["echo"]:
+            ctx.fail("the terminal does not echo any more")
+    return expect
+
+
+for how, sig, last in (("ctrl-c", signal.SIGINT, Step("send_tty", b"\x03")), ("sigterm", signal.SIGTERM, Step("signal", signal.SIGTERM)),
+                       ("sighup", signal.SIGHUP, Step("signal", signal.SIGHUP))):
+    sc("restore-%s-at-the-prompt" % how, setup=with_backup(copied_records), expect=restore_interrupted(sig),
+       calls=lambda ctx, last=last: [call(ctx, [b"--restore", backup_path(ctx)], tty=True, steps=prompt(ENTER, b"")[:2] + [last])])
+
+
+# ---------------------------------------------------------------- programs that know nothing of identity.enclave
+# The Linux form, which treats a store as 2.0.3 does, and 1.1.0, on a store that macOS has protected.
+
+def older(name, setup, argv, stdin, expect, sides):
+    scenario("pi-older-%s" % name, setup=lambda ctx: (setup(ctx), ctx.clipboard(ctx.canary)), calls=[Call(argv, stdin=stdin)],
+             expect=lambda ctx, obs: (kept(ctx, obs[0]), expect(ctx, obs[0])), sides=sides, machines=("linux",))
+
+
+def kept(ctx, o):
+    if [k for k in ("changed", "removed") if b"store/identity.enclave" in o["diff"][k]]:
+        ctx.fail("identity.enclave was touched")
+
+
+def refuses_by_d4(ctx, o):
+    path = ctx.root.pb("store", "identity.txt")
+    E.exit_fail(ctx, o)
+    E.stderr(ctx, o, E.err(b"identity file " + E.goq(path) + b" is missing but the store contains secrets; restore the identity file, "
+                           b"or move the old secret files away to start a new store"))
+    E.unchanged(ctx, o)
+
+
+def makes_a_second_identity(ctx, o):
+    E.exit_ok(ctx, o)
+    if b"store/identity.txt" not in o["diff"]["added"]:
+        ctx.fail("no identity.txt was made: %r" % o["diff"])
+
+
+older("save-with-records", protected_store, [b"-s"], b"x\n", refuses_by_d4, ("port",))
+older("save-without-records", lambda ctx: protected_store(ctx, names=()), [b"-s"], b"x\n", makes_a_second_identity, ("port",))
+# 1.1.0 makes a new identity although there are records, and its new record opens only with that one.
+older("1-1-0-save-with-records", protected_store, [b"-s"], b"x\n", makes_a_second_identity, ("baseline",))
+older("reveal", protected_store, [b"--timeout=0", b"alpha"], b"",
+      lambda ctx, o: (E.exit_fail(ctx, o), E.stderr(ctx, o, E.err(b"open " + ctx.root.pb("store", "identity.txt") + b": no such file or directory"))), ("port", "baseline"))
+older("reveal-beside-an-identity-txt", both, [b"--timeout=0", b"alpha"], b"", lambda ctx, o: (E.exit_ok(ctx, o), E.clipboard(ctx, o, ctx.value(b"alpha"))), ("port", "baseline"))
