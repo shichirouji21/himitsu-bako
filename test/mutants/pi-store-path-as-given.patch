@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Core/Location.hs
++++ b/src/HimitsuBako/Core/Location.hs
+@@ -55,7 +55,7 @@
+ layout dir =
+   StoreLayout
+     { storeDir = dir
+-    , storeRoot = cleanPath dir
++    , storeRoot = dir
+     , secretsDir = joinPath dir (BC.pack "secrets")
+     , identityFile = joinPath dir (BC.pack "identity.txt")
+     , protectedFile = joinPath dir (BC.pack "identity.enclave")

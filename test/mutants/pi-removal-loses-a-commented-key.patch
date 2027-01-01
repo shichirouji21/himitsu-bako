@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -658,7 +658,7 @@
+               _ | linkCount x /= 1 -> Left (PlainNames (fromIntegral (linkCount x)))
+               Left p -> Left (PlainNoKey p)
+               Right _ | furtherLine bytes -> Left PlainFurtherLine
+-              Right _ | furtherKey bytes -> Left PlainFurtherKey
++              Right _ | furtherKey bytes && False -> Left PlainFurtherKey
+               Right k -> Right (PlainFile k bytes (deviceID x, fileID x))
+   where
+     path = identityFile st

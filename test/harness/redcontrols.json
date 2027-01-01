@@ -470,6 +470,10 @@
   {
    "scenario": "pi-recipient-linked-to-the-removed-plain-file",
    "failure": "status|tree changed"
+  },
+  {
+   "scenario": "pi-recipient-legacy-through-two-links-to-a-protected-file-to-be",
+   "failure": "status|tree changed"
   }
  ],
  "pi-advice-without-a-reason": [
@@ -505,6 +509,94 @@
    "machines": [
     "darwin"
    ]
+  }
+ ],
+ "pi-backup-removed-by-name": [
+  {
+   "scenario": "pi-backup-name-given-to-another-command-window-closed",
+   "failure": "the backup of the other command was removed"
+  },
+  {
+   "scenario": "pi-backup-name-given-to-another-command-wrong-passphrase",
+   "failure": "the backup of the other command was removed"
+  },
+  {
+   "scenario": "pi-backup-failed-and-replaced",
+   "failure": "the file is gone|stderr"
+  }
+ ],
+ "pi-backup-known-by-number": [
+  {
+   "scenario": "pi-backup-failed-and-replaced-by-a-copy-with-more",
+   "failure": "the file is gone|stderr"
+  }
+ ],
+ "pi-removal-only-said": [
+  {
+   "scenario": "pi-backup-failed-and-directory-locked",
+   "failure": "stderr"
+  }
+ ],
+ "pi-published-without-the-backup": [
+  {
+   "scenario": "pi-migrate-backup-away-before-the-publication",
+   "failure": "the store was changed|status"
+  },
+  {
+   "scenario": "pi-migrate-backup-replaced-before-the-publication",
+   "failure": "the store was changed|status"
+  }
+ ],
+ "pi-a-link-is-a-proof": [
+  {
+   "scenario": "pi-finishing-with-a-link",
+   "failure": "status|tree changed"
+  },
+  {
+   "scenario": "pi-migrate-enclave-behind-a-link",
+   "failure": "identity.txt was removed"
+  }
+ ],
+ "pi-store-path-as-given": [
+  {
+   "scenario": "pi-migrate-store-path-with-a-missing-part",
+   "failure": "status|stderr"
+  },
+  {
+   "scenario": "pi-backup-in-a-store-spelled-through-a-link",
+   "failure": "stderr|status"
+  }
+ ],
+ "pi-recipient-emptied-first": [
+  {
+   "scenario": "pi-recipient-link-to-a-file-published-meanwhile",
+   "failure": "not the expected key"
+  },
+  {
+   "scenario": "pi-recipient-linked-to-the-protected-file",
+   "failure": "tree changed"
+  }
+ ],
+ "pi-link-to-nothing-is-empty": [
+  {
+   "scenario": "pi-secrets-lead-nowhere-migrate",
+   "failure": "stderr"
+  },
+  {
+   "scenario": "pi-store-leads-nowhere-migrate",
+   "failure": "stderr"
+  }
+ ],
+ "pi-removal-loses-a-commented-key": [
+  {
+   "scenario": "pi-migrate-finishing-another-key-in-a-comment",
+   "failure": "status|tree changed"
+  }
+ ],
+ "pi-backup-known-by-bytes": [
+  {
+   "scenario": "pi-backup-failed-and-replaced-by-a-copy",
+   "failure": "the file is gone|stderr"
   }
  ]
 }

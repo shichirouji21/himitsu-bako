@@ -41,7 +41,6 @@ import HimitsuBako.Shell.Files
   , removeFile
   , removeTemp
   , statSecretsDir
-  , writeRecipient
   )
 import HimitsuBako.Shell.Fzf (runFzf)
 import HimitsuBako.Shell.Platform (currentPlatform)
@@ -49,7 +48,7 @@ import HimitsuBako.Shell.Probe (lookPath, runtimeDir)
 import HimitsuBako.Shell.Process (newSpawner)
 import HimitsuBako.Shell.Prompt (prompt)
 import HimitsuBako.Shell.Signals (emit, finish, installHandlers, interrupted, newLifecycle)
-import HimitsuBako.Shell.Store (forSave, forUse, identityCommand, identityKey, recipientRule, stillThere, withoutRecords)
+import HimitsuBako.Shell.Store (forSave, forUse, identityCommand, identityKey, saveRecipient, stillThere, withoutRecords)
 
 data Ending = Done | ShowHelp
 
@@ -262,7 +261,7 @@ save ctx st = do
   identity <- forSave ctx st age keygen
   let key = identityKey identity
   recipient <- recipientOf (cSpawner ctx) keygen key `orFail` AgeFailed
-  w <- io (writeRecipient (recipientRule identity) st recipient)
+  w <- io (saveRecipient st identity recipient)
   case w of
     Left (Left p) -> failWith (RecipientIsIdentity p)
     Left (Right c) -> failWith (RecipientWrite c)

@@ -17,6 +17,7 @@ module HimitsuBako.Shell.Signals
   , installHandlers
   , emit
   , guardTemp
+  , guardOwn
   , releaseTemp
   , keeping
   , restoringTerminal
@@ -31,7 +32,7 @@ import Control.Exception (IOException, SomeException, try)
 import Control.Monad (forM_, forever, void)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (hPut)
-import qualified Data.Set as Set
+import qualified Data.Map.Strict as Map
 import System.Exit (ExitCode (..))
 import System.IO (Handle)
 import System.Posix.Process (exitImmediately)
@@ -47,7 +48,7 @@ data Phase = Running | Stopping | Finishing
 
 data State = State
   { phase :: Phase
-  , temps :: Set.Set ByteString
+  , temps :: Map.Map ByteString (IO ())  -- ^ by name, and how each is removed
   , terminal :: Maybe (IO ())  -- ^ gives the terminal back its settings
   }
 
@@ -59,7 +60,7 @@ data Lifecycle = Lifecycle
 
 newLifecycle :: Spawner -> (ByteString -> IO ()) -> IO Lifecycle
 newLifecycle sp remove = do
-  st <- newMVar (State Running Set.empty Nothing)
+  st <- newMVar (State Running Map.empty Nothing)
   pure (Lifecycle st sp remove)
 
 -- | The signals that end the command (C2), handled whatever their disposition
@@ -89,7 +90,7 @@ onSignal :: Lifecycle -> Signal -> IO ()
 onSignal lc s = do
   left <- modifyMVar (lcState lc) $ \st -> case phase st of
     Stopping -> pure (st, Nothing)
-    _ -> pure (State Stopping Set.empty Nothing, Just st)
+    _ -> pure (State Stopping Map.empty Nothing, Just st)
   case left of
     Nothing -> pure ()  -- the first signal is already ending the command
     Just was -> cleanup lc was >> dieBy s
@@ -108,7 +109,7 @@ cleanup :: Lifecycle -> State -> IO ()
 cleanup lc was = do
   attempt (closeSpawner (lcSpawner lc))
   attempt (stopAll (lcSpawner lc))
-  forM_ (Set.toList (temps was)) (attempt . lcRemove lc)
+  forM_ (Map.elems (temps was)) attempt
   forM_ (terminal was) $ \restore -> attempt (installHandler sigTTOU Ignore Nothing >> restore)
   where
     attempt :: IO () -> IO ()
@@ -129,18 +130,24 @@ emit lc h bytes = do
 -- exists until 'releaseTemp'. The creation runs under the lifecycle's lock, so
 -- a signal's cleanup either sees it registered or prevents it.
 guardTemp :: Lifecycle -> ByteString -> IO (Either e a) -> IO (Either e a)
-guardTemp lc path create = do
+guardTemp lc path = guardOwn lc path (const (lcRemove lc path))
+
+-- | The same for a file under a name that others can use as well: what removes
+-- it is made from what was created, so that it can tell the file from another
+-- one that stands at the name by then.
+guardOwn :: Lifecycle -> ByteString -> (a -> IO ()) -> IO (Either e a) -> IO (Either e a)
+guardOwn lc path removal create = do
   r <- modifyMVar (lcState lc) $ \st ->
     if phase st /= Running
       then pure (st, Nothing)
       else do
         x <- create
-        pure (either (const st) (const st {temps = Set.insert path (temps st)}) x, Just x)
+        pure (either (const st) (\made -> st {temps = Map.insert path (removal made) (temps st)}) x, Just x)
   maybe waitForEnd pure r
 
 -- | The temporary file was renamed, linked and removed, or removed.
 releaseTemp :: Lifecycle -> ByteString -> IO ()
-releaseTemp lc path = modifyMVar_ (lcState lc) $ \st -> pure st {temps = Set.delete path (temps st)}
+releaseTemp lc path = modifyMVar_ (lcState lc) $ \st -> pure st {temps = Map.delete path (temps st)}
 
 -- | A step that succeeds together with the end of these files' registration:
 -- both happen under the lifecycle's lock, so a signal finds the step not taken
@@ -152,7 +159,7 @@ keeping lc paths step = do
       then pure (st, Nothing)
       else do
         x <- step
-        pure (either (const st) (const st {temps = foldr Set.delete (temps st) paths}) x, Just x)
+        pure (either (const st) (const st {temps = foldr Map.delete (temps st) paths}) x, Just x)
   maybe waitForEnd pure r
 
 -- | While a tool may change the terminal: `restore` runs when the tool is done,
@@ -169,7 +176,7 @@ restoringTerminal lc restore act = do
 finish :: Lifecycle -> IO () -> ExitCode -> IO a
 finish lc final code = do
   left <- modifyMVar (lcState lc) $ \st -> case phase st of
-    Running -> pure (st {phase = Finishing, temps = Set.empty, terminal = Nothing}, Just st)
+    Running -> pure (st {phase = Finishing, temps = Map.empty, terminal = Nothing}, Just st)
     _ -> pure (st, Nothing)
   case left of
     Nothing -> waitForEnd

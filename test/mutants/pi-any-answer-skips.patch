@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -217,7 +217,7 @@
+@@ -213,7 +213,7 @@
    say ctx (warning asking)
    line <- ask question
    case answer line of

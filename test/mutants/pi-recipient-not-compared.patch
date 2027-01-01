@@ -1,11 +1,11 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -341,7 +341,7 @@
-         pure $ case (same, link, plain) of
-           (RecipientAbsent, Right _, _) -> Same
-           (NotSame, _, Same) -> Same
--          _ -> same
-+          _ -> NotSame
-     lastPart = B.takeWhileEnd (/= 47)
- 
- -- | W3's comparison. Only "recipient.txt does not exist" skips it; any other
+@@ -389,7 +389,7 @@
+       case mine of
+         Left e -> failed "stat" e
+         Right x
+-          | or [sameStatus x y | (_, Right y) <- others] -> isIdentity
++          | or [sameStatus x y && False | (_, Right y) <- others] -> isIdentity
+           | ((p, e) : _) <- [(p, e) | (p, Left e) <- others, not (isDoesNotExistError e)] -> pure (Left (Right (renderOs (osError (BC.pack "stat") p e))))
+           | otherwise -> do
+               w <- try' (setFdSize fd 0) >>= either (pure . Left) (const (writeAll fd (recipient <> BC.pack "\n")))

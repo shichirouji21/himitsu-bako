@@ -1,0 +1,11 @@
+--- a/platform/macos/HimitsuBako/Shell/Store.hs
++++ b/platform/macos/HimitsuBako/Shell/Store.hs
+@@ -180,7 +180,7 @@
+   line <- io (unseal MayAsk why again) >>= either (refuse st . newlySealed) pure
+   unless (line == keyLineBytes key) (refuse st SealedOtherwise)
+   backup <- traverse (makeBackup ctx st age key) wanted
+-  let stands = maybe (pure True) (fmap (== Complete) . standing . backupMade) backup
++  let stands = maybe (pure True) (fmap (const True) . standing . backupMade) backup
+       allReady = (&&) <$> ready <*> stands
+   published <-
+     (publishProtected syncFully (guard ctx) (keeping (cLife ctx) (maybe [] pure wanted)) allReady st file `orFail` (RawFailure . problemText st . NotWritten))

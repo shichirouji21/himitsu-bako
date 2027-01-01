@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -773,7 +773,7 @@
+   s <- standing m
+   case s of
+     Gone -> pure NotThere
+-    Replaced -> pure LeftOther
++    Replaced -> Removed <$ removeTemp (madePath m)
+     Unseen e -> pure (NotRemoved e)
+     _ -> either (NotRemoved . osError (BC.pack "remove") (madePath m)) (const Removed) <$> try' (removeLink (madePath m))
+ 

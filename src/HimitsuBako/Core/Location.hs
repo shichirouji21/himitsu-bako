@@ -20,6 +20,7 @@ data Platform = MacOS | Linux
 
 data StoreLayout = StoreLayout
   { storeDir :: ByteString  -- ^ as given (Go keeps SECRET_STORE_DIR uncleaned)
+  , storeRoot :: ByteString  -- ^ cleaned: the directory that the names of the files below lead to
   , secretsDir :: ByteString
   , identityFile :: ByteString
   , protectedFile :: ByteString  -- ^ of meaning on macOS only
@@ -54,6 +55,7 @@ layout :: ByteString -> StoreLayout
 layout dir =
   StoreLayout
     { storeDir = dir
+    , storeRoot = cleanPath dir
     , secretsDir = joinPath dir (BC.pack "secrets")
     , identityFile = joinPath dir (BC.pack "identity.txt")
     , protectedFile = joinPath dir (BC.pack "identity.enclave")

@@ -8,6 +8,7 @@ module HimitsuBako.Core.Identity
   , readIdentity
   , firstKeyLine
   , furtherLine
+  , furtherKey
   , trimSpace
   , Presence (..)
   , IdentityAction (..)
@@ -15,7 +16,7 @@ module HimitsuBako.Core.Identity
   ) where
 
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B (drop, isPrefixOf, isSuffixOf, length, pack, split, take, uncons)
+import qualified Data.ByteString as B (drop, isInfixOf, isPrefixOf, isSuffixOf, length, map, pack, split, take, uncons)
 import qualified Data.ByteString.Char8 as BC (pack)
 
 import qualified HimitsuBako.Core.Bech32 as Bech32
@@ -63,6 +64,13 @@ firstKeyLine content = case contentLines content of
 -- (C11), and removing the file would lose it.
 furtherLine :: ByteString -> Bool
 furtherLine = not . null . drop 1 . contentLines
+
+-- | Whether a further line, a comment included, holds a secret key. Somebody
+-- may need it for other files.
+furtherKey :: ByteString -> Bool
+furtherKey content = length (filter (B.isInfixOf (BC.pack "AGE-SECRET-KEY-") . B.map upper) (B.split 10 content)) > 1
+  where
+    upper w = if w >= 97 && w <= 122 then w - 32 else w
 
 -- | The trimmed lines that are neither empty nor comments.
 contentLines :: ByteString -> [ByteString]

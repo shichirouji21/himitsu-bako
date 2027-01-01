@@ -14,11 +14,13 @@ module HimitsuBako.Core.Protection
   , provisioned
   , restored
   , backupWritten
+  , backupLost
   , finished
   , alreadyProtected
   , overtaken
-  , withBackupRemoved
-  , withBackupKept
+  , BackupNow (..)
+  , withBackup
+  , Origin (..)
   ) where
 
 import Data.ByteString (ByteString)
@@ -30,6 +32,10 @@ import HimitsuBako.Core.Identity (trimSpace)
 import HimitsuBako.Core.Location (StoreLayout (..))
 import HimitsuBako.Core.ProtectedFile (Unreadable (..))
 import HimitsuBako.Core.Quote (goQuote)
+
+-- | Which of the three made a protected identity.
+data Origin = NewStore | Migration | Restoration
+  deriving (Eq, Show)
 
 data Problem
   = TwoIdentities
@@ -50,6 +56,8 @@ data Problem
   | PlainHasNames Int
   | PlainIsRecipientFile
   | PlainHasFurtherLine
+  | PlainHasFurtherKey
+  | EnclaveIsLink
   | PlainWasChanged
   | ProtectedWasChanged
   | PlainNotRemoved OsError
@@ -60,11 +68,12 @@ data Problem
   | BackupUnplaced OsError
   | BackupFailed ByteString ByteString  -- ^ file, cause
   | BackupDiffers ByteString
+  | BackupNotStanding ByteString
   | BackupUnopened ByteString ByteString  -- ^ file, cause
   | BackupNoKey ByteString
   | BackupOpensNothing ByteString Int
   | NotWritten ByteString
-  | NotConfirmed ByteString
+  | NotConfirmed Origin ByteString
   | IdentityChangedMeanwhile
   | Differing Int Int Int  -- ^ records, opened with identity.txt, opened with identity.enclave
   | BesidePlain Problem  -- ^ the same with the protected file, where identity.txt is there too
@@ -83,9 +92,9 @@ explain st aside p = case p of
     s "the store has two identities, " <> plain <> s " and " <> enclave
       <> s "; himitsu-bako --migrate finishes an unfinished migration, or says how the two differ"
   NoIdentityForRecords ->
-    s "the store " <> goQuote (storeDir st)
+    s "the store " <> goQuote (storeRoot st)
       <> s " contains secrets and no identity; put its identity file back, or restore a backup of it with himitsu-bako --restore FILE"
-  NoIdentityYet -> s "the store " <> goQuote (storeDir st) <> s " has no identity yet; the first save creates one"
+  NoIdentityYet -> s "the store " <> goQuote (storeRoot st) <> s " has no identity yet; the first save creates one"
   HasIdentity f -> s "the store already has the identity " <> goQuote f <> s ", and an identity is never replaced; to use another one, move that file aside first (do not delete it)"
   StateUnclear e -> s "could not tell whether the store has an identity: " <> renderOsError e
   NotOpened r -> case failure r of
@@ -107,12 +116,17 @@ explain st aside p = case p of
   PlainIsNoFile -> plain <> s " is not a regular file (a symbolic link, for example); nothing was changed"
   PlainHasNames n ->
     plain <> s (" has " ++ show n ++ " names (hard links), and the others would keep the key unprotected; remove them first. ")
-      <> s "A file .hb-identity-* in the store directory is left from an interrupted save. Nothing was changed"
+      <> s "If the store directory has a file .hb-identity-*, an interrupted save left it. Nothing was changed"
   PlainIsRecipientFile -> plain <> s " and " <> goQuote (recipientFile st) <> s " are the same file; nothing was changed"
   PlainHasFurtherLine -> plain <> s " holds a further line besides the key, which would be lost; move it elsewhere first. Nothing was changed"
-  PlainWasChanged -> plain <> s " was changed meanwhile and was not removed; the store now has two identities, and himitsu-bako --migrate says what to do"
-  ProtectedWasChanged -> enclave <> s " was changed meanwhile, so " <> plain <> s " was not removed; himitsu-bako --migrate says what to do"
-  PlainNotRemoved e -> s "the identity is protected, and the unprotected file could not be removed: " <> renderOsError e <> s "; himitsu-bako --migrate tries again"
+  PlainHasFurtherKey -> plain <> s " holds another secret key in a comment, which would be lost; move it elsewhere first. Nothing was changed"
+  EnclaveIsLink -> enclave <> s " is a symbolic link, and without " <> plain <> s " the key would lie only where it leads; put the file itself there first. Nothing was changed"
+  PlainWasChanged -> plain <> s " is no longer the file that was imported, and was not removed; himitsu-bako --migrate says what to do"
+  ProtectedWasChanged -> enclave <> s " is no longer the file that this command opened, so " <> plain <> s " was not removed; himitsu-bako --migrate says what to do"
+  PlainNotRemoved e ->
+    s "the identity is protected, and the unprotected file could not be removed: " <> renderOsError e
+      <> s ". Until it is gone no other command runs. Either make it removable (a file that Finder calls locked is not) and run himitsu-bako --migrate again, or move "
+      <> enclave <> s " aside (do not delete it) to go back to the unprotected identity"
   NoBackupName -> s "the backup needs a file name"
   BackupTilde f -> s "the name " <> goQuote f <> s " begins with ~, which is not replaced by the home directory here; write the whole path, or ./~ for a file of that name"
   BackupExists f -> goQuote f <> s " exists already; a backup never replaces a file"
@@ -120,12 +134,16 @@ explain st aside p = case p of
   BackupUnplaced e -> s "the backup cannot be written there: " <> renderOsError e
   BackupFailed f c -> s "no backup was made at " <> goQuote f <> s ": " <> c
   BackupDiffers f -> s "the backup " <> goQuote f <> s " did not open to the same identity"
+  BackupNotStanding f -> goQuote f <> s " is no longer the backup that was checked, so it does not count as one; the identity was left as it is"
   BackupUnopened f c -> s "could not open the backup " <> goQuote f <> s ": " <> c
   BackupNoKey f -> s "the backup " <> goQuote f <> s " does not hold an age identity"
   BackupOpensNothing f n -> s "the identity in " <> goQuote f <> s (" opens none of the " ++ show n ++ " records of this store; nothing was changed")
   NotWritten c -> s "failed to write the protected identity: " <> c
-  NotConfirmed c ->
-    s "the protected identity " <> enclave <> s " was written, and the disk did not confirm it (" <> c <> s "); run the command again"
+  NotConfirmed origin c ->
+    s "the protected identity " <> enclave <> s " was written, and the disk did not confirm it (" <> c <> s "). " <> case origin of
+      NewStore -> s "No secret was saved; save it again"
+      Migration -> plain <> s " is still there; himitsu-bako --migrate confirms and finishes"
+      Restoration -> s "The store can be used, and nothing has to be repeated; keep the backup"
   IdentityChangedMeanwhile -> s "the identity of the store was changed meanwhile; nothing was saved"
   Differing n a b ->
     plain <> s " and " <> enclave <> s (" hold different identities. Of " ++ show n ++ " records the first opens " ++ show a ++ " and the second " ++ show b)
@@ -179,12 +197,16 @@ placeQuestion = BC.pack "New file for the backup: "
 passphraseNotice :: ByteString
 passphraseNotice =
   BC.pack
-    "age asks for a passphrase twice, and a third time to check the backup. If you leave it empty, age makes one and shows it here.\n"
+    "age asks for a passphrase twice, and a third time to check the backup. Without the passphrase nobody can open the backup: keep it in a safe place. If you leave it empty, age makes one and shows it here once.\n"
 
 -- ---------------------------------------------------------------- results
 
 backupWritten :: ByteString -> ByteString
-backupWritten f = BC.pack "The backup " <> goQuote f <> BC.pack " was checked and opens to this identity. It does not hold the secrets themselves.\n"
+backupWritten f = BC.pack "The backup " <> goQuote f <> BC.pack " was checked and opens to this identity, with its passphrase only. It does not hold the secrets themselves.\n"
+
+-- | After the publication, when the file is not the one that was checked.
+backupLost :: ByteString -> ByteString
+backupLost f = BC.pack "Warning: " <> goQuote f <> BC.pack " is no longer the backup that was checked. Make another one now: himitsu-bako --backup FILE\n"
 
 provisioned :: StoreLayout -> ByteString
 provisioned st = BC.pack "Created the protected identity " <> goQuote (protectedFile st) <> BC.pack ".\n"
@@ -206,14 +228,31 @@ finished = BC.pack "This command did not check a backup; himitsu-bako --backup F
 alreadyProtected :: StoreLayout -> ByteString
 alreadyProtected st = BC.pack "The identity is protected already, in " <> goQuote (protectedFile st) <> BC.pack ".\n"
 
--- | Another command was faster; the store is looked at again.
-overtaken :: Maybe ByteString -> ByteString
-overtaken backup = BC.pack "Another command changed the identity of the store meanwhile." <> maybe mempty removed backup <> BC.pack "\n"
+-- | The store is not what it was when the command began, and is looked at again.
+overtaken :: Maybe (ByteString, BackupNow) -> ByteString
+overtaken backup = BC.pack "The store changed meanwhile, and is looked at again" <> maybe mempty (uncurry backupNow) backup <> BC.pack ".\n"
+
+-- | What was seen of a backup after the command gave it up, or kept it.
+data BackupNow
+  = BackupRemoved
+  | BackupAway
+  | BackupOther
+  | BackupStuck OsError
+  | BackupStays
+  | BackupChanged
+
+-- | A reason, and after it what became of the backup.
+withBackup :: ByteString -> BackupNow -> ByteString -> ByteString
+withBackup file now why = why <> backupNow file now
+
+backupNow :: ByteString -> BackupNow -> ByteString
+backupNow file now = case now of
+  BackupRemoved -> s "; the backup " <> f <> s " was removed"
+  BackupAway -> s "; the backup " <> f <> s " is no longer there"
+  BackupOther -> s "; " <> f <> s " is another file by now, and was left alone"
+  BackupStuck e -> s "; the backup " <> f <> s " could not be removed (" <> renderOsError e <> s "), and does not count as one"
+  BackupStays -> s "; the backup " <> f <> s " was checked and stays"
+  BackupChanged -> s "; " <> f <> s " is no longer the backup that was checked"
   where
-    removed f = BC.pack " The backup " <> goQuote f <> BC.pack " was removed."
-
-withBackupRemoved :: ByteString -> ByteString -> ByteString
-withBackupRemoved file why = why <> BC.pack "; the backup " <> goQuote file <> BC.pack " was removed"
-
-withBackupKept :: ByteString -> ByteString -> ByteString
-withBackupKept file why = why <> BC.pack "; the backup " <> goQuote file <> BC.pack " was checked and stays"
+    s = BC.pack
+    f = goQuote file

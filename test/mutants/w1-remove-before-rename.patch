@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -713,7 +713,7 @@
+@@ -871,7 +871,7 @@
                      case v of
                        Left why -> pure (Left why)
                        -- Go's os.Rename error: "rename <old> <new>: <cause>".

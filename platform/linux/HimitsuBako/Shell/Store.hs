@@ -7,7 +7,7 @@ module HimitsuBako.Shell.Store
   , forUse
   , forSave
   , withoutRecords
-  , recipientRule
+  , saveRecipient
   , stillThere
   , identityCommand
   ) where
@@ -21,7 +21,7 @@ import HimitsuBako.Core.Identity (KeyLine)
 import HimitsuBako.Core.Location (StoreLayout (..))
 import HimitsuBako.Shell.Age (Age, AgeKeygen, generateKey)
 import HimitsuBako.Shell.Command (App, Ctx (..), failWith, guard, orFail, say)
-import HimitsuBako.Shell.Files (Published (..), RecipientRule (..), publishIdentity)
+import HimitsuBako.Shell.Files (Published (..), publishIdentity, writeRecipient)
 import HimitsuBako.Shell.Plain (loadPlain, plainForSave)
 
 newtype Identity = Identity KeyLine
@@ -49,9 +49,9 @@ forSave ctx st _ keygen = plainForSave st >>= fmap Identity . maybe create pure
 withoutRecords :: StoreLayout -> App ()
 withoutRecords _ = pure ()
 
--- | W3, for the identity that a save uses.
-recipientRule :: Identity -> RecipientRule
-recipientRule _ = PlainOnly
+-- | recipient.txt for the identity that a save uses (W3).
+saveRecipient :: StoreLayout -> Identity -> ByteString -> IO (Either (Either ByteString ByteString) ())
+saveRecipient st _ = writeRecipient st
 
 -- | Directly before a save commits its record. Left: why it must not.
 stillThere :: StoreLayout -> Identity -> IO (Either ByteString ())

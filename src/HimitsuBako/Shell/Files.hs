@@ -42,7 +42,8 @@ module HimitsuBako.Shell.Files
   , readWhole
   , identityPresence
   , writeRecipient
-  , RecipientRule (..)
+  , writeRecipientBeside
+  , NewLink (..)
   , Guard
   , publishIdentity
   , Published (..)
@@ -52,6 +53,7 @@ module HimitsuBako.Shell.Files
   , Flush
   , Keep
   , readProtected
+  , readProtectedHere
   , publishProtected
   , flushPath
   , PlainFile (..)
@@ -61,6 +63,12 @@ module HimitsuBako.Shell.Files
   , Retired (..)
   , BackupPlace (..)
   , backupPlace
+  , GuardOwn
+  , Made
+  , Standing (..)
+  , standing
+  , Fate (..)
+  , removeMade
   , writeBackup
   , flushBackup
   , openTerminal
@@ -75,9 +83,9 @@ module HimitsuBako.Shell.Files
   ) where
 
 import Control.Exception (IOException, bracket, finally, onException, try)
-import Control.Monad (unless)
+import Control.Monad (filterM, unless)
 import Data.ByteString (ByteString)
-import qualified Data.ByteString as B (append, drop, empty, isSuffixOf, length, map, null, pack, take, takeWhileEnd, unpack)
+import qualified Data.ByteString as B (append, drop, empty, isPrefixOf, isSuffixOf, length, map, null, pack, take, takeWhileEnd, unpack)
 import qualified Data.ByteString.Char8 as BC (pack)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
@@ -86,9 +94,11 @@ import GHC.IO.Exception (IOException (ioe_errno))
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, isEOFError)
 import System.Posix.Directory.ByteString (closeDirStream, createDirectory, openDirStream, readDirStream)
 import System.Posix.Files.ByteString
-  ( createLink
+  ( FileStatus
+  , createLink
   , fileID
   , deviceID
+  , getFdStatus
   , getFileStatus
   , getSymbolicLinkStatus
   , isDirectory
@@ -99,6 +109,7 @@ import System.Posix.Files.ByteString
   , removeLink
   , rename
   , setFdMode
+  , setFdSize
   , setFileMode
   )
 import System.Posix.IO.ByteString
@@ -114,8 +125,8 @@ import System.Posix.Types (DeviceID, Fd, FileID)
 import System.Posix.Unistd (fileSynchronise)
 
 import HimitsuBako.Core.Error (OsError (..), OsErrorKind (..), a5Unreadable, ioCause)
-import HimitsuBako.Core.Identity (IdentityProblem, KeyLine, Presence (..), furtherLine, keyLineBytes, readIdentity)
-import HimitsuBako.Core.Location (StoreLayout (..), cleanPath, joinPath)
+import HimitsuBako.Core.Identity (IdentityProblem, KeyLine, Presence (..), furtherKey, furtherLine, keyLineBytes, readIdentity)
+import HimitsuBako.Core.Location (StoreLayout (..), joinPath)
 import HimitsuBako.Core.ProtectedFile (protectedLimit)
 import HimitsuBako.Core.Records (isRecordName, newRecordName)
 import HimitsuBako.Core.StoreState (Listing (..), Look (..), StoreState, storeState)
@@ -203,15 +214,32 @@ listRecords :: ByteString -> IO [ByteString]
 listRecords dir = either (const []) id <$> recordsIn dir
 
 -- | The same where a listing that fails must not look like an empty one. A
--- directory that is not there has no records.
-recordsOf :: ByteString -> IO (Either OsError [ByteString])
-recordsOf dir = do
-  r <- recordsIn dir
-  pure $ case r of
-    Right paths -> Right paths
+-- store or a secrets/ that is not there has no records; a link to nothing in
+-- their place says nothing about the records.
+recordsOf :: StoreLayout -> IO (Either OsError [ByteString])
+recordsOf st = do
+  r <- recordsIn (secretsDir st)
+  case r of
+    Right paths -> pure (Right paths)
     Left e
-      | isDoesNotExistError e -> Right []
-      | otherwise -> Left (osError (BC.pack "open") dir e)
+      | isDoesNotExistError e -> do
+          broken <- filterM leadsNowhere [storeRoot st, secretsDir st]
+          case broken of
+            (p : _) -> pure (Left (OsError (BC.pack "open") p (BC.pack "a symbolic link to a missing directory") OtherOs))
+            [] -> do
+              -- Made in the meantime by another command, perhaps.
+              again <- recordsIn (secretsDir st)
+              pure $ case again of
+                Right paths -> Right paths
+                Left e2
+                  | isDoesNotExistError e2 -> Right []
+                  | otherwise -> Left (osError (BC.pack "open") (secretsDir st) e2)
+      | otherwise -> pure (Left (osError (BC.pack "open") (secretsDir st) e))
+  where
+    leadsNowhere p = do
+      entry <- lookAt p
+      there <- try' (getFileStatus p)
+      pure (entry == There && either isDoesNotExistError (const False) there)
 
 recordsIn :: ByteString -> IO (Either IOException [ByteString])
 recordsIn dir = do
@@ -298,51 +326,98 @@ recordHeader path = do
 
 -- ---------------------------------------------------------------- W3
 
--- | Which identity file recipient.txt must not be.
-data RecipientRule
-  = PlainOnly  -- ^ W3: identity.txt, which is there
-  | PlainOrProtected  -- ^ the same, and a link to an identity.enclave that is not there yet
-  | ProtectedOnly  -- ^ identity.enclave, which is there; and no link to nothing, which could lead to a removed identity.txt
-
 -- | recipient.txt written in place as the baseline writes it, after refusing
--- when it is the same file as an identity file (W3), or a link through which
--- one would be made. Left: the AppError text part.
-writeRecipient :: RecipientRule -> StoreLayout -> ByteString -> IO (Either (Either ByteString ByteString) ())
-writeRecipient rule st recipient = do
-  same <- comparison
+-- when it is the same file as identity.txt (W3). Left: the AppError text part.
+writeRecipient :: StoreLayout -> ByteString -> IO (Either (Either ByteString ByteString) ())
+writeRecipient st recipient = do
+  same <- sameFile (recipientFile st) (identityFile st)
   case same of
     Same -> pure (Left (Left (recipientFile st)))
-    Unknown e -> pure (Left (Right (render e)))
+    Unknown e -> pure (Left (Right (renderOs e)))
     _ -> do
       o <- try' (openFd (recipientFile st) WriteOnly flags {creat = Just 0o600, trunc = True})
       case o of
-        Left e -> pure (Left (Right (render (osError (BC.pack "open") (recipientFile st) e))))
+        Left e -> pure (Left (Right (renderOs (osError (BC.pack "open") (recipientFile st) e))))
         Right fd -> do
           w <- writeAll fd (recipient <> BC.pack "\n") `finally` closeFd fd
           case w of
-            Left e -> pure (Left (Right (render (osError (BC.pack "write") (recipientFile st) e))))
+            Left e -> pure (Left (Right (renderOs (osError (BC.pack "write") (recipientFile st) e))))
             Right () -> do
               _ <- try' (setFileMode (recipientFile st) 0o600)
               pure (Right ())
+
+-- | What a recipient.txt that is a link to nothing is good for.
+data NewLink
+  = MakeTarget  -- ^ as the baseline: the file it leads to is made, unless that is an identity file
+  | RefuseLink  -- ^ nothing: it could lead to an identity.txt that was removed
+
+-- | W3 where a store can have two identity files, and a migration can publish
+-- one at any moment (macOS). The file is opened as it is, compared by its
+-- descriptor with both, and only then emptied and written. Where there is none
+-- it is made in one step that follows no link.
+writeRecipientBeside :: NewLink -> StoreLayout -> ByteString -> IO (Either (Either ByteString ByteString) ())
+writeRecipientBeside newLink st recipient = existing (3 :: Int)
   where
-    render e = osOp e <> BC.pack " " <> osPath e <> BC.pack ": " <> osCause e
-    comparison = case rule of
-      PlainOnly -> sameFile (recipientFile st) (identityFile st)
-      PlainOrProtected -> do
-        same <- sameFile (recipientFile st) (identityFile st)
-        target <- try' (readSymbolicLink (recipientFile st))
-        pure $ case (same, target) of
-          (RecipientAbsent, Right t) | lastPart t == lastPart (protectedFile st) -> Same
-          _ -> same
-      ProtectedOnly -> do
-        same <- sameFile (recipientFile st) (protectedFile st)
-        link <- try' (getSymbolicLinkStatus (recipientFile st))
-        plain <- sameFile (recipientFile st) (identityFile st)
-        pure $ case (same, link, plain) of
-          (RecipientAbsent, Right _, _) -> Same
-          (NotSame, _, Same) -> Same
-          _ -> same
-    lastPart = B.takeWhileEnd (/= 47)
+    path = recipientFile st
+    identities = [identityFile st, protectedFile st]
+    failed op e = pure (Left (Right (renderOs (osError (BC.pack op) path e))))
+    isIdentity = pure (Left (Left path))
+    existing tries = do
+      o <- try' (openFd path WriteOnly flags)
+      case o of
+        Right fd -> write fd
+        Left e
+          | isDoesNotExistError e -> absent tries
+          | otherwise -> failed "open" e
+    absent tries = do
+      entry <- lookAt path
+      case (entry, newLink) of
+        (There, RefuseLink) -> isIdentity
+        (There, MakeTarget) -> do
+          leads <- leadsToIdentity st path
+          if leads then isIdentity else try' (openFd path WriteOnly flags {creat = Just 0o600}) >>= either (failed "open") write
+        _ -> do
+          o <- try' (openFd path WriteOnly flags {creat = Just 0o600, exclusive = True})
+          case o of
+            Right fd -> write fd
+            Left e
+              | isAlreadyExistsError e && tries > 0 -> existing (tries - 1)
+              | otherwise -> failed "open" e
+    write fd = (`finally` closeFd fd) $ do
+      mine <- try' (getFdStatus fd)
+      others <- mapM (\p -> fmap ((,) p) (try' (getFileStatus p))) identities
+      case mine of
+        Left e -> failed "stat" e
+        Right x
+          | or [sameStatus x y | (_, Right y) <- others] -> isIdentity
+          | ((p, e) : _) <- [(p, e) | (p, Left e) <- others, not (isDoesNotExistError e)] -> pure (Left (Right (renderOs (osError (BC.pack "stat") p e))))
+          | otherwise -> do
+              w <- try' (setFdSize fd 0) >>= either (pure . Left) (const (writeAll fd (recipient <> BC.pack "\n")))
+              case w of
+                Left e -> failed "write" e
+                Right () -> Right () <$ try' (setFdMode fd 0o600)
+
+-- | Whether a chain of links ends at one of the store's identity names, which
+-- need not exist. macOS's file systems mostly do not tell letter cases apart.
+leadsToIdentity :: StoreLayout -> ByteString -> IO Bool
+leadsToIdentity st = go (40 :: Int)
+  where
+    go 0 _ = pure True
+    go n p = do
+      link <- try' (readSymbolicLink p)
+      case link of
+        Right t -> go (n - 1) (if BC.pack "/" `B.isPrefixOf` t then t else directoryOf p <> t)
+        Left _ -> do
+          dir <- try' (getFileStatus (directoryOf p))
+          root <- try' (getFileStatus (storeRoot st))
+          pure $ case (dir, root) of
+            (Right a, Right b) -> sameStatus a b && lower (name p) `elem` map (lower . name) [identityFile st, protectedFile st]
+            _ -> False
+    name = B.takeWhileEnd (/= 47)
+    lower = B.map (\w -> if w >= 65 && w <= 90 then w + 32 else w)
+
+sameStatus :: FileStatus -> FileStatus -> Bool
+sameStatus x y = deviceID x == deviceID y && fileID x == fileID y
 
 -- | W3's comparison. Only "recipient.txt does not exist" skips it; any other
 -- failure to compare refuses the save (W3).
@@ -360,7 +435,7 @@ sameFile rp ip = do
       pure $ case si of
         Left e -> Unknown (osError (BC.pack "stat") ip e)
         Right y
-          | deviceID x == deviceID y && fileID x == fileID y -> Same
+          | sameStatus x y -> Same
           | otherwise -> NotSame
 
 writeAll :: Fd -> ByteString -> IO (Either IOException ())
@@ -392,7 +467,7 @@ publishIdentity (guard, release) st key = do
   case t of
     Left why -> pure (Left why)
     Right token -> do
-      let tmp = joinPath (cleanPath (storeDir st)) (BC.pack ".hb-identity-" <> token)
+      let tmp = joinPath (storeRoot st) (BC.pack ".hb-identity-" <> token)
       made <- guard tmp (try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
       case made of
         Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
@@ -437,7 +512,7 @@ observeStore st = do
   later <-
     if first == (Missing, Missing)
       then do
-        listing <- recordsOf (secretsDir st)
+        listing <- recordsOf st
         second <- both
         pure (Just (seen listing, second))
       else pure Nothing
@@ -470,30 +545,43 @@ flushed flush path fd = either (Left . number) Right <$> flush fd
     number n = osError (BC.pack "sync") path (errnoToIOError "sync" (Errno (fromIntegral n)) Nothing Nothing)
 
 -- | The whole of identity.enclave: a regular file of bounded size, opened
--- without waiting for anybody.
+-- without waiting for anybody. It may be reached through a link.
 readProtected :: ByteString -> IO (Either OsError ByteString)
-readProtected path = do
-  s <- try' (getFileStatus path)
+readProtected = readBounded (getFileStatus, False)
+
+-- | The same for the file that stands at the name itself. Where the plaintext
+-- identity is to go, a link is no proof: the key would lie where it leads.
+readProtectedHere :: ByteString -> IO (Either OsError ByteString)
+readProtectedHere = readBounded (getSymbolicLinkStatus, True)
+
+readBounded :: (ByteString -> IO FileStatus, Bool) -> ByteString -> IO (Either OsError ByteString)
+readBounded (status, here) path = do
+  s <- try' (status path)
   case s of
     Left e -> pure (Left (osError (BC.pack "open") path e))
     Right x
+      | isSymbolicLink x -> pure (Left (OsError (BC.pack "open") path (BC.pack "a symbolic link") LinkLoop))
       | not (isRegularFile x) -> pure (Left (OsError (BC.pack "open") path (BC.pack "not a regular file") NotRegular))
       | otherwise -> do
-          o <- try' (openFd path ReadOnly flags {nonBlock = True})
+          o <- try' (openFd path ReadOnly flags {nonBlock = True, nofollow = here})
           case o of
             Left e -> pure (Left (osError (BC.pack "open") path e))
-            Right fd -> go fd [] 0 `finally` closeFd fd
+            Right fd -> either (Left . osError (BC.pack "read") path) Right <$> (readUpTo protectedLimit fd `finally` closeFd fd)
+
+-- | Everything that a descriptor gives, up to some more than the limit: whoever
+-- reads that refuses it.
+readUpTo :: Int -> Fd -> IO (Either IOException ByteString)
+readUpTo limit fd = go [] 0
   where
-    go fd acc n
-      -- One byte more than any such file has: whoever reads it refuses it.
-      | n > protectedLimit = pure (Right (mconcat (reverse acc)))
+    go acc n
+      | n > limit = pure (Right (mconcat (reverse acc)))
       | otherwise = do
-          r <- readChunk fd (protectedLimit + 1)
+          r <- readChunk fd (limit + 1)
           case r of
-            Left e -> pure (Left (osError (BC.pack "read") path e))
+            Left e -> pure (Left e)
             Right c
               | B.null c -> pure (Right (mconcat (reverse acc)))
-              | otherwise -> go fd (c : acc) (n + B.length c)
+              | otherwise -> go (c : acc) (n + B.length c)
 
 -- | As W2: written completely to a temporary file of the store directory,
 -- flushed, then given the name identity.enclave by a hard link, which never
@@ -505,7 +593,7 @@ publishProtected flush (guard, release) keep ready st bytes = do
   case t of
     Left why -> pure (Left why)
     Right token -> do
-      let tmp = joinPath (cleanPath (storeDir st)) (BC.pack ".hb-identity-" <> token)
+      let tmp = joinPath (storeRoot st) (BC.pack ".hb-identity-" <> token)
       made <- guard tmp (try' (openFd tmp WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
       case made of
         Left e -> pure (Left (renderOs (osError (BC.pack "open") tmp e)))
@@ -548,6 +636,7 @@ data PlainFault
   | PlainNames Int  -- ^ it has further names, which would keep the key
   | PlainIsRecipient
   | PlainFurtherLine
+  | PlainFurtherKey  -- ^ in a comment
   | PlainNoKey IdentityProblem
 
 -- | identity.txt, when nothing but the key would be lost with it.
@@ -569,6 +658,7 @@ examinePlain st = do
               _ | linkCount x /= 1 -> Left (PlainNames (fromIntegral (linkCount x)))
               Left p -> Left (PlainNoKey p)
               Right _ | furtherLine bytes -> Left PlainFurtherLine
+              Right _ | furtherKey bytes -> Left PlainFurtherKey
               Right k -> Right (PlainFile k bytes (deviceID x, fileID x))
   where
     path = identityFile st
@@ -580,14 +670,14 @@ data Retired
   | RetireError OsError
 
 -- | The end of the plaintext identity. It is removed only while it is still the
--- file that was imported, with one name and the same bytes, and while the file
--- that stands at the name identity.enclave, read again directly before, has the
--- bytes that this command has opened and compared.
+-- file that was imported, with one name and the same bytes, and while a regular
+-- file stands at the name identity.enclave which, read again directly before,
+-- has the bytes that this command has opened and compared.
 retirePlain :: StoreLayout -> ByteString -> PlainFile -> IO Retired
 retirePlain st opened was = do
   now <- examinePlain st
   gone <- (== Missing) <$> lookAt (identityFile st)
-  there <- readProtected (protectedFile st)
+  there <- readProtectedHere (protectedFile st)
   case (now, there) of
     _ | either (const True) (/= opened) there -> pure ProtectedChanged
     -- Another command finished the same migration.
@@ -606,13 +696,13 @@ data BackupPlace
 backupPlace :: StoreLayout -> ByteString -> IO BackupPlace
 backupPlace st file = do
   d <- try' (getFileStatus dir)
-  store <- mapM (try' . getFileStatus) [storeDir st, secretsDir st]
+  store <- mapM (try' . getFileStatus) [storeRoot st, secretsDir st]
   entry <- lookAt file
   pure $ case d of
     Left e -> PlaceError (osError (BC.pack "open") dir e)
     Right x
       | not (isDirectory x) -> PlaceError (OsError (BC.pack "open") dir (BC.pack "not a directory") OtherOs)
-      | or [deviceID x == deviceID y && fileID x == fileID y | Right y <- store] -> PlaceInStore
+      | or [sameStatus x y | Right y <- store] -> PlaceInStore
       | otherwise -> case entry of
           Missing -> PlaceFree
           There -> PlaceTaken
@@ -623,22 +713,90 @@ backupPlace st file = do
 directoryOf :: ByteString -> ByteString
 directoryOf file = let d = B.take (B.length file - B.length (B.takeWhileEnd (/= 47) file)) file in if B.null d then BC.pack "." else d
 
+-- | The lifecycle's guard for a file under a name that others can use too.
+type GuardOwn = ByteString -> (Fd -> IO ()) -> IO (Either IOException Fd) -> IO (Either IOException Fd)
+
+-- | A backup that this command made. The descriptor stays open until the
+-- command ends, so that no other file can have the same number meanwhile on a
+-- file system that numbers its files; where numbers can come again after a
+-- deletion (FAT), the bytes decide, which no two backups share.
+data Made = Made
+  { madePath :: ByteString
+  , madeFd :: Fd
+  , madeBytes :: ByteString
+  }
+
+data Standing
+  = Complete  -- ^ the file that was made, with all its bytes
+  | Partial  -- ^ the file that was made, with a beginning of them
+  | Replaced  -- ^ something else has the name now
+  | Gone
+  | Unseen OsError
+  deriving (Eq, Show)
+
+-- | What stands at the name of a file that this command made.
+standing :: Made -> IO Standing
+standing m = do
+  o <- try' (openFd (madePath m) ReadOnly flags {nonBlock = True, nofollow = True})
+  case o of
+    Left e
+      | isDoesNotExistError e -> pure Gone
+      | kind e == LinkLoop -> pure Replaced
+      | otherwise -> pure (Unseen (osError (BC.pack "open") (madePath m) e))
+    Right fd -> (`finally` closeFd fd) $ do
+      here <- try' (getFdStatus fd)
+      mine <- try' (getFdStatus (madeFd m))
+      case (here, mine) of
+        (Right x, Right y)
+          | isRegularFile x && sameStatus x y -> either (Unseen . osError (BC.pack "read") (madePath m)) content <$> readUpTo (B.length (madeBytes m)) fd
+          | otherwise -> pure Replaced
+        (Left e, _) -> pure (Unseen (osError (BC.pack "stat") (madePath m) e))
+        (_, Left e) -> pure (Unseen (osError (BC.pack "stat") (madePath m) e))
+  where
+    content bytes
+      | bytes == madeBytes m = Complete
+      | bytes `B.isPrefixOf` madeBytes m = Partial
+      | otherwise = Replaced
+
+-- | What was seen after this command gave up a file that it made.
+data Fate
+  = Removed
+  | NotThere  -- ^ somebody had taken it away
+  | LeftOther  -- ^ something else has the name, and was left alone
+  | NotRemoved OsError
+  deriving (Eq, Show)
+
+-- | The one removal of a backup. Only the file that this command made goes; what
+-- is left is the instant between the look and the removal.
+removeMade :: Made -> IO Fate
+removeMade m = do
+  s <- standing m
+  case s of
+    Gone -> pure NotThere
+    Replaced -> pure LeftOther
+    Unseen e -> pure (NotRemoved e)
+    _ -> either (NotRemoved . osError (BC.pack "remove") (madePath m)) (const Removed) <$> try' (removeLink (madePath m))
+
 -- | A new file, mode 0600 where the file system has modes, complete and
 -- flushed. It is registered with the lifecycle from the moment it exists, and
 -- stays so: the caller decides when it is to be kept. Nothing is ever replaced,
--- and no hard link is needed. Left: the cause; then there is no file.
-writeBackup :: Flush -> Guard -> ByteString -> ByteString -> IO (Either ByteString ())
-writeBackup flush (guard, release) file bytes = do
-  made <- guard file (try' (openFd file WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
+-- and no hard link is needed. Left: the cause, and what became of a file that
+-- was begun.
+writeBackup :: Flush -> GuardOwn -> (ByteString -> IO ()) -> ByteString -> ByteString -> IO (Either (ByteString, Maybe Fate) Made)
+writeBackup flush own release file bytes = do
+  made <- own file (\fd -> () <$ removeMade (Made file fd bytes)) (try' (openFd file WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
   case made of
-    Left e -> pure (Left (renderOs (osError (BC.pack "open") file e)))
+    Left e -> pure (Left (renderOs (osError (BC.pack "open") file e), Nothing))
     Right fd -> do
       w <- writeAll fd bytes
       _ <- try' (setFdMode fd 0o600)
-      r <- (either (pure . Left . osError (BC.pack "write") file) (const (flushed (orFsync flush) file fd)) w) `finally` closeFd fd
+      r <- either (pure . Left . osError (BC.pack "write") file) (const (flushed (orFsync flush) file fd)) w
       case r of
-        Left e -> removeTemp file >> release file >> pure (Left (renderOs e))
-        Right () -> pure (Right ())
+        Left e -> do
+          fate <- removeMade (Made file fd bytes)
+          release file
+          pure (Left (renderOs e, Just fate))
+        Right () -> pure (Right (Made file fd bytes))
 
 -- | The backup's entry in its directory. Some file systems flush no directory.
 flushBackup :: Flush -> ByteString -> IO (Either ByteString ())

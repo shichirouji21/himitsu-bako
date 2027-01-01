@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/App.hs
 +++ b/src/HimitsuBako/App.hs
-@@ -278,7 +278,7 @@
+@@ -277,7 +277,7 @@
    target <- case matches of
      (r : _) -> pure (recordPath r)
      [] -> newRecordPath (secretsDir st) `orFail` RawFailure

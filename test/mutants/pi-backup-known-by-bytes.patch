@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -748,7 +748,7 @@
+       mine <- try' (getFdStatus (madeFd m))
+       case (here, mine) of
+         (Right x, Right y)
+-          | isRegularFile x && sameStatus x y -> either (Unseen . osError (BC.pack "read") (madePath m)) content <$> readUpTo (B.length (madeBytes m)) fd
++          | isRegularFile x || sameStatus x y -> either (Unseen . osError (BC.pack "read") (madePath m)) content <$> readUpTo (B.length (madeBytes m)) fd
+           | otherwise -> pure Replaced
+         (Left e, _) -> pure (Unseen (osError (BC.pack "stat") (madePath m) e))
+         (_, Left e) -> pure (Unseen (osError (BC.pack "stat") (madePath m) e))

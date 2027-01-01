@@ -1,11 +1,11 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -200,7 +200,7 @@
- saying act backup = act `catchApp` \e -> failWith (maybe e (\f -> RawFailure (withBackupKept f (errorText e))) backup)
+@@ -286,7 +286,7 @@
+ -- | The one way to give a backup up: the file that was made goes, and nothing
+ -- else; and what was seen then.
+ giveUp :: Ctx -> BackupFile -> IO BackupNow
+-giveUp ctx b = (given <$> removeMade (backupMade b)) <* releaseTemp (cLife ctx) (backupName b)
++giveUp ctx b = (given <$> (if False then removeMade (backupMade b) else pure Removed)) <* releaseTemp (cLife ctx) (backupName b)
  
- dropBackup :: Ctx -> ByteString -> IO ()
--dropBackup ctx file = removeTemp file >> releaseTemp (cLife ctx) file
-+dropBackup ctx file = releaseTemp (cLife ctx) file
- 
- -- | A failure after the backup was made and before the publication.
- discard :: Ctx -> ByteString -> AppError -> App a
+ given :: Fate -> BackupNow
+ given fate = case fate of

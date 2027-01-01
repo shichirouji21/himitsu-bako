@@ -1,15 +1,15 @@
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -109,7 +109,7 @@
+@@ -110,7 +110,7 @@
    attempt (closeSpawner (lcSpawner lc))
    attempt (stopAll (lcSpawner lc))
-   forM_ (Set.toList (temps was)) (attempt . lcRemove lc)
+   forM_ (Map.elems (temps was)) attempt
 -  forM_ (terminal was) $ \restore -> attempt (installHandler sigTTOU Ignore Nothing >> restore)
 +  forM_ (terminal was) $ \_ -> attempt (() <$ installHandler sigTTOU Ignore Nothing)
    where
      attempt :: IO () -> IO ()
      attempt m = void (try m :: IO (Either SomeException ()))
-@@ -161,7 +161,7 @@
+@@ -168,7 +168,7 @@
  restoringTerminal lc restore act = do
    modifyMVar_ (lcState lc) $ \st -> pure st {terminal = Just restore}
    x <- act

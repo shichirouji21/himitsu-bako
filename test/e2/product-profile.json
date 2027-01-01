@@ -847,6 +847,21 @@
     "tests/Unit.hs"
    ],
    "why": "a command gets its identity from Shell.Store"
+  },
+  "storeDir": {
+   "paths": [
+    "src/HimitsuBako/Core/Location.hs",
+    "src/HimitsuBako/Shell/Files.hs",
+    "tests/Unit.hs"
+   ],
+   "why": "the store's path as given can lead elsewhere than its files' names; storeRoot is where they lie"
+  },
+  "removeTemp": {
+   "paths": [
+    "src/HimitsuBako/Shell/Files.hs",
+    "src/HimitsuBako/App.hs"
+   ],
+   "why": "a removal by name alone, for names that nobody else makes"
   }
  }
 }

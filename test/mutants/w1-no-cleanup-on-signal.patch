@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -717,7 +717,7 @@
+@@ -875,7 +875,7 @@
              )
                `onException` discard
            case result of
@@ -11,12 +11,12 @@
  -- ---------------------------------------------------------------- removals
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -135,7 +135,7 @@
+@@ -142,7 +142,7 @@
        then pure (st, Nothing)
        else do
          x <- create
--        pure (either (const st) (const st {temps = Set.insert path (temps st)}) x, Just x)
-+        pure (st, Just x)
+-        pure (either (const st) (\made -> st {temps = Map.insert path (removal made) (temps st)}) x, Just x)
++        pure (const st (Map.insert path . removal), Just x)
    maybe waitForEnd pure r
  
  -- | The temporary file was renamed, linked and removed, or removed.

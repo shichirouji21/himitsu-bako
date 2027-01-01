@@ -1,22 +1,19 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -176,7 +176,7 @@
-   unless (line == keyLineBytes key) (refuse st SealedOtherwise)
-   forM_ backup (makeBackup ctx st age key)
+@@ -183,7 +183,7 @@
+   let stands = maybe (pure True) (fmap (== Complete) . standing . backupMade) backup
+       allReady = (&&) <$> ready <*> stands
    published <-
--    (publishProtected syncFully (guard ctx) (keeping (cLife ctx) kept) ready st file `orFail` (RawFailure . problemText st . NotWritten))
-+    (publishProtected syncFully (guard ctx) id ready st file `orFail` (RawFailure . problemText st . NotWritten))
-       `catchApp` \e -> maybe (failWith e) (\f -> discard ctx f e) backup
+-    (publishProtected syncFully (guard ctx) (keeping (cLife ctx) (maybe [] pure wanted)) allReady st file `orFail` (RawFailure . problemText st . NotWritten))
++    (publishProtected syncFully (guard ctx) id allReady st file `orFail` (RawFailure . problemText st . NotWritten))
+       `catchApp` \e -> maybe (failWith e) (\b -> discard ctx b e) backup
    case published of
      FoundTheirs -> do
-@@ -185,9 +185,8 @@
+@@ -194,6 +194,7 @@
        pure Nothing
      PublishedOurs -> do
-       (flushPath syncFully (storeDir st) `orFail` (RawFailure . problemText st . NotConfirmed)) `saying` backup
-+      forM_ backup (io . releaseTemp (cLife ctx))
-       pure (Just file)
--  where
--    kept = maybe [] pure backup
+       (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) `keepingSaid` backup
++      forM_ wanted (io . releaseTemp (cLife ctx))
+       pure (Just (file, backup))
  
  -- | No advice about a file that does not exist yet.
- newlySealed :: Refusal -> Problem

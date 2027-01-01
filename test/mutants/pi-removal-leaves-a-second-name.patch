@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -566,7 +566,7 @@
+@@ -655,7 +655,7 @@
              (Unknown e, _) -> Left (PlainError e)
              (_, Left e) -> Left (PlainError e)
              (_, Right bytes) -> case readIdentity bytes of
@@ -8,4 +8,4 @@
 +              _ | linkCount x < 1 -> Left (PlainNames (fromIntegral (linkCount x)))
                Left p -> Left (PlainNoKey p)
                Right _ | furtherLine bytes -> Left PlainFurtherLine
-               Right k -> Right (PlainFile k bytes (deviceID x, fileID x))
+               Right _ | furtherKey bytes -> Left PlainFurtherKey

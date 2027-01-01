@@ -66,6 +66,8 @@ EDITS = [
     ("the same under another name", "only-in", STORE, "refuse st = failWith", "plainly = publishIdentity\n\nrefuse st = failWith"),
     ("a second module that asks the user", "only-in", "src/HimitsuBako/App.hs", "data Ending = Done", "ask = unseal MayAsk\n\ndata Ending = Done"),
     ("a command that removes the plaintext identity itself", "only-in", "src/HimitsuBako/App.hs", "data Ending = Done", "gone st = removeFile (identityFile st)\n\ndata Ending = Done"),
+    ("the store's path as it was given", "only-in", STORE, "syncFully (storeRoot st) `orFail` notConfirmed", "syncFully (storeDir st) `orFail` notConfirmed"),
+    ("a removal by name in the store module", "only-in", STORE, "  , removeMade\n", "  , removeMade\n  , removeTemp\n"),
     ("a file opened in the store module", "external-import", STORE, "import System.Posix.Terminal (", "import System.Posix.IO (openFd)\nimport System.Posix.Terminal ("),
     ("a process started in the store module", "external-import", STORE, "import System.Posix.Terminal (", "import System.Process (callProcess)\nimport System.Posix.Terminal ("),
     ("the environment read in the store module", "external-import", STORE, "import System.Posix.Terminal (", "import System.Environment (lookupEnv)\nimport System.Posix.Terminal ("),

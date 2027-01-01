@@ -12,7 +12,7 @@ module HimitsuBako.Shell.Store
   , forUse
   , forSave
   , withoutRecords
-  , recipientRule
+  , saveRecipient
   , stillThere
   , identityCommand
   ) where
@@ -27,7 +27,7 @@ import System.Posix.Terminal (TerminalState (Immediately), getTerminalAttributes
 
 import HimitsuBako.Core.Args (IdentityCommand (..))
 import HimitsuBako.Core.Enclave (Failure (..), Refusal, failure)
-import HimitsuBako.Core.Error (AppError (..), errorText)
+import HimitsuBako.Core.Error (AppError (..), OsErrorKind (LinkLoop), errorText, osKind)
 import HimitsuBako.Core.Identity (IdentityProblem (..), KeyLine, keyLineBytes, readIdentity)
 import HimitsuBako.Core.Location (StoreLayout (..))
 import HimitsuBako.Core.Name (trimTypedLine)
@@ -40,11 +40,14 @@ import HimitsuBako.Shell.Command (App, Ctx (..), catchApp, discover, failWith, g
 import HimitsuBako.Shell.Enclave (Interaction (MayAsk), seal, syncFully, unseal)
 import HimitsuBako.Shell.Files
   ( BackupPlace (..)
+  , Fate (..)
+  , Made
+  , NewLink (..)
   , PlainFault (..)
   , PlainFile (..)
   , Published (..)
-  , RecipientRule (..)
   , Retired (..)
+  , Standing (..)
   , backupPlace
   , ensureStoreDirs
   , examinePlain
@@ -55,14 +58,17 @@ import HimitsuBako.Shell.Files
   , openTerminal
   , publishProtected
   , readProtected
+  , readProtectedHere
   , recordsOf
-  , removeTemp
+  , removeMade
   , retirePlain
+  , standing
   , writeBackup
+  , writeRecipientBeside
   )
 import HimitsuBako.Shell.Plain (loadPlain, plainForSave)
 import HimitsuBako.Shell.Prompt (prompt)
-import HimitsuBako.Shell.Signals (emit, keeping, releaseTemp, restoringTerminal)
+import HimitsuBako.Shell.Signals (emit, guardOwn, keeping, releaseTemp, restoringTerminal)
 
 data Identity
   = Plain KeyLine
@@ -107,12 +113,12 @@ forSave ctx st age keygen = do
     Provision -> do
       backup <- askForBackup ctx st AskNew
       key <- generateKey (cSpawner ctx) keygen `orFail` AgeFailed
-      made <- protect ctx st age (BC.pack "protect the identity of your new secret store") backup ((== s) <$> observeStore st) key
+      made <- protect ctx st age NewStore (BC.pack "protect the identity of your new secret store") backup ((== s) <$> observeStore st) key
       case made of
         Nothing -> forSave ctx st age keygen
-        Just file -> do
+        Just (file, copy) -> do
           say ctx (provisioned st)
-          forM_ backup (say ctx . backupWritten)
+          checkedBackup ctx copy
           pure (Opened key file)
     a -> refused st s a
 
@@ -125,11 +131,9 @@ withoutRecords st = do
     Unprotect -> pure ()
     a -> refused st s a
 
--- | W3, for the identity that a save uses.
-recipientRule :: Identity -> RecipientRule
-recipientRule i = case i of
-  Plain _ -> PlainOrProtected
-  Opened _ _ -> ProtectedOnly
+-- | recipient.txt for the identity that a save uses (W3).
+saveRecipient :: StoreLayout -> Identity -> ByteString -> IO (Either (Either ByteString ByteString) ())
+saveRecipient st i = writeRecipientBeside (case i of Plain _ -> MakeTarget; Opened _ _ -> RefuseLink) st
 
 -- | Directly before a save commits its record: the identity it encrypts to is
 -- still the store's only one. Left: why not.
@@ -161,50 +165,42 @@ unprotect st why = do
 
 -- | The one sequence for a new, an imported and a restored key: protect it and
 -- open it again (the one question), then the backup, then the publication, for
--- which nobody is waited for any more. Nothing: another command was faster; what
--- this one made is gone. Otherwise the bytes of the published file, which this
--- command has opened and compared.
+-- which nobody is waited for any more. Nothing: the store changed meanwhile;
+-- what this command made is given up. Otherwise the bytes of the published file,
+-- which this command has opened and compared, and the backup.
 --
 -- The backup is registered for removal from its creation to the publication,
--- and the same step that publishes ends that (`keeping`).
-protect :: Ctx -> StoreLayout -> Age -> ByteString -> Maybe ByteString -> IO Bool -> KeyLine -> App (Maybe ByteString)
-protect ctx st age why backup ready key = do
+-- and the same step that publishes ends that (`keeping`). Nothing is published
+-- when the backup that was asked for no longer stands.
+protect :: Ctx -> StoreLayout -> Age -> Origin -> ByteString -> Maybe ByteString -> IO Bool -> KeyLine -> App (Maybe (ByteString, Maybe BackupFile))
+protect ctx st age origin why wanted ready key = do
   sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
   let file = encodeProtected sealed
   again <- either (const (refuse st SealedOtherwise)) pure (decodeProtected file)
   line <- io (unseal MayAsk why again) >>= either (refuse st . newlySealed) pure
   unless (line == keyLineBytes key) (refuse st SealedOtherwise)
-  forM_ backup (makeBackup ctx st age key)
+  backup <- traverse (makeBackup ctx st age key) wanted
+  let stands = maybe (pure True) (fmap (== Complete) . standing . backupMade) backup
+      allReady = (&&) <$> ready <*> stands
   published <-
-    (publishProtected syncFully (guard ctx) (keeping (cLife ctx) kept) ready st file `orFail` (RawFailure . problemText st . NotWritten))
-      `catchApp` \e -> maybe (failWith e) (\f -> discard ctx f e) backup
+    (publishProtected syncFully (guard ctx) (keeping (cLife ctx) (maybe [] pure wanted)) allReady st file `orFail` (RawFailure . problemText st . NotWritten))
+      `catchApp` \e -> maybe (failWith e) (\b -> discard ctx b e) backup
   case published of
     FoundTheirs -> do
-      forM_ backup (io . dropBackup ctx)
-      say ctx (overtaken backup)
+      lost <- not <$> io stands
+      forM_ [b | lost, Just b <- [backup]] $ \b -> discard ctx b (RawFailure (problemText st (BackupNotStanding (backupName b))))
+      fate <- io (traverse (\b -> (,) (backupName b) <$> giveUp ctx b) backup)
+      say ctx (overtaken fate)
       pure Nothing
     PublishedOurs -> do
-      (flushPath syncFully (storeDir st) `orFail` (RawFailure . problemText st . NotConfirmed)) `saying` backup
-      pure (Just file)
-  where
-    kept = maybe [] pure backup
+      (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) `keepingSaid` backup
+      pure (Just (file, backup))
 
 -- | No advice about a file that does not exist yet.
 newlySealed :: Refusal -> Problem
 newlySealed r
   | failure r `elem` [Cancelled, NoQuestion, NotAuthorized] = NotOpened r
   | otherwise = NotSealed r
-
--- | A failure after the publication: the backup stays, and the text says so.
-saying :: App a -> Maybe ByteString -> App a
-saying act backup = act `catchApp` \e -> failWith (maybe e (\f -> RawFailure (withBackupKept f (errorText e))) backup)
-
-dropBackup :: Ctx -> ByteString -> IO ()
-dropBackup ctx file = removeTemp file >> releaseTemp (cLife ctx) file
-
--- | A failure after the backup was made and before the publication.
-discard :: Ctx -> ByteString -> AppError -> App a
-discard ctx file e = io (dropBackup ctx file) >> failWith (RawFailure (withBackupRemoved file (errorText e)))
 
 -- ---------------------------------------------------------------- the backup
 
@@ -259,20 +255,64 @@ atTerminal ctx act = do
     none :: IOException -> Maybe a
     none _ = Nothing
 
+-- | A backup that this command made, by the name that the user gave.
+data BackupFile = BackupFile
+  { backupName :: ByteString
+  , backupMade :: Made
+  }
+
 -- | The backup written, opened again from the file, compared, and on stable
--- storage. It stays registered for removal; on a failure here it is gone.
-makeBackup :: Ctx -> StoreLayout -> Age -> KeyLine -> ByteString -> App ()
+-- storage. It stays registered for removal; on a failure here it is given up.
+makeBackup :: Ctx -> StoreLayout -> Age -> KeyLine -> ByteString -> App BackupFile
 makeBackup ctx st age key file = do
   say ctx passphraseNotice
   text <- atTerminal ctx (encryptWithPassphrase (cSpawner ctx) age key) `orFail` failedWith
-  writeBackup syncFully (guard ctx) file text `orFail` failedWith
-  check `catchApp` discard ctx file
+  written <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseTemp (cLife ctx)) file text)
+  case written of
+    -- "No backup was made" says it all, unless something is left at the name.
+    Left (why, Just fate) | fate /= Removed -> failWith (RawFailure (withBackup file (given fate) (errorText (failedWith why))))
+    Left (why, _) -> failWith (failedWith why)
+    Right made -> do
+      let backup = BackupFile file made
+      check `catchApp` discard ctx backup
+      pure backup
   where
     failedWith = RawFailure . problemText st . BackupFailed file
     check = do
       back <- atTerminal ctx (decryptWithPassphrase (cSpawner ctx) age file) `orFail` (RawFailure . problemText st . BackupUnopened file)
       unless (either (const False) ((== keyLineBytes key) . keyLineBytes) (readIdentity back)) (refuse st (BackupDiffers file))
       flushBackup syncFully file `orFail` failedWith
+
+-- | The one way to give a backup up: the file that was made goes, and nothing
+-- else; and what was seen then.
+giveUp :: Ctx -> BackupFile -> IO BackupNow
+giveUp ctx b = (given <$> removeMade (backupMade b)) <* releaseTemp (cLife ctx) (backupName b)
+
+given :: Fate -> BackupNow
+given fate = case fate of
+  Removed -> BackupRemoved
+  NotThere -> BackupAway
+  LeftOther -> BackupOther
+  NotRemoved e -> BackupStuck e
+
+-- | A failure after the backup was made and before the publication.
+discard :: Ctx -> BackupFile -> AppError -> App a
+discard ctx b e = io (giveUp ctx b) >>= \now -> failWith (RawFailure (withBackup (backupName b) now (errorText e)))
+
+-- | A failure after the publication: the backup is kept, and the text says
+-- whether it still stands.
+keepingSaid :: App a -> Maybe BackupFile -> App a
+keepingSaid act backup = act `catchApp` \e -> case backup of
+  Nothing -> failWith e
+  Just b -> do
+    now <- io (standing (backupMade b))
+    failWith (RawFailure (withBackup (backupName b) (if now == Complete then BackupStays else BackupChanged) (errorText e)))
+
+-- | At the end: what can be said of the backup by now.
+checkedBackup :: Ctx -> Maybe BackupFile -> App ()
+checkedBackup ctx backup = forM_ backup $ \b -> do
+  now <- io (standing (backupMade b))
+  say ctx ((if now == Complete then backupWritten else backupLost) (backupName b))
 
 -- ---------------------------------------------------------------- the commands on the identity
 
@@ -295,13 +335,13 @@ migrate ctx st = do
             now <- observeStore st
             file <- examinePlain st
             pure (now == s && either (const False) (samePlain plain) file)
-      made <- protect ctx st age (BC.pack "protect the identity of your secret store") backup unchanged (plainKey plain)
+      made <- protect ctx st age Migration (BC.pack "protect the identity of your secret store") backup unchanged (plainKey plain)
       case made of
         Nothing -> migrate ctx st
-        Just file -> do
-          retire st file plain `saying` backup
+        Just (file, copy) -> do
+          retire st file plain `keepingSaid` copy
           say ctx (migrated st)
-          forM_ backup (say ctx . backupWritten)
+          checkedBackup ctx copy
     FinishMigration -> finish ctx st
     a -> refused st s a
   where
@@ -313,7 +353,7 @@ finish :: Ctx -> StoreLayout -> App ()
 finish ctx st = do
   age <- needAge ctx
   plain <- plainIdentity st
-  file <- io (readProtected (protectedFile st)) >>= either (refuse st . BesidePlain . FileUnreadable) pure
+  file <- io (readProtectedHere (protectedFile st)) >>= either (\e -> refuse st (if osKind e == LinkLoop then EnclaveIsLink else BesidePlain (FileUnreadable e))) pure
   sealed <- either (refuse st . BesidePlain . FileFormat) pure (decodeProtected file)
   line <- io (unseal MayAsk (BC.pack "finish protecting the identity of your secret store") sealed) >>= either (refuse st . BesidePlain . NotOpened) pure
   key <- either (const (refuse st (BesidePlain ContentNoKey))) pure (readIdentity line)
@@ -321,17 +361,17 @@ finish ctx st = do
     then do
       -- The command that published it may have ended before the disk confirmed it.
       flushPath syncFully (protectedFile st) `orFail` notConfirmed
-      flushPath syncFully (storeDir st) `orFail` notConfirmed
+      flushPath syncFully (storeRoot st) `orFail` notConfirmed
       retire st file plain
       say ctx (migrated st)
       say ctx finished
     else do
-      paths <- io (recordsOf (secretsDir st)) >>= either (refuse st . StateUnclear) pure
+      paths <- io (recordsOf st) >>= either (refuse st . StateUnclear) pure
       first <- length . readable <$> discover ctx age (plainKey plain) paths
       second <- length . readable <$> discover ctx age key paths
       refuse st (Differing (length paths) first second)
   where
-    notConfirmed = RawFailure . problemText st . NotConfirmed
+    notConfirmed = RawFailure . problemText st . NotConfirmed Migration
 
 plainIdentity :: StoreLayout -> App PlainFile
 plainIdentity st = io (examinePlain st) >>= either fault pure
@@ -342,6 +382,7 @@ plainIdentity st = io (examinePlain st) >>= either fault pure
       PlainNames n -> refuse st (PlainHasNames n)
       PlainIsRecipient -> refuse st PlainIsRecipientFile
       PlainFurtherLine -> refuse st PlainHasFurtherLine
+      PlainFurtherKey -> refuse st PlainHasFurtherKey
       PlainNoKey NoIdentity -> failWith (IdentityEmpty (identityFile st))
       PlainNoKey (InvalidIdentity c) -> failWith (IdentityInvalid (identityFile st) c)
 
@@ -350,7 +391,7 @@ retire :: StoreLayout -> ByteString -> PlainFile -> App ()
 retire st opened plain = do
   r <- io (retirePlain st opened plain)
   case r of
-    Retired -> () <$ io (flushPath syncFully (storeDir st))
+    Retired -> () <$ io (flushPath syncFully (storeRoot st))
     PlainChanged -> refuse st PlainWasChanged
     ProtectedChanged -> refuse st ProtectedWasChanged
     RetireError e -> refuse st (PlainNotRemoved e)
@@ -367,7 +408,9 @@ backUp ctx st file = do
       newBackup st file
       age <- needAge ctx
       key <- access
-      makeBackup ctx st age key file
+      backup <- makeBackup ctx st age key file
+      now <- io (standing (backupMade backup))
+      unless (now == Complete) (discard ctx backup (RawFailure (problemText st (BackupNotStanding file))))
       io (releaseTemp (cLife ctx) file)
       say ctx (backupWritten file)
 
@@ -387,10 +430,10 @@ restore ctx st file = do
       key <- either (const (refuse st (BackupNoKey file))) pure (readIdentity content)
       records <- try_ (age, key)
       ensureStoreDirs st `orFail` CreateStoreDir
-      made <- protect ctx st age (BC.pack "protect the restored identity of your secret store") Nothing ((== s) <$> observeStore st) key
+      made <- protect ctx st age Restoration (BC.pack "protect the restored identity of your secret store") Nothing ((== s) <$> observeStore st) key
       maybe (restore ctx st file) (const (say ctx (restored st records))) made
     opens (age, key) = do
-      paths <- io (recordsOf (secretsDir st)) >>= either (refuse st . StateUnclear) pure
+      paths <- io (recordsOf st) >>= either (refuse st . StateUnclear) pure
       n <- length . readable <$> discover ctx age key paths
       when (n == 0) (refuse st (BackupOpensNothing file (length paths)))
       pure (length paths, n)

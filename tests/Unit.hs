@@ -668,6 +668,13 @@ migration =
         map furtherLine [key, key <> b "\n", b "# created\n# public key: age1\n" <> key <> b "\n\n  \n# end\n", b "\n" <> key <> b "\r\n"] @?= replicate 4 False
     , testCase "a further line would be lost" $
         map furtherLine [key <> b "\n" <> key <> b "\n", key <> b "\nx", b "#c\n" <> key <> b "\n\n  note"] @?= replicate 3 True
+    , testCase "another key in a comment would be lost too" $ do
+        map furtherKey [b "# age-secret-key-1old\n" <> key, key <> b "\n#" <> key, key <> b "\n" <> key] @?= replicate 3 True
+        map furtherKey [key, b "# public key: age1\n" <> key <> b "\n# secret\n", mempty] @?= replicate 3 False
+    , testCase "the store's own directory is the one that its files' names lead to" $ do
+        storeRoot (layout (b "/h/gone/../store/")) @?= b "/h/store"
+        identityFile (layout (b "/h/gone/../store/")) @?= b "/h/store/identity.txt"
+        storeRoot (layout (b "rel//x/../st")) @?= b "rel/st"
     ]
   where
     key = b "AGE-SECRET-KEY-1QQQ"

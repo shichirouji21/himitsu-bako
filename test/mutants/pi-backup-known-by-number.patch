@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -756,7 +756,7 @@
+     content bytes
+       | bytes == madeBytes m = Complete
+       | bytes `B.isPrefixOf` madeBytes m = Partial
+-      | otherwise = Replaced
++      | otherwise = Partial
+ 
+ -- | What was seen after this command gave up a file that it made.
+ data Fate

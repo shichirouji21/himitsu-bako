@@ -352,7 +352,14 @@ def run(inv: Invocation, root: Root, tools: Tools, *, settle: float = 0.0, after
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            proc.wait()
+            # On macOS a program does not end while its terminal has output that nobody reads.
+            while proc.poll() is None:
+                if master is not None:
+                    try:
+                        os.read(master, 65536)
+                    except OSError:
+                        pass
+                time.sleep(0.01)
         for key in list(sel.get_map().values()):
             sel.unregister(key.fd)
         sel.close()

@@ -31,38 +31,34 @@ M = {
     # The key lies in a file of its own while the command works, and is gone at the end.
     "pi-key-in-a-file-meanwhile": [(St,
         """  sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
-  let file = encodeProtected sealed
 """,
-        """  _ <- io (writeBackup syncFully (guard ctx) (storeDir st <> BC.pack "/.plain") (keyLineBytes key))
+        """  _ <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseTemp (cLife ctx)) (storeRoot st <> BC.pack "/.plain") (keyLineBytes key))
   sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
-  let file = encodeProtected sealed
 """)],
     # The backup's registration ends after the publication, in a step of its own.
     "pi-backup-kept-too-late": [(St,
-        """(keeping (cLife ctx) kept) ready st file""", """id ready st file"""),
-        (St, """      pure (Just file)
-  where
-    kept = maybe [] pure backup
-""", """      forM_ backup (io . releaseTemp (cLife ctx))
-      pure (Just file)
+        """(keeping (cLife ctx) (maybe [] pure wanted)) allReady""", """id allReady"""),
+        (St, """      pure (Just (file, backup))
+""", """      forM_ wanted (io . releaseTemp (cLife ctx))
+      pure (Just (file, backup))
 """)],
     # ... or before it.
     "pi-backup-kept-too-early": [(St,
-        """  forM_ backup (makeBackup ctx st age key)
-""", """  forM_ backup (makeBackup ctx st age key)
-  forM_ backup (io . releaseTemp (cLife ctx))
+        """  backup <- traverse (makeBackup ctx st age key) wanted
+""", """  backup <- traverse (makeBackup ctx st age key) wanted
+  forM_ wanted (io . releaseTemp (cLife ctx))
 """)],
     # A failure after the backup leaves it.
     "pi-backup-left-after-a-failure": [(St,
-        """dropBackup ctx file = removeTemp file >> releaseTemp (cLife ctx) file""", """dropBackup ctx file = releaseTemp (cLife ctx) file""")],
+        """giveUp ctx b = (given <$> removeMade (backupMade b)) <*""", """giveUp ctx b = (given <$> (if False then removeMade (backupMade b) else pure Removed)) <*""")],
     # The backup is called good without being opened.
-    "pi-backup-not-opened": [(St, """  check `catchApp` discard ctx file
-  where""", """  when False (check `catchApp` discard ctx file)
-  where""")],
+    "pi-backup-not-opened": [(St, """      check `catchApp` discard ctx backup
+""", """      when False (check `catchApp` discard ctx backup)
+""")],
     # A name in the store is recognised by its spelling.
     "pi-backup-place-by-spelling": [(F,
-        """or [deviceID x == deviceID y && fileID x == fileID y | Right y <- store] -> PlaceInStore""",
-        """or [dir == d' <> BC.pack "/" | d' <- [storeDir st, secretsDir st], _ <- store] -> PlaceInStore""")],
+        """or [sameStatus x y | Right y <- store] -> PlaceInStore""",
+        """or [dir == d' <> BC.pack "/" | d' <- [storeRoot st, secretsDir st], _ <- store] -> PlaceInStore""")],
     # The plaintext identity is removed on the word of what this command wrote, not of what is there.
     "pi-removal-from-memory": [(F, """    _ | either (const True) (/= opened) there -> pure ProtectedChanged
 """, """    _ | either (const False) (const False) there && opened == mempty -> pure ProtectedChanged
@@ -85,9 +81,9 @@ M = {
 """)],
     # The disk's word is not waited for.
     "pi-directory-not-confirmed": [(St,
-        """      (flushPath syncFully (storeDir st) `orFail` (RawFailure . problemText st . NotConfirmed)) `saying` backup
-""", """      _ <- io (flushPath syncFully (storeDir st))
-      when (kept /= kept) (() <$ refuse st SealedOtherwise `saying` backup)
+        """      (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) `keepingSaid` backup
+""", """      _ <- io (flushPath syncFully (storeRoot st))
+      when (origin /= origin) (refuse st (NotConfirmed origin mempty) `keepingSaid` backup)
 """)],
     # A save does not look again before it commits its record.
     "pi-no-last-look": [(A, """recipient (stillThere st identity)
@@ -122,14 +118,55 @@ M = {
 """, """  modifyMVar_ (lcState lc) $ \\st -> pure st {terminal = Nothing}
 """)],
     # recipient.txt is written through a link to a removed identity.txt.
-    "pi-recipient-through-a-link": [(St, """  Opened _ _ -> ProtectedOnly
-""", """  Opened _ _ -> if False then ProtectedOnly else PlainOrProtected
+    "pi-recipient-through-a-link": [(St, """Opened _ _ -> RefuseLink)""", """Opened _ _ -> if False then RefuseLink else MakeTarget)"""),
+        (F, """          leads <- leadsToIdentity st path
+""", """          leads <- (False &&) <$> leadsToIdentity st path
 """)],
     # recipient.txt is not compared with the protected file.
-    "pi-recipient-not-compared": [(F, """          (NotSame, _, Same) -> Same
-          _ -> same
-""", """          (NotSame, _, Same) -> Same
-          _ -> NotSame
+    "pi-recipient-not-compared": [(F, """          | or [sameStatus x y | (_, Right y) <- others] -> isIdentity
+""", """          | or [sameStatus x y && False | (_, Right y) <- others] -> isIdentity
+""")],
+    # recipient.txt is emptied when it is opened, before it is compared.
+    "pi-recipient-emptied-first": [(F, """      o <- try' (openFd path WriteOnly flags)
+      case o of
+        Right fd -> write fd
+""", """      o <- try' (openFd path WriteOnly flags {trunc = True})
+      case o of
+        Right fd -> write fd
+""")],
+    # Whatever stands at the backup's name is removed.
+    "pi-backup-removed-by-name": [(F, """    Replaced -> pure LeftOther
+    Unseen e""", """    Replaced -> Removed <$ removeTemp (madePath m)
+    Unseen e""")],
+    # Only the number of the file is asked, or only its bytes.
+    "pi-backup-known-by-number": [(F, """      | otherwise = Replaced
+
+-- | What was seen after""", """      | otherwise = Partial
+
+-- | What was seen after""")],
+    "pi-backup-known-by-bytes": [(F, """          | isRegularFile x && sameStatus x y -> either""", """          | isRegularFile x || sameStatus x y -> either""")],
+    # "Removed" is said without a look.
+    "pi-removal-only-said": [(F, """    _ -> either (NotRemoved . osError (BC.pack "remove") (madePath m)) (const Removed) <$>""",
+        """    _ -> either (const Removed) (const Removed) <$>""")],
+    # The identity is published, and the plaintext goes, although the backup is no longer there.
+    "pi-published-without-the-backup": [(St, """  let stands = maybe (pure True) (fmap (== Complete) . standing . backupMade) backup
+""", """  let stands = maybe (pure True) (fmap (const True) . standing . backupMade) backup
+""")],
+    # A link at identity.enclave is enough for the plaintext to go.
+    "pi-a-link-is-a-proof": [(F, """readProtectedHere = readBounded (getSymbolicLinkStatus, True)
+""", """readProtectedHere = if False then readBounded (getSymbolicLinkStatus, True) else readProtected
+""")],
+    # The store's directory is taken as it was spelled.
+    "pi-store-path-as-given": [("src/HimitsuBako/Core/Location.hs", """    , storeRoot = cleanPath dir
+""", """    , storeRoot = dir
+""")],
+    # A secrets/ that leads nowhere has no records.
+    "pi-link-to-nothing-is-empty": [(F, """            (p : _) -> pure (Left""", """            (p : _) | False -> pure (Left"""), (F, """            [] -> do
+              -- Made""", """            _ -> do
+              -- Made""")],
+    # Another key in a comment is lost without a word.
+    "pi-removal-loses-a-commented-key": [(F, """              Right _ | furtherKey bytes -> Left PlainFurtherKey
+""", """              Right _ | furtherKey bytes && False -> Left PlainFurtherKey
 """)],
     # An error that explains nothing leads to the advice to move the file aside.
     "pi-advice-without-a-reason": [(Pr, """  | otherwise = Unexplained
@@ -147,8 +184,8 @@ M = {
     # the lifecycle nor discarded by the commit's own failure path (either one
     # alone removes it; the test must see a build with neither).
     "w1-no-cleanup-on-signal": [
-        (Sg, """        pure (either (const st) (const st {temps = Set.insert path (temps st)}) x, Just x)""",
-             """        pure (st, Just x)"""),
+        (Sg, """        pure (either (const st) (\\made -> st {temps = Map.insert path (removal made) (temps st)}) x, Just x)""",
+             """        pure (const st (Map.insert path . removal), Just x)"""),
         (F, """            Left _ -> discard >> pure result""", """            Left _ -> pure result""")],
     # P1: the new ciphertext is committed without the verification.
     "p1-no-verify": [(F,
