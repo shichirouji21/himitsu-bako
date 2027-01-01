@@ -10,8 +10,8 @@ let
     src = root;
     filter = path: type:
       let rel = lib.removePrefix (toString root + "/") (toString path);
-      in builtins.elem rel [ "himitsu-bako.cabal" "LICENSE" "CHANGELOG.md" "README.md" "src" "app" "tests" ]
-        || lib.hasPrefix "src/" rel || lib.hasPrefix "app/" rel || lib.hasPrefix "tests/" rel;
+      in builtins.elem rel [ "himitsu-bako.cabal" "LICENSE" "CHANGELOG.md" "README.md" "src" "app" "tests" "platform" "cbits" ]
+        || lib.any (dir: lib.hasPrefix dir rel) [ "src/" "app/" "tests/" "platform/" "cbits/" ];
   };
 
   # The executable and its unit tests (E1, run by the build).

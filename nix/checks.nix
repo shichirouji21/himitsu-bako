@@ -7,8 +7,8 @@ in
 {
   e2 = pkgs.runCommand "himitsu-bako-e2" { } ''
     cd ${src}
-    ${py} -I -B test/e2/check.py test/e2/product-profile.json --cabal himitsu-bako.cabal \
-      $(find src app tests -name '*.hs' | sort)
+    ${py} -I -B test/e2/check.py test/e2/product-profile.json --cabal himitsu-bako.cabal --native cbits \
+      $(find src app tests platform -name '*.hs' | sort)
     ${py} -I -B test/e2/test_plants.py
     ${py} -I -B test/mutants/make.py --check
     ${py} -I -B test/contract/check.py

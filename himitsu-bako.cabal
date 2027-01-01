@@ -25,6 +25,7 @@ library
     HimitsuBako.Core.Args
     HimitsuBako.Core.Bech32
     HimitsuBako.Core.Clear
+    HimitsuBako.Core.Enclave
     HimitsuBako.Core.Error
     HimitsuBako.Core.FsString
     HimitsuBako.Core.Identity
@@ -37,6 +38,7 @@ library
     HimitsuBako.Shell.Age
     HimitsuBako.Shell.Cleaner
     HimitsuBako.Shell.Clipboard
+    HimitsuBako.Shell.Enclave
     HimitsuBako.Shell.Files
     HimitsuBako.Shell.Fzf
     HimitsuBako.Shell.Platform
@@ -45,6 +47,14 @@ library
     HimitsuBako.Shell.Prompt
     HimitsuBako.Shell.Signals
   build-depends:    directory, process, unix
+  -- The one platform-dependent module. Only the macOS form has native code.
+  if os(darwin)
+    hs-source-dirs: platform/macos
+    c-sources:      cbits/enclave.m
+    cc-options:     -fobjc-arc -Wall -Wextra
+    frameworks:     Foundation LocalAuthentication Security
+  else
+    hs-source-dirs: platform/linux
 
 executable himitsu-bako
   import:           shared

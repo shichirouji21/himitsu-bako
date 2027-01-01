@@ -44,6 +44,8 @@
           baseline = import ./nix/baseline.nix { inherit pkgs; };
           inherit harness;
           mutants = import ./nix/mutants.nix { inherit pkgs himitsu-bako; };
+          # The native part on a real Mac (test/native/README.md).
+          nativeTest = pkgs.lib.optionalAttrs pkgs.stdenv.isDarwin (import ./nix/native-test.nix { inherit pkgs himitsu-bako; });
           # E3 and E4, opt-in: the baseline is built (and fetched) only here; a
           # baseline that cannot be built fails this attribute, never skips it.
           compare = import ./nix/compare.nix { inherit pkgs harness baseline himitsu-bako; };

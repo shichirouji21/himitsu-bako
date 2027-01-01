@@ -2,7 +2,7 @@
 of docs/contract.md (R1 files, R2 processes, R3 signals, R4 locations), the
 purity of the core, and that secret types cannot be shown.
 
-  python3 -I -B check.py PROFILE.json [--cabal FILE.cabal] FILE.hs...
+  python3 -I -B check.py PROFILE.json [--cabal FILE.cabal] [--native DIR] FILE.hs...
 
 It decides mainly by what a module may import, which a lexical check cannot
 see around:
@@ -22,15 +22,24 @@ see around:
 * no product module re-exports an external module or a capability name;
 * lexically, on top: the one process-starting function (R2), where signals
   may be sent and never to a group, 0 or -1 (R3), unsafe escapes and foreign
-  declarations and Foreign modules (one declaration is admitted: the
-  profile's "foreign_exception", by its exact text, in its one module, with
-  exactly the Foreign names it needs, used in one function only; foreign
-  sources and a foreign entry point in the Cabal file are refused), Prelude IO names in core modules, `IO` in core modules, absolute
-  tool paths and fixed temporary locations (R4), platform-conditional code
-  outside the named modules (CPP, System.Info, Cabal conditionals), platform
+  declarations and Foreign modules (admitted are the declarations of the
+  profile's "foreign_exceptions", each by its exact text, once, in its one
+  module and, where a path is given, its one file, with exactly the Foreign
+  names they need, each used in one function only), Prelude IO names in core
+  modules, `IO` in core modules, absolute tool paths and fixed temporary
+  locations (R4), platform-conditional code outside the named modules (CPP,
+  System.Info), refusal of the user's question outside its module, platform
   modules that mention a secret type, and types that hold secret bytes
   (directly or inside another type) having Show or appearing in an exception
   type;
+* the Cabal file (--cabal): the profile's "cabal_conditional" is its only
+  conditional, word for word, so native code, frameworks and source
+  directories are named there and nowhere else; no flag, no other foreign
+  source, library, entry point or option for the C compiler or the linker;
+* the native source (--native): the directory holds the profile's one file,
+  whose words, strings and included headers are exactly those of the profile
+  and which has no preprocessor conditional. So a call that is not on the
+  list (a log, a file, the environment) is a violation, whatever it is;
 * the profile itself: every secret seed is declared in a scanned module, and
   each function the profile names (spawn, signals, write_open_in) is defined
   by its module when that module is scanned. No module at all is a failure.
@@ -61,6 +70,7 @@ STD_IO = "std-io"  # handles and the standard streams
 HOME_TMP = "home-tmp"
 PATH_SEARCH = "path-search"
 CWD = "cwd"
+IO_TYPE = "io-type"  # the type alone; whoever has std-io has it too
 
 _BS_IO = {"readFile": FILE_READ, "writeFile": FILE_WRITE, "appendFile": FILE_WRITE, "interact": STD_IO,
           "getLine": STD_IO, "getContents": STD_IO, "putStr": STD_IO, "putStrLn": STD_IO, "hGetLine": STD_IO,
@@ -72,7 +82,7 @@ CAPS: dict[str, dict[str, str]] = {
     "Prelude": {"writeFile": FILE_WRITE, "appendFile": FILE_WRITE, "readFile": FILE_READ, "interact": STD_IO,
                 "getLine": STD_IO, "getContents": STD_IO, "getChar": STD_IO, "putStr": STD_IO, "putStrLn": STD_IO,
                 "putChar": STD_IO, "print": STD_IO, "readIO": STD_IO, "readLn": STD_IO, "ioError": STD_IO,
-                "userError": STD_IO, "IO": STD_IO},
+                "userError": STD_IO, "IO": IO_TYPE},
     "Data.ByteString": dict(_BS_IO),
     "Data.ByteString.Char8": dict(_BS_IO),
     "Data.ByteString.Lazy": dict(_BS_IO),
@@ -341,8 +351,6 @@ def grant_for(external: dict, mod: str):
 
 
 def check(profile: dict, modules: list[Module], cabal: str | None, profile_path: str = "profile") -> list[str]:
-    fx = profile.get("foreign_exception") or {}
-    fx_name = re.search(r"\)?\s*(\w+)\s*::", fx["declaration"].split('"')[-1]).group(1) if fx else None
     errs = []
     prefix = profile.get("product_prefix", "")
     seeds = profile.get("secret_types", [])
@@ -368,6 +376,8 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
             err(1, "class", "module %s (%s) matches no class of the profile" % (m.name, m.path))
             continue
         external = rules.get("external", {})
+        fx = foreign_exception(profile, m)
+        fx_used_in = {foreign_name(d): "%s.%s" % (m.name, f) for d, f in fx["declarations"].items()} if fx else {}
         if m.exports is None and m.name != "Main":
             err(1, "exports", "no explicit export list")
         if m.export_text and re.search(r"\bmodule\s+[A-Z]", m.export_text):
@@ -382,10 +392,10 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 if not any(fnmatch.fnmatchcase(mod, p) for p in allowed):
                     err(no, "product-import", "%s may not import %s" % (cls, mod))
                 continue
-            if fx and m.name == fx["module"] and mod in fx["imports"]:
+            if fx and mod in fx["imports"]:
                 need = set(fx["imports"][mod])
                 if lst is None or hiding or not {re.sub(r"\s+", "", nm) for nm in lst} <= need:
-                    err(no, "forbidden-module", "%s: only %s, by an explicit list, for the one foreign declaration"
+                    err(no, "forbidden-module", "%s: only %s, by an explicit list, for the foreign declarations"
                         % (mod, sorted(need)))
                 continue
             if any(mod == f.rstrip(".") or mod.startswith(f) for f in FORBIDDEN_MODULES) and mod not in external:
@@ -408,7 +418,7 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 if kind is None:
                     continue
                 cap_imported.add(base)
-                if grant != "*" and kind not in grant:
+                if grant != "*" and kind not in grant and not (kind == IO_TYPE and STD_IO in grant):
                     err(no, "capability", "%s may not import %s.%s (%s)" % (cls, mod, base, kind))
         # Capability names used through an import without a list: unqualified
         # through the implicit Prelude, qualified (`Prelude.writeFile`, `P.print`
@@ -427,6 +437,8 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                     if m.implicit_prelude:
                         kind = CAPS["Prelude"].get(ident)
                         grant = grant_for(external, "Prelude") or []
+                        if kind == IO_TYPE and STD_IO in grant:
+                            continue
                         if kind and grant != "*" and kind not in grant and not defines(m, ident):
                             err(no, "prelude-capability", "%s uses Prelude.%s (%s)" % (cls, ident, kind))
                     continue
@@ -438,7 +450,7 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                     grant = grant_for(external, mod)
                     if grant is None and mod == "Prelude":
                         grant = []
-                    if grant is None or grant == "*" or kind in grant:
+                    if grant is None or grant == "*" or kind in grant or kind == IO_TYPE and STD_IO in grant:
                         continue  # not on the list at all: already an external-import violation
                     err(no, "prelude-capability" if mod == "Prelude" else "capability",
                         "%s uses %s (%s.%s, %s)" % (cls, ident, mod, base, kind))
@@ -450,7 +462,8 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
         # Function-level rules.
         spawn = profile.get("spawn")
         sig_allowed = set(profile.get("signals", []))
-        foreign_seen = False
+        foreign_seen = set()
+        silent = profile.get("silent_question", {})
         for no, binding, text in m.bindings():
             qual = "%s.%s" % (m.name, binding)
             if no in m.import_lines:
@@ -467,13 +480,15 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                     err(no, "R3-group", "signal to a process group: %s" % ident)
             if re.search(r"\bforeign\s+(import|export)\b", text):
                 raw = m.src.split("\n")[no - 1].strip()
-                if fx and m.name == fx["module"] and raw == fx["declaration"] and not foreign_seen:
-                    foreign_seen = True
+                if fx and raw in fx["declarations"] and raw not in foreign_seen:
+                    foreign_seen.add(raw)
                 else:
-                    err(no, "foreign", "foreign call (the one admitted is %s's %r)"
-                        % (fx.get("module"), fx.get("declaration")))
-            elif fx and m.name == fx["module"] and fx_name in IDENT.findall(text) and qual != fx["used_in"]:
-                err(no, "foreign", "%s used outside %s" % (fx_name, fx["used_in"]))
+                    err(no, "foreign", "foreign call (admitted in this file: %s)" % (sorted(fx["declarations"]) if fx else "none"))
+            else:
+                for name in [n for n in IDENT.findall(text) if n in fx_used_in and qual != fx_used_in[n]]:
+                    err(no, "foreign", "%s used outside %s" % (name, fx_used_in[name]))
+            if silent and m.name != silent["module"] and silent["name"] in [i.rsplit(".", 1)[-1] for i in IDENT.findall(text)]:
+                err(no, "question", "%s outside %s: the product always lets macOS ask" % (silent["name"], silent["module"]))
             if re.search(r"\bsignalProcess\s+\S+\s+\(?\s*(-\s*1|0)\s*\)?(?![\w.])", text):
                 err(no, "R3-target", "signal to 0 or -1")
             if cls in profile.get("pure_classes", []) and CORE_IO.search(text):
@@ -543,12 +558,89 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
             if hit and head[0] == "Exception":
                 err(no, "secret-exception", "%s holds secret bytes and is an exception type" % hit[0])
     if cabal:
-        text, _ = strip(open(cabal).read().replace("--", "-- "))
-        for no, line in enumerate(open(cabal).read().split("\n"), 1):
-            if re.match(r"\s*if\s", line) and not profile.get("cabal_conditionals_allowed"):
-                errs.append("%s:%d: [cabal] platform: conditional section %r" % (cabal, no, line.strip()))
-            if re.match(r"\s*(c|cxx|asm|cmm|js)-sources\s*:|\s*foreign-library\b", line, re.I) or "-no-hs-main" in line:
-                errs.append("%s:%d: [cabal] foreign: foreign sources or entry point %r" % (cabal, no, line.strip()))
+        errs += check_cabal(profile, cabal)
+    return errs
+
+
+def foreign_exception(profile: dict, m: Module):
+    """The profile's entry that admits foreign declarations in this module, or None."""
+    path = os.path.normpath(m.path).replace(os.sep, "/")
+    return next((fx for fx in profile.get("foreign_exceptions", [])
+                 if fx["module"] == m.name and ("path" not in fx or fx["path"] == path)), None)
+
+
+def foreign_name(declaration: str) -> str:
+    return re.match(r"\s*(\w+)\s*::", declaration.split('"')[-1]).group(1)
+
+
+CABAL_NATIVE = re.compile(
+    r"(((c|cxx|asm|cmm|js)-sources|frameworks|extra-[\w-]*(libraries|dirs)[\w-]*|include-dirs|(install-|autogen-)?includes"
+    r"|pkgconfig-depends|(c|cxx|cpp|ld|asm|cmm|hsc2hs|cc)-options)\s*:|foreign-library\b"
+    r"|.*\s-(no-hs-main|opt[a-z]|pgm|framework|[ldi]\S))", re.I)
+
+
+def check_cabal(profile: dict, cabal: str) -> list[str]:
+    """The one conditional by its exact words; outside it nothing native and no other condition."""
+    errs, block = [], [" ".join(x.split()) for x in profile.get("cabal_conditional", [])]
+    with open(cabal) as f:
+        lines = [(no, " ".join(x.split())) for no, x in enumerate(f.read().split("\n"), 1)]
+    lines = [(no, x) for no, x in lines if x and not x.startswith("--")]
+    texts = [x for _, x in lines]
+    at = [i for i in range(len(texts)) if block and texts[i:i + len(block)] == block]
+    inside = set(range(at[0], at[0] + len(block))) if at else set()
+    for i, (no, x) in enumerate(lines):
+        if i in inside:
+            continue
+        if re.match(r"(if|elif|else)\b", x):
+            errs.append("%s:%d: [cabal] platform: conditional section %r (the one admitted is the profile's, word for word)" % (cabal, no, x))
+        if re.match(r"flag\b", x, re.I):
+            errs.append("%s:%d: [cabal] flag: %r: the product has one form" % (cabal, no, x))
+        if CABAL_NATIVE.match(x):
+            errs.append("%s:%d: [cabal] foreign: native code, library or entry point %r" % (cabal, no, x))
+    return errs
+
+
+WORD = re.compile(r"[A-Za-z_]\w*")
+C_LANGUAGE = set("""break case char const continue default do else enum extern for goto if int int64_t long return short
+signed size_t sizeof static struct switch typedef uint8_t union unsigned void while NULL BOOL YES NO nil id""".split())
+
+
+def check_native(profile: dict, directory: str) -> list[str]:
+    """The native source against the profile's exact words, strings and headers."""
+    want = profile["native"]
+    path = os.path.join(directory, want["file"])
+    found = sorted(os.path.relpath(os.path.join(d, n), directory) for d, _, names in os.walk(directory) for n in names)
+    errs = ["%s:1: [native] file: the one native file is %s" % (os.path.join(directory, n), want["file"]) for n in found if n != want["file"]]
+    if want["file"] not in found:
+        return errs + ["%s:1: [native] file: it is missing" % path]
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    # Comments away, then strings (kept apart), then the lines of the preprocessor.
+    token = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
+    strings, headers, seen = [], [], set()
+
+    def blank(mo):
+        if mo.group(0)[0] in "\"'":
+            strings.append(mo.group(0))
+        return "\n" * mo.group(0).count("\n") + " "
+    for no, line in enumerate(token.sub(blank, src).split("\n"), 1):
+        directive = re.match(r"\s*#\s*(\w+)\s*(.*)", line)
+        if directive:
+            header = re.fullmatch(r"<([\w/.]+)>\s*", directive.group(2))
+            if directive.group(1) in ("include", "import") and header:
+                headers.append(header.group(1))
+            else:
+                errs.append("%s:%d: [native] directive: %r" % (path, no, line.strip()))
+            continue
+        for word in WORD.findall(line):
+            seen.add(word)
+            if word not in C_LANGUAGE and word not in want["system"] and word not in want["own"]:
+                errs.append("%s:%d: [native] word: %s is not on the profile's list" % (path, no, word))
+    for what, have, listed in (("strings", strings, want["strings"]), ("headers", headers, want["headers"])):
+        if sorted(have) != sorted(listed):
+            errs.append("%s:1: [native] %s: %s, and the profile has %s" % (path, what, sorted(have), sorted(listed)))
+    for word in sorted((set(want["system"]) | set(want["own"])) - seen):
+        errs.append("%s:1: [native] word: the profile lists %s, which the source does not have" % (path, word))
     return errs
 
 
@@ -612,7 +704,7 @@ def secret_closure(seeds: list[str], modules: list[Module]) -> set[str]:
 def main(argv):
     args = argv[1:]
     if not args:
-        print("usage: check.py PROFILE.json [--cabal FILE.cabal] FILE.hs...")
+        print("usage: check.py PROFILE.json [--cabal FILE.cabal] [--native DIR] FILE.hs...")
         return 2
     profile_path = args.pop(0)
     profile = json.load(open(profile_path))
@@ -620,19 +712,23 @@ def main(argv):
     if args and args[0] == "--cabal":
         args.pop(0)
         cabal = args.pop(0)
+    native = None
+    if args and args[0] == "--native":
+        args.pop(0)
+        native = args.pop(0)
     if not args:
         print("E2: no module given: nothing was checked")
         return 2
     modules = [Module(p) for p in args]
     errs = check(profile, modules, cabal, profile_path)
+    if native:
+        errs += check_native(profile, native)
     for e in errs:
         print(e)
-    fx = profile.get("foreign_exception")
-    if fx:
-        present = sum(1 for m in modules if m.name == fx["module"]
-                      for line in m.src.split("\n") if line.strip() == fx["declaration"])
-        print("E2: the one foreign declaration admitted: %s, used in %s only: %s (present %d time(s))"
-              % (fx["module"], fx["used_in"], fx["declaration"], present))
+    for fx in profile.get("foreign_exceptions", []):
+        for d, f in fx["declarations"].items():
+            present = sum(1 for m in modules if foreign_exception(profile, m) is fx for line in m.src.split("\n") if line.strip() == d)
+            print("E2: admitted foreign declaration: %s, used in %s only: %s (present %d time(s))" % (fx.get("path", fx["module"]), f, foreign_name(d), present))
     print("E2: %d module(s), %d violation(s)" % (len(modules), len(errs)))
     return 1 if errs else 0
 

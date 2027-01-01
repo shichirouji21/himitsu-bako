@@ -42,6 +42,10 @@
    "class": "signals"
   },
   {
+   "pattern": "HimitsuBako.Shell.Enclave",
+   "class": "enclave"
+  },
+  {
    "pattern": "HimitsuBako.Shell.Platform",
    "class": "platform"
   },
@@ -523,22 +527,208 @@
     "HimitsuBako.Shell.Probe",
     "HimitsuBako.Shell.Process"
    ]
+  },
+  "enclave": {
+   "external": {
+    "Prelude": [
+     "io-type"
+    ],
+    "Data.ByteString": [],
+    "Data.Int": "*",
+    "System.Posix.Types": "*"
+   },
+   "product": [
+    "HimitsuBako.Core.Enclave"
+   ]
   }
  },
- "foreign_exception": {
-  "module": "HimitsuBako.Shell.Signals",
-  "declaration": "foreign import ccall unsafe \"signal\" c_signal :: CInt -> FunPtr (CInt -> IO ()) -> IO (FunPtr (CInt -> IO ()))",
-  "imports": {
-   "Foreign.C.Types": [
-    "CInt",
-    "CInt(..)"
-   ],
-   "Foreign.Ptr": [
-    "FunPtr",
-    "nullFunPtr"
-   ]
+ "foreign_exceptions": [
+  {
+   "module": "HimitsuBako.Shell.Signals",
+   "declarations": {
+    "foreign import ccall unsafe \"signal\" c_signal :: CInt -> FunPtr (CInt -> IO ()) -> IO (FunPtr (CInt -> IO ()))": "finish"
+   },
+   "imports": {
+    "Foreign.C.Types": [
+     "CInt",
+     "CInt(..)"
+    ],
+    "Foreign.Ptr": [
+     "FunPtr",
+     "nullFunPtr"
+    ]
+   },
+   "why": "the kernel's default disposition without emptying the runtime's dispatch entry (C2 at the command's own end)"
   },
-  "used_in": "HimitsuBako.Shell.Signals.finish",
-  "why": "the kernel's default disposition without emptying the runtime's dispatch entry (C2 at the command's own end)"
+  {
+   "module": "HimitsuBako.Shell.Enclave",
+   "path": "platform/macos/HimitsuBako/Shell/Enclave.hs",
+   "declarations": {
+    "foreign import ccall safe \"hb_enclave_wrap\" c_wrap :: CString -> CSize -> Ptr CChar -> Ptr CSize -> Ptr CChar -> Ptr CSize -> Ptr CChar -> Ptr Int64 -> IO CInt": "seal",
+    "foreign import ccall safe \"hb_enclave_unwrap\" c_unwrap :: CString -> CSize -> CString -> CSize -> CString -> CInt -> Ptr CChar -> Ptr CSize -> Ptr CChar -> Ptr Int64 -> IO CInt": "unseal",
+    "foreign import ccall safe \"hb_full_sync\" c_fullSync :: CInt -> IO CInt": "syncFully"
+   },
+   "imports": {
+    "Foreign.C.String": [
+     "CString"
+    ],
+    "Foreign.C.Types": [
+     "CChar",
+     "CInt",
+     "CInt(..)",
+     "CSize",
+     "CSize(..)"
+    ],
+    "Foreign.Marshal.Alloc": [
+     "alloca",
+     "allocaBytes"
+    ],
+    "Foreign.Marshal.Utils": [
+     "fillBytes"
+    ],
+    "Foreign.Ptr": [
+     "Ptr"
+    ],
+    "Foreign.Storable": [
+     "peek",
+     "poke"
+    ],
+    "Data.ByteString.Unsafe": [
+     "unsafeUseAsCStringLen"
+    ]
+   },
+   "why": "the Secure Enclave and a full flush, which only macOS's own interfaces give"
+  }
+ ],
+ "silent_question": {
+  "module": "HimitsuBako.Shell.Enclave",
+  "name": "MustNotAsk"
+ },
+ "cabal_conditional": [
+  "if os(darwin)",
+  "hs-source-dirs: platform/macos",
+  "c-sources:      cbits/enclave.m",
+  "cc-options:     -fobjc-arc -Wall -Wextra",
+  "frameworks:     Foundation LocalAuthentication Security",
+  "else",
+  "hs-source-dirs: platform/linux"
+ ],
+ "native": {
+  "file": "enclave.m",
+  "headers": [
+   "Foundation/Foundation.h",
+   "LocalAuthentication/LocalAuthentication.h",
+   "Security/Security.h",
+   "errno.h",
+   "fcntl.h",
+   "string.h"
+  ],
+  "strings": [
+   "\"toid\""
+  ],
+  "system": [
+   "CFBridgingRelease",
+   "CFDataGetBytePtr",
+   "CFDataGetLength",
+   "CFDataRef",
+   "CFDictionaryRef",
+   "CFErrorGetCode",
+   "CFErrorGetDomain",
+   "CFErrorRef",
+   "CFRelease",
+   "CFStringGetCString",
+   "F_FULLFSYNC",
+   "LAContext",
+   "NSData",
+   "NSDictionary",
+   "NSString",
+   "SecAccessControlCreateWithFlags",
+   "SecKeyAlgorithm",
+   "SecKeyCopyAttributes",
+   "SecKeyCopyPublicKey",
+   "SecKeyCreateDecryptedData",
+   "SecKeyCreateEncryptedData",
+   "SecKeyCreateRandomKey",
+   "SecKeyCreateWithData",
+   "SecKeyRef",
+   "__bridge",
+   "autoreleasepool",
+   "class",
+   "dataWithBytes",
+   "dataWithBytesNoCopy",
+   "errno",
+   "fcntl",
+   "freeWhenDone",
+   "interactionNotAllowed",
+   "invalidate",
+   "isKindOfClass",
+   "kCFStringEncodingUTF8",
+   "kSecAccessControlPrivateKeyUsage",
+   "kSecAccessControlUserPresence",
+   "kSecAttrAccessControl",
+   "kSecAttrAccessibleWhenUnlockedThisDeviceOnly",
+   "kSecAttrIsPermanent",
+   "kSecAttrKeyClass",
+   "kSecAttrKeyClassPrivate",
+   "kSecAttrKeySizeInBits",
+   "kSecAttrKeyType",
+   "kSecAttrKeyTypeECSECPrimeRandom",
+   "kSecAttrTokenID",
+   "kSecAttrTokenIDSecureEnclave",
+   "kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM",
+   "kSecPrivateKeyAttrs",
+   "kSecUseAuthenticationContext",
+   "length",
+   "localizedReason",
+   "memcpy",
+   "memset_s",
+   "new",
+   "rsize_t",
+   "stringWithUTF8String"
+  ],
+  "own": [
+   "EXPORT_KEY",
+   "MAKE_KEY",
+   "OK",
+   "OPEN_KEY",
+   "SEAL_LINE",
+   "TOO_LARGE",
+   "UNSEAL_LINE",
+   "access",
+   "algorithm",
+   "attributes",
+   "bytes",
+   "code",
+   "context",
+   "data",
+   "descriptor",
+   "domain",
+   "error",
+   "exported",
+   "failed",
+   "give",
+   "given",
+   "hb_enclave_unwrap",
+   "hb_enclave_wrap",
+   "hb_full_sync",
+   "interaction",
+   "key",
+   "keyBytes",
+   "key_size",
+   "n",
+   "out",
+   "plain",
+   "plain_size",
+   "private",
+   "public",
+   "reason",
+   "sealed",
+   "sealed_size",
+   "shown",
+   "size",
+   "step",
+   "to",
+   "wanted"
+  ]
  }
 }

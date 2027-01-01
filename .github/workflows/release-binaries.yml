@@ -196,6 +196,23 @@ jobs:
           cp "$ARCHIVE.sha256" "$EVIDENCE_DIR/archive.sha256"
           kind=candidate; [[ $SOURCE_IS_TAG != true ]] || kind=tag
           printf '%s\n' "source $SOURCE_SHA" "scripts $TOOLING_SHA" "kind $kind" > "$EVIDENCE_DIR/given.txt"
+      # test/native/README.md: another build of the same source, never shipped. Nobody can answer a question of
+      # macOS here, and none is asked. Status 3 says that this machine's Enclave makes no key.
+      - name: Try the native part of the program on this Mac, without a question
+        if: matrix.target_os == 'macos'
+        run: |
+          [[ -e source/test/native/source.sh ]] || { echo "This source has no native part"; exit 0; }
+          bash source/test/native/source.sh source "$RUNNER_TEMP/native-source" A
+          bash tooling/.github/scripts/release/build-haskell.sh "$RUNNER_TEMP/native-source" "$RUNNER_TEMP/hb-package-macos_arm64/haskell" \
+            macos_arm64 "$RUNNER_TEMP/native-test/himitsu-bako" "$RUNNER_TEMP/native-test/himitsu-bako.map"
+          mkdir "$RUNNER_TEMP/native-test/files"
+          status=0
+          "$RUNNER_TEMP/native-test/himitsu-bako" native-test check "$RUNNER_TEMP/native-test/files" || status=$?
+          case $status in
+            0) echo "::notice::A hosted Mac makes an Enclave key, and refuses to use it without a question" ;;
+            3) echo "::notice::No Enclave key can be made on this hosted Mac: the native part was not tried" ;;
+            *) exit "$status" ;;
+          esac
       # Its name does not begin with release-: the archives' job takes everything that does.
       - name: Keep what the tools of the build wrote (linker maps, build plan, package database)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
