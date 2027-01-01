@@ -43,6 +43,7 @@ module HimitsuBako.Core.Args
   ( Request (..)
   , Mode (..)
   , Command (..)
+  , IdentityCommand (..)
   , ArgError (..)
   , interpret
   , command
@@ -57,12 +58,21 @@ import qualified Data.ByteString.Char8 as BC (pack)
 import Data.Char (ord, toLower)
 import Data.Word (Word8)
 
+import HimitsuBako.Core.Location (Platform (..))
 import HimitsuBako.Core.Quote (goQuote)
 
 defaultTimeout :: Integer
 defaultTimeout = 30
 
-data Mode = ModeSave | ModeDelete | ModeRename | ModeReveal
+-- | The commands on a store's identity, which only macOS has. The names are
+-- those of files, as given.
+data IdentityCommand
+  = MigrateIdentity
+  | BackupIdentity ByteString
+  | RestoreIdentity ByteString
+  deriving (Eq, Show)
+
+data Mode = ModeSave | ModeDelete | ModeRename | ModeReveal | ModeIdentity IdentityCommand
   deriving (Eq, Show)
 
 -- | What the arguments ask for once the flag checks have passed.
@@ -78,6 +88,7 @@ data Command
   | CmdRename
   | CmdRevealFzf Integer
   | CmdRevealName ByteString Integer
+  | CmdIdentity IdentityCommand
   deriving (Eq, Show)
 
 data ArgError
@@ -85,14 +96,17 @@ data ArgError
   | ChooseOneAction
   | NegativeTimeout
   | ActionWithName Char
+  | IdentityActionWithName ByteString
   deriving (Eq, Show)
 
-data Var = VSave | VDelete | VRename | VHelp | VVersion | VTimeout
+data Var = VSave | VDelete | VRename | VHelp | VVersion | VTimeout | VMigrate | VBackup | VRestore
   deriving (Eq, Show)
 
-flagVar :: ByteString -> Maybe Var
-flagVar n = lookup n table
+-- | The flags that are defined: three more on macOS.
+flagVar :: Platform -> ByteString -> Maybe Var
+flagVar platform n = lookup n (table ++ [f | platform == MacOS, f <- ofIdentity])
   where
+    ofIdentity = [(BC.pack "migrate", VMigrate), (BC.pack "backup", VBackup), (BC.pack "restore", VRestore)]
     table =
       [ (BC.pack "s", VSave), (BC.pack "save", VSave)
       , (BC.pack "d", VDelete), (BC.pack "delete", VDelete)
@@ -103,22 +117,27 @@ flagVar n = lookup n table
       ]
 
 data Flags = Flags
-  { fSave, fDelete, fRename, fHelp, fVersion :: Bool
+  { fSave, fDelete, fRename, fHelp, fVersion, fMigrate :: Bool
   , fTimeout :: Integer
+  , fBackup, fRestore :: Maybe ByteString
   }
 
 -- | The flag checks in the baseline's order: parse, help, version, one
 -- action, non-negative timeout.
-interpret :: [ByteString] -> Either ArgError Request
-interpret args = do
-  (fl, rest) <- parse (Flags False False False False False defaultTimeout) args
+interpret :: Platform -> [ByteString] -> Either ArgError Request
+interpret platform args = do
+  (fl, rest) <- parse platform (Flags False False False False False False defaultTimeout Nothing Nothing) args
   if fHelp fl
     then Right Help
     else
       if fVersion fl
         then Right Version
         else do
-          let actions = length (filter id [fSave fl, fDelete fl, fRename fl])
+          let ofIdentity =
+                [MigrateIdentity | fMigrate fl]
+                  ++ [BackupIdentity f | Just f <- [fBackup fl]]
+                  ++ [RestoreIdentity f | Just f <- [fRestore fl]]
+              actions = length (filter id [fSave fl, fDelete fl, fRename fl]) + length ofIdentity
           if actions > 1
             then Left ChooseOneAction
             else
@@ -129,6 +148,7 @@ interpret args = do
                         | fSave fl = ModeSave
                         | fDelete fl = ModeDelete
                         | fRename fl = ModeRename
+                        | (i : _) <- ofIdentity = ModeIdentity i
                         | otherwise = ModeReveal
                    in Right (Act mode (fTimeout fl) rest)
 
@@ -139,15 +159,22 @@ command mode timeout rest = case mode of
   ModeSave -> noName 's' CmdSave
   ModeDelete -> noName 'd' CmdDelete
   ModeRename -> noName 'r' CmdRename
+  ModeIdentity i
+    | null rest -> Right (CmdIdentity i)
+    | otherwise -> Left (IdentityActionWithName (flagOf i))
   ModeReveal
     | null rest -> Right (CmdRevealFzf timeout)
     | otherwise -> Right (CmdRevealName (B.intercalate (BC.pack " ") rest) timeout)
   where
     noName c r = if null rest then Right r else Left (ActionWithName c)
+    flagOf i = BC.pack $ case i of
+      MigrateIdentity -> "migrate"
+      BackupIdentity _ -> "backup"
+      RestoreIdentity _ -> "restore"
 
-parse :: Flags -> [ByteString] -> Either ArgError (Flags, [ByteString])
-parse fl [] = Right (fl, [])
-parse fl (s : more)
+parse :: Platform -> Flags -> [ByteString] -> Either ArgError (Flags, [ByteString])
+parse _ fl [] = Right (fl, [])
+parse platform fl (s : more)
   | B.length s < 2 || B.index s 0 /= dash = Right (fl, s : more)
   | B.index s 1 == dash && B.length s == 2 = Right (fl, more)
   | otherwise =
@@ -159,18 +186,20 @@ parse fl (s : more)
   where
     flagNamed name0 rest =
       let (name, value) = splitValue name0
-       in case flagVar name of
+       in case flagVar platform name of
             Nothing -> Left (FlagError (BC.pack "flag provided but not defined: -" <> name))
-            Just VTimeout -> case value of
-              Just v -> setTimeout name v >>= \t -> parse fl {fTimeout = t} rest
-              Nothing -> case rest of
-                (v : rest') -> setTimeout name v >>= \t -> parse fl {fTimeout = t} rest'
-                [] -> Left (FlagError (BC.pack "flag needs an argument: -" <> name))
+            Just VTimeout -> withValue name value rest $ \v rest' -> setTimeout name v >>= \t -> parse platform fl {fTimeout = t} rest'
+            Just VBackup -> withValue name value rest $ \v -> parse platform fl {fBackup = Just v}
+            Just VRestore -> withValue name value rest $ \v -> parse platform fl {fRestore = Just v}
             Just var -> do
               b <- case value of
                 Nothing -> Right True
                 Just v -> maybe (Left (FlagError (boolErr name v))) Right (parseGoBool v)
-              parse (setBool var b fl) rest
+              parse platform (setBool var b fl) rest
+    withValue name value rest k = case (value, rest) of
+      (Just v, _) -> k v rest
+      (Nothing, v : rest') -> k v rest'
+      (Nothing, []) -> Left (FlagError (BC.pack "flag needs an argument: -" <> name))
     setTimeout name v = case parseGoInt v of
       Right t -> Right t
       Left e ->
@@ -197,7 +226,8 @@ setBool v b fl = case v of
   VRename -> fl {fRename = b}
   VHelp -> fl {fHelp = b}
   VVersion -> fl {fVersion = b}
-  VTimeout -> fl
+  VMigrate -> fl {fMigrate = b}
+  _ -> fl  -- the flags with a value
 
 parseGoBool :: ByteString -> Maybe Bool
 parseGoBool v

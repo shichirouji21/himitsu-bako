@@ -28,7 +28,8 @@ see around:
   names they need, each used in one function only), Prelude IO names in core
   modules, `IO` in core modules, absolute tool paths and fixed temporary
   locations (R4), platform-conditional code outside the named modules (CPP,
-  System.Info), refusal of the user's question outside its module, platform
+  System.Info), refusal of the user's question outside its module, functions
+  outside the files that the profile's "only_in" names for them, platform
   modules that mention a secret type, and types that hold secret bytes
   (directly or inside another type) having Show or appearing in an exception
   type;
@@ -493,6 +494,13 @@ def check(profile: dict, modules: list[Module], cabal: str | None, profile_path:
                 err(no, "R3-target", "signal to 0 or -1")
             if cls in profile.get("pure_classes", []) and CORE_IO.search(text):
                 err(no, "core-io", "IO in a core module")
+        # Functions that only the files named for them may use, or so much as import.
+        path = os.path.normpath(m.path).replace(os.sep, "/")
+        for name, rule in profile.get("only_in", {}).items():
+            if not any(fnmatch.fnmatchcase(path, p) for p in rule["paths"]):
+                for no, text in enumerate(m.code.split("\n"), 1):
+                    if name in [i.rsplit(".", 1)[-1] for i in IDENT.findall(text)]:
+                        err(no, "only-in", "%s outside %s: %s" % (name, rule["paths"], rule["why"]))
         # R1: the one write-open outside the files module (the null device) belongs to R2's function,
         # and there it names the null device literally, so it cannot be pointed at another file.
         only_in = profile.get("write_open_in", {}).get(m.name)
@@ -617,7 +625,7 @@ def check_native(profile: dict, directory: str) -> list[str]:
         src = f.read()
     # Comments away, then strings (kept apart), then the lines of the preprocessor.
     token = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
-    strings, headers, seen = [], [], set()
+    strings, headers, seen, times = [], [], set(), {}
 
     def blank(mo):
         if mo.group(0)[0] in "\"'":
@@ -634,11 +642,15 @@ def check_native(profile: dict, directory: str) -> list[str]:
             continue
         for word in WORD.findall(line):
             seen.add(word)
+            times[word] = times.get(word, 0) + 1
             if word not in C_LANGUAGE and word not in want["system"] and word not in want["own"]:
                 errs.append("%s:%d: [native] word: %s is not on the profile's list" % (path, no, word))
     for what, have, listed in (("strings", strings, want["strings"]), ("headers", headers, want["headers"])):
         if sorted(have) != sorted(listed):
             errs.append("%s:1: [native] %s: %s, and the profile has %s" % (path, what, sorted(have), sorted(listed)))
+    for word in want.get("once", []):
+        if times.get(word, 0) != 1:
+            errs.append("%s:1: [native] once: %s is there %d times, and is admitted once" % (path, word, times.get(word, 0)))
     for word in sorted((set(want["system"]) | set(want["own"])) - seen):
         errs.append("%s:1: [native] word: the profile lists %s, which the source does not have" % (path, word))
     return errs

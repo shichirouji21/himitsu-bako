@@ -13,6 +13,8 @@ module HimitsuBako.Shell.Age
   , encryptPayload
   , recipientOf
   , generateKey
+  , encryptWithPassphrase
+  , decryptWithPassphrase
   ) where
 
 import Control.Concurrent (forkIO)
@@ -160,3 +162,22 @@ generateKey sp (AgeKeygen keygen) = do
       (l : _) -> either (const (Left (BC.pack "age-keygen printed an invalid key"))) Right (readIdentity l)
       [] -> Left (BC.pack "age-keygen printed no key")
     Right (ex, _, err) -> Left (renderToolFailure (failure ex) <> firstLine err)
+
+-- | age -p with the key on stdin. age asks for the passphrase itself, on the
+-- terminal; it never passes through this program.
+encryptWithPassphrase :: Spawner -> Age -> KeyLine -> IO (Either ByteString ByteString)
+encryptWithPassphrase sp (Age age) key = withPassphrase <$> runTool sp age [BC.pack "-p"] (keyLineBytes key <> BC.pack "\n")
+
+-- | age -d on a file that a passphrase encrypts (A9: never read as an option or
+-- as standard input).
+decryptWithPassphrase :: Spawner -> Age -> ByteString -> IO (Either ByteString ByteString)
+decryptWithPassphrase sp (Age age) file = withPassphrase <$> runTool sp age [BC.pack "-d", BC.pack "--", named] mempty
+  where
+    named = if BC.pack "/" `B.isPrefixOf` file then file else BC.pack "./" <> file
+
+withPassphrase :: Either ByteString (ChildExit, ByteString, ByteString) -> Either ByteString ByteString
+withPassphrase r = case r of
+  Left why -> Left why
+  Right (Exited 0, out, _) -> Right out
+  Right (Exited 1, _, err) -> Left (ageMessage err)
+  Right (ex, _, err) -> Left (renderToolFailure (failure ex) <> firstLine err)

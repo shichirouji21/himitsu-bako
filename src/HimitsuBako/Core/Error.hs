@@ -6,6 +6,7 @@ module HimitsuBako.Core.Error
   , ToolFailure (..)
   , a5Unreadable
   , ioCause
+  , errorText
   , renderError
   , renderOsError
   , renderToolFailure
@@ -17,6 +18,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Char8 as BC (pack)
 
 import HimitsuBako.Core.Args (ArgError (..))
+import HimitsuBako.Core.Location (Platform (..))
 import HimitsuBako.Core.Name (NameError (..))
 import HimitsuBako.Core.Quote (goQuote)
 
@@ -121,9 +123,9 @@ data AppError
   | Internal  -- ^ an exception the design does not expect (INV-07: never GHC's text)
   deriving (Eq, Show)
 
-usage :: ByteString -> ByteString
-usage prog =
-  mconcat
+usage :: Platform -> ByteString -> ByteString
+usage platform prog =
+  mconcat $
     [ BC.pack "Usage: ", prog, BC.pack " [--timeout=N] [-s|-d|-r|name]\n"
     , BC.pack "\n"
     , BC.pack "With no argument, reveal a saved secret with fzf.\n"
@@ -132,67 +134,81 @@ usage prog =
     , BC.pack "  -d, --delete   Delete a secret with fzf.\n"
     , BC.pack "  -r, --rename   Rename a secret with fzf.\n"
     , BC.pack "  --timeout=N    Clear the clipboard N seconds after reveal (default 30, 0 disables).\n"
-    , BC.pack "  -v, --version  Print version and exit.\n"
+    ]
+    ++ [ofIdentity | platform == MacOS]
+    ++
+    [ BC.pack "  -v, --version  Print version and exit.\n"
     , BC.pack "  -h, --help     Show this help.\n"
     , BC.pack "\n"
     , BC.pack "Environment variables:\n"
     , BC.pack "  SECRET_STORE_DIR  Override the encrypted secret store directory.\n"
     ]
+  where
+    ofIdentity =
+      BC.pack
+        "  --migrate      Protect the store's identity with this Mac's Secure Enclave.\n\
+        \  --backup FILE  Write a backup of the identity, encrypted with a passphrase.\n\
+        \  --restore FILE Restore the identity from such a backup.\n"
 
 versionLine :: ByteString
 versionLine = BC.pack "himitsu-bako 2.0.3\n"
 
 -- | The whole stderr text of an error, "Error: ...\n" included; a flag error
 -- carries the flag package's line and the usage before it.
-renderError :: ByteString -> AppError -> ByteString
-renderError prog e = case e of
-  ArgErr (FlagError line) -> line <> nl <> usage prog <> err line
-  _ -> err (text e)
+renderError :: Platform -> ByteString -> AppError -> ByteString
+renderError platform prog e = case e of
+  ArgErr (FlagError line) -> line <> nl <> usage platform prog <> err line
+  _ -> err (errorText e)
   where
     nl = BC.pack "\n"
     err t = BC.pack "Error: " <> t <> nl
+
+-- | The text of an error alone.
+errorText :: AppError -> ByteString
+errorText x = case x of
+    ArgErr (FlagError l) -> l
+    ArgErr ChooseOneAction -> s "choose only one action"
+    ArgErr NegativeTimeout -> s "--timeout must not be negative"
+    ArgErr (ActionWithName c) -> s ('-' : c : " does not accept a secret name")
+    ArgErr (IdentityActionWithName f) -> s "--" <> f <> s " does not accept a secret name"
+    ConfigDir c -> s "could not resolve user config directory: " <> c
+    CreateStoreDir o -> s "could not create store directory: " <> renderOsError o
+    IdentityRead o -> renderOsError o
+    IdentityInvalid p c -> s "identity file " <> q p <> s " contains an invalid age identity: " <> c
+    IdentityEmpty p -> s "identity file " <> q p <> s " does not contain an age identity"
+    IdentityWrite c -> s "failed to write age identity: " <> c
+    IdentityMissingWithSecrets p ->
+      s "identity file " <> q p
+        <> s " is missing but the store contains secrets; restore the identity file, or move the old secret files away to start a new store"
+    IdentityDanglingLink p ->
+      s "identity file " <> q p <> s " is a symbolic link to a missing file; restore its target or remove the link"
+    RecipientWrite c -> s "failed to write age recipient: " <> c
+    RecipientIsIdentity p ->
+      s "recipient file " <> q p <> s " is the identity file; remove it and save again"
+    NoSecretsYet -> s "no secrets saved yet"
+    SecretsDirUnreadable o -> s "could not read secrets directory: " <> renderOsError o
+    ClipboardEmpty -> s "clipboard is empty"
+    NoReader -> s "no clipboard reader found. Install pbpaste, wl-paste, xclip, or xsel"
+    NoWriter -> s "no clipboard writer found. Install pbcopy, wl-copy, xclip, or xsel"
+    ToolFailed t -> renderToolFailure t
+    AgeMissing -> s "age is not installed. Install age, for example: brew install age, apt install age, or dnf install age"
+    AgeFailed c -> s "age failed: " <> c
+    NotFoundName n -> s "secret " <> q n <> s " was not found"
+    NoReadable -> s "no readable secrets found"
+    FzfMissing -> s "fzf is not installed. Install fzf, for example: brew install fzf, apt install fzf, or dnf install fzf"
+    NoSelection -> s "no secret selected"
+    InvalidSelection -> s "invalid secret selection"
+    DecryptFailed n c -> s "failed to decrypt " <> q n <> s ": " <> c
+    InvalidPayload n -> s "secret " <> q n <> s " has invalid payload"
+    DeleteFailed n o -> s "failed to delete " <> q n <> s ": " <> renderOsError o
+    AlreadyExists n -> s "secret " <> q n <> s " already exists"
+    RenameFailed n c -> s "failed to rename " <> q n <> s ": " <> c
+    ReadNameFailed c -> s "failed to read secret name: " <> c
+    BadName NameEmpty -> s "secret name must not be empty"
+    BadName NameHasTabOrNewline -> s "secret name must not contain tabs or newlines"
+    OsFailure o -> renderOsError o
+    RawFailure c -> c
+    Internal -> s "internal error"
+  where
     s = BC.pack
     q = goQuote
-    text x = case x of
-      ArgErr (FlagError l) -> l
-      ArgErr ChooseOneAction -> s "choose only one action"
-      ArgErr NegativeTimeout -> s "--timeout must not be negative"
-      ArgErr (ActionWithName c) -> s ('-' : c : " does not accept a secret name")
-      ConfigDir c -> s "could not resolve user config directory: " <> c
-      CreateStoreDir o -> s "could not create store directory: " <> renderOsError o
-      IdentityRead o -> renderOsError o
-      IdentityInvalid p c -> s "identity file " <> q p <> s " contains an invalid age identity: " <> c
-      IdentityEmpty p -> s "identity file " <> q p <> s " does not contain an age identity"
-      IdentityWrite c -> s "failed to write age identity: " <> c
-      IdentityMissingWithSecrets p ->
-        s "identity file " <> q p
-          <> s " is missing but the store contains secrets; restore the identity file, or move the old secret files away to start a new store"
-      IdentityDanglingLink p ->
-        s "identity file " <> q p <> s " is a symbolic link to a missing file; restore its target or remove the link"
-      RecipientWrite c -> s "failed to write age recipient: " <> c
-      RecipientIsIdentity p ->
-        s "recipient file " <> q p <> s " is the identity file; remove it and save again"
-      NoSecretsYet -> s "no secrets saved yet"
-      SecretsDirUnreadable o -> s "could not read secrets directory: " <> renderOsError o
-      ClipboardEmpty -> s "clipboard is empty"
-      NoReader -> s "no clipboard reader found. Install pbpaste, wl-paste, xclip, or xsel"
-      NoWriter -> s "no clipboard writer found. Install pbcopy, wl-copy, xclip, or xsel"
-      ToolFailed t -> renderToolFailure t
-      AgeMissing -> s "age is not installed. Install age, for example: brew install age, apt install age, or dnf install age"
-      AgeFailed c -> s "age failed: " <> c
-      NotFoundName n -> s "secret " <> q n <> s " was not found"
-      NoReadable -> s "no readable secrets found"
-      FzfMissing -> s "fzf is not installed. Install fzf, for example: brew install fzf, apt install fzf, or dnf install fzf"
-      NoSelection -> s "no secret selected"
-      InvalidSelection -> s "invalid secret selection"
-      DecryptFailed n c -> s "failed to decrypt " <> q n <> s ": " <> c
-      InvalidPayload n -> s "secret " <> q n <> s " has invalid payload"
-      DeleteFailed n o -> s "failed to delete " <> q n <> s ": " <> renderOsError o
-      AlreadyExists n -> s "secret " <> q n <> s " already exists"
-      RenameFailed n c -> s "failed to rename " <> q n <> s ": " <> c
-      ReadNameFailed c -> s "failed to read secret name: " <> c
-      BadName NameEmpty -> s "secret name must not be empty"
-      BadName NameHasTabOrNewline -> s "secret name must not contain tabs or newlines"
-      OsFailure o -> renderOsError o
-      RawFailure c -> c
-      Internal -> s "internal error"

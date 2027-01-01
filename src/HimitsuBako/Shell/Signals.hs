@@ -4,7 +4,8 @@
 -- The phase is Running until the first of: a caught SIGINT, SIGTERM or SIGHUP
 -- (Stopping), or the command's own end (Finishing). Leaving Running closes
 -- the spawner under its lock, so no child starts afterwards; every child still
--- alive is stopped and reaped; every registered temporary file is removed.
+-- alive is stopped and reaped; every registered temporary file is removed; a
+-- terminal that a tool had changed gets its settings back.
 -- A caught signal then ends the process by that signal, with no output;
 -- later signals change nothing, and a signal during Finishing ends the process
 -- by it at once. Output is written only while Running; a write that fails
@@ -17,6 +18,8 @@ module HimitsuBako.Shell.Signals
   , emit
   , guardTemp
   , releaseTemp
+  , keeping
+  , restoringTerminal
   , finish
   , interrupted
   , dieBy
@@ -32,7 +35,7 @@ import qualified Data.Set as Set
 import System.Exit (ExitCode (..))
 import System.IO (Handle)
 import System.Posix.Process (exitImmediately)
-import System.Posix.Signals (Handler (Catch, Default), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigTERM)
+import System.Posix.Signals (Handler (Catch, Default, Ignore), Signal, installHandler, raiseSignal, sigCHLD, sigHUP, sigINT, sigTERM, sigTTOU)
 
 import Foreign.C.Types (CInt (..))
 import Foreign.Ptr (FunPtr, nullFunPtr)
@@ -45,6 +48,7 @@ data Phase = Running | Stopping | Finishing
 data State = State
   { phase :: Phase
   , temps :: Set.Set ByteString
+  , terminal :: Maybe (IO ())  -- ^ gives the terminal back its settings
   }
 
 data Lifecycle = Lifecycle
@@ -55,7 +59,7 @@ data Lifecycle = Lifecycle
 
 newLifecycle :: Spawner -> (ByteString -> IO ()) -> IO Lifecycle
 newLifecycle sp remove = do
-  st <- newMVar (State Running Set.empty)
+  st <- newMVar (State Running Set.empty Nothing)
   pure (Lifecycle st sp remove)
 
 -- | The signals that end the command (C2), handled whatever their disposition
@@ -85,10 +89,10 @@ onSignal :: Lifecycle -> Signal -> IO ()
 onSignal lc s = do
   left <- modifyMVar (lcState lc) $ \st -> case phase st of
     Stopping -> pure (st, Nothing)
-    _ -> pure (State Stopping Set.empty, Just (temps st))
+    _ -> pure (State Stopping Set.empty Nothing, Just st)
   case left of
     Nothing -> pure ()  -- the first signal is already ending the command
-    Just ts -> cleanup lc ts >> dieBy s
+    Just was -> cleanup lc was >> dieBy s
 
 -- | GHC's own SIGINT handler, active until 'installHandlers' replaces it,
 -- throws UserInterrupt to the main thread, possibly after ours is installed:
@@ -96,12 +100,16 @@ onSignal lc s = do
 interrupted :: Lifecycle -> IO a
 interrupted lc = onSignal lc sigINT >> waitForEnd
 
--- | Leave Running: no child may start, every child ends, temporary files go.
-cleanup :: Lifecycle -> Set.Set ByteString -> IO ()
-cleanup lc ts = do
+-- | Leave Running: no child may start, every child ends, temporary files go,
+-- and then the terminal is as it was: a tool that reads a passphrase and is
+-- ended leaves the echo off. A process in the background would be stopped for
+-- changing a terminal, unless it ignores the signal for it.
+cleanup :: Lifecycle -> State -> IO ()
+cleanup lc was = do
   attempt (closeSpawner (lcSpawner lc))
   attempt (stopAll (lcSpawner lc))
-  forM_ (Set.toList ts) (attempt . lcRemove lc)
+  forM_ (Set.toList (temps was)) (attempt . lcRemove lc)
+  forM_ (terminal was) $ \restore -> attempt (installHandler sigTTOU Ignore Nothing >> restore)
   where
     attempt :: IO () -> IO ()
     attempt m = void (try m :: IO (Either SomeException ()))
@@ -134,17 +142,39 @@ guardTemp lc path create = do
 releaseTemp :: Lifecycle -> ByteString -> IO ()
 releaseTemp lc path = modifyMVar_ (lcState lc) $ \st -> pure st {temps = Set.delete path (temps st)}
 
+-- | A step that succeeds together with the end of these files' registration:
+-- both happen under the lifecycle's lock, so a signal finds the step not taken
+-- and the files still registered, or the step taken and the files kept.
+keeping :: Lifecycle -> [ByteString] -> IO (Either e a) -> IO (Either e a)
+keeping lc paths step = do
+  r <- modifyMVar (lcState lc) $ \st ->
+    if phase st /= Running
+      then pure (st, Nothing)
+      else do
+        x <- step
+        pure (either (const st) (const st {temps = foldr Set.delete (temps st) paths}) x, Just x)
+  maybe waitForEnd pure r
+
+-- | While a tool may change the terminal: `restore` runs when the tool is done,
+-- and when the command ends before that.
+restoringTerminal :: Lifecycle -> IO () -> IO a -> IO a
+restoringTerminal lc restore act = do
+  modifyMVar_ (lcState lc) $ \st -> pure st {terminal = Just restore}
+  x <- act
+  modifyMVar_ (lcState lc) $ \st -> restore >> pure st {terminal = Nothing}
+  pure x
+
 -- | The command's own end (main thread): leave Running, clean up, write the
 -- final text, exit. If a signal is already ending the command, wait for it.
 finish :: Lifecycle -> IO () -> ExitCode -> IO a
 finish lc final code = do
   left <- modifyMVar (lcState lc) $ \st -> case phase st of
-    Running -> pure (st {phase = Finishing, temps = Set.empty}, Just (temps st))
+    Running -> pure (st {phase = Finishing, temps = Set.empty, terminal = Nothing}, Just st)
     _ -> pure (st, Nothing)
   case left of
     Nothing -> waitForEnd
-    Just ts -> do
-      cleanup lc ts
+    Just was -> do
+      cleanup lc was
       r <- try final :: IO (Either IOException ())
       let status = either (const (ExitFailure 1)) (const code) r
       -- From here on the kernel ends the process for any of the three signals

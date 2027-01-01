@@ -7,6 +7,7 @@ module HimitsuBako.Core.Identity
   , IdentityProblem (..)
   , readIdentity
   , firstKeyLine
+  , furtherLine
   , trimSpace
   , Presence (..)
   , IdentityAction (..)
@@ -54,15 +55,18 @@ spaceRunes =
       ++ [[0xE2, 0x81, 0x9F], [0xE3, 0x80, 0x80]]
 
 firstKeyLine :: ByteString -> Maybe ByteString
-firstKeyLine content = go (B.split 10 content)
-  where
-    go [] = Nothing
-    go (l : ls) =
-      let t = trimSpace l
-       in case B.uncons t of
-            Nothing -> go ls
-            Just (35, _) -> go ls  -- '#'
-            Just _ -> Just t
+firstKeyLine content = case contentLines content of
+  [] -> Nothing
+  (l : _) -> Just l
+
+-- | Whether another line follows the first that counts. Such a line is ignored
+-- (C11), and removing the file would lose it.
+furtherLine :: ByteString -> Bool
+furtherLine = not . null . drop 1 . contentLines
+
+-- | The trimmed lines that are neither empty nor comments.
+contentLines :: ByteString -> [ByteString]
+contentLines content = [t | l <- B.split 10 content, let t = trimSpace l, Just (c, _) <- [B.uncons t], c /= 35]  -- '#'
 
 readIdentity :: ByteString -> Either IdentityProblem KeyLine
 readIdentity content = case firstKeyLine content of

@@ -12,11 +12,26 @@
 #import <Security/Security.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { OK, MAKE_KEY, EXPORT_KEY, SEAL_LINE, OPEN_KEY, UNSEAL_LINE, TOO_LARGE };
 
 static NSString *const keyBytes = @"toid";
+
+// Linked with these frameworks, a program finds one variable more in its environment, and so would every tool that
+// it starts: CoreFoundation adds it before main. This takes it away again when the program was not given it, which
+// macOS tells a function of this kind. (A given value that CoreFoundation does not accept is replaced by it, and
+// that stays so.)
+__attribute__((constructor)) static void hb_given_environment(int count, char **arguments, char **given) {
+    (void)count;
+    (void)arguments;
+    static const char name[] = "__CF_USER_TEXT_ENCODING=";
+    for (; *given; given++) {
+        if (!strncmp(*given, name, sizeof name - 1)) return;
+    }
+    unsetenv("__CF_USER_TEXT_ENCODING");
+}
 
 static SecKeyAlgorithm algorithm(void) {
     return kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM;

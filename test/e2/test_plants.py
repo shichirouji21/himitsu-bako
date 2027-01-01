@@ -7,7 +7,7 @@ secret seed, the platform module, a unit-test module); E2 given no module
 must fail, and so must this script when it finds no plant.
 
 Each plant is checked with the support modules that declare the secret seeds
-(support/Secret.hs, support/Identity.hs), unless its second line names others
+(support/Secret.hs, support/Identity.hs, support/Enclave.hs), unless its second line names others
 (`-- support: Identity.hs`, names in support/, none after the colon for
 none). Checks run inside plants/ (the clean run inside plants/support/) with
 relative paths, so plants/tests/*.hs and support/tests/*.hs are classified as
@@ -26,7 +26,7 @@ CHECK = os.path.join(HERE, "check.py")
 PROFILE = os.path.join(HERE, "product-profile.json")
 PLANTS = os.path.join(HERE, "plants")
 SUPPORT = os.path.join(PLANTS, "support")
-SEEDS = ["support/Secret.hs", "support/Identity.hs"]
+SEEDS = ["support/Secret.hs", "support/Identity.hs", "support/Enclave.hs"]
 
 
 def run(cwd, *args):
@@ -37,15 +37,16 @@ def run(cwd, *args):
 
 # Faults planted in the real Cabal file, native source and binding: (name, rule, file, text, text in its place).
 CABAL, NATIVE, BINDING, OTHER = ("himitsu-bako.cabal", "cbits/enclave.m", "platform/macos/HimitsuBako/Shell/Enclave.hs",
-                                 "platform/linux/HimitsuBako/Shell/Enclave.hs")
+                                 "platform/linux/HimitsuBako/Shell/Store.hs")
+STORE = "platform/macos/HimitsuBako/Shell/Store.hs"
 ENDING = "    return fcntl(descriptor, F_FULLFSYNC) == -1 ? errno : 0;"
 EDITS = [
     ("the product's own native part", None, NATIVE, "", ""),
     ("one more framework", "platform", CABAL, "LocalAuthentication Security", "LocalAuthentication Network Security"),
     ("a second native file in the Cabal file", "platform", CABAL, "cbits/enclave.m", "cbits/enclave.m cbits/more.c"),
-    ("a native file built on Linux", "foreign", CABAL, "    hs-source-dirs: platform/linux", "    hs-source-dirs: platform/linux\n    c-sources: cbits/enclave.c"),
-    ("a native file built everywhere", "foreign", CABAL, "  -- The one platform-dependent", "  c-sources: cbits/more.c\n  -- The one platform-dependent"),
-    ("a library beside the frameworks", "foreign", CABAL, "  -- The one platform-dependent", "  extra-libraries: ssl\n  -- The one platform-dependent"),
+    ("a native file built on Linux", "foreign", CABAL, "    hs-source-dirs:  platform/linux", "    hs-source-dirs:  platform/linux\n    c-sources: cbits/enclave.c"),
+    ("a native file built everywhere", "foreign", CABAL, "  -- HimitsuBako.Shell.Store has", "  c-sources: cbits/more.c\n  -- HimitsuBako.Shell.Store has"),
+    ("a library beside the frameworks", "foreign", CABAL, "  -- HimitsuBako.Shell.Store has", "  extra-libraries: ssl\n  -- HimitsuBako.Shell.Store has"),
     ("an option for the linker", "foreign", CABAL, "-rtsopts=ignoreAll", "-rtsopts=ignoreAll -optl-Wl,-undefined,dynamic_lookup"),
     ("a definition for the C compiler", "platform", CABAL, "-fobjc-arc", "-fobjc-arc -DHB_TEST"),
     ("a flag that builds another form", "flag", CABAL, "common shared", "flag substitute\n  default: False\n\ncommon shared"),
@@ -54,12 +55,21 @@ EDITS = [
     ("a log in the native part", "word", NATIVE, ENDING, '    NSLog(@"%d", descriptor);\n' + ENDING),
     ("a file written in the native part", "word", NATIVE, "        CFRelease(out);", "        [(__bridge NSData *)out writeToFile:shown atomically:YES];\n        CFRelease(out);"),
     ("the environment read in the native part", "word", NATIVE, ENDING, '    if (getenv("HB_TEST")) return 0;\n' + ENDING),
+    ("a second function that runs before main", "once", NATIVE, ENDING, ENDING.replace("    return", "    __attribute__((constructor)) static int again;\n    return")),
     ("a key that needs no user", "word", NATIVE, "kSecAccessControlPrivateKeyUsage | kSecAccessControlUserPresence", "kSecAccessControlPrivateKeyUsage"),
     ("a condition of the preprocessor in the native part", "directive", NATIVE, ENDING, "#ifdef OK\n" + ENDING + "\n#endif"),
     ("a header more", "headers", NATIVE, "#include <errno.h>", "#include <errno.h>\n#include <stdio.h>"),
     ("a second foreign declaration beside the three", "foreign", BINDING, "-- | Whether macOS may", 'foreign import ccall safe "getpid" c_pid :: IO CInt\n\n-- | Whether macOS may'),
     ("the call that asks, used in a second function", "foreign", BINDING, "room = 4096", "room = 4096\n\nother = c_unwrap"),
-    ("a foreign declaration in the Linux form", "foreign", OTHER, "nowhere :: Refusal", 'foreign import ccall safe "hb_full_sync" c_fullSync :: CInt -> IO CInt\n\nnowhere :: Refusal'),
+    ("a foreign declaration in the Linux form", "foreign", OTHER, "-- | For reveal, rename and delete.", 'foreign import ccall safe "hb_full_sync" c_fullSync :: CInt -> IO CInt\n\n-- | For reveal, rename and delete.'),
+    ("a plaintext identity published on macOS", "only-in", STORE, "  , publishProtected\n", "  , publishIdentity\n  , publishProtected\n"),
+    ("the same under another name", "only-in", STORE, "refuse st = failWith", "plainly = publishIdentity\n\nrefuse st = failWith"),
+    ("a second module that asks the user", "only-in", "src/HimitsuBako/App.hs", "data Ending = Done", "ask = unseal MayAsk\n\ndata Ending = Done"),
+    ("a command that removes the plaintext identity itself", "only-in", "src/HimitsuBako/App.hs", "data Ending = Done", "gone st = removeFile (identityFile st)\n\ndata Ending = Done"),
+    ("a file opened in the store module", "external-import", STORE, "import System.Posix.Terminal (", "import System.Posix.IO (openFd)\nimport System.Posix.Terminal ("),
+    ("a process started in the store module", "external-import", STORE, "import System.Posix.Terminal (", "import System.Process (callProcess)\nimport System.Posix.Terminal ("),
+    ("the environment read in the store module", "external-import", STORE, "import System.Posix.Terminal (", "import System.Environment (lookupEnv)\nimport System.Posix.Terminal ("),
+    ("a sealed key that can be shown", "secret-show", "src/HimitsuBako/Core/Enclave.hs", "  , sealedBytes :: ByteString\n  }\n  deriving (Eq)", "  , sealedBytes :: ByteString\n  }\n  deriving (Eq, Show)"),
     ("text written by the binding", "prelude-capability", BINDING, "syncFully (Fd fd) = do", 'syncFully (Fd fd) = do\n  putStrLn "x"'),
     ("a command that forbids the question", "question", "src/HimitsuBako/App.hs", "data Ending = Done", "silently = MustNotAsk\n\ndata Ending = Done"),
 ]

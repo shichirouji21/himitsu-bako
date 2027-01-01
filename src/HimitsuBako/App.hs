@@ -22,26 +22,22 @@ import HimitsuBako.Core.Args (Command (..), Request (..), command, interpret)
 import HimitsuBako.Core.Clear (cleanerArgument)
 import HimitsuBako.Core.Error (AppError (..), OsErrorKind (..), osKind, renderError, usage, versionLine)
 import HimitsuBako.Core.FsString (fromFsString)
-import HimitsuBako.Core.Identity (IdentityAction (..), IdentityProblem (..), KeyLine, Presence (..), identityAction, readIdentity)
+import HimitsuBako.Core.Identity (KeyLine)
 import HimitsuBako.Core.Location (Platform, StoreLayout (..), parseEnviron, resolveStore)
 import HimitsuBako.Core.Name (StoredName, storedBytes, toStored, trimTypedLine, validateEntered)
 import HimitsuBako.Core.Quote (goQuote)
-import HimitsuBako.Core.Records (Discovery (..), Record (..), discovery, fzfInput, matchesFor, parseSelection, removeDuplicate)
+import HimitsuBako.Core.Records (Discovery (..), Record (..), fzfInput, matchesFor, parseSelection, removeDuplicate)
 import HimitsuBako.Core.Secret (Secret, decodePayload, encodePayload, samePayload, secretNull)
 import HimitsuBako.Core.Tools (Backend (..), Role (..), d15Tmpdir)
-import HimitsuBako.Shell.Age (Age, AgeKeygen, Decrypt (..), decryptAll, decryptRecord, encryptPayload, findAge, findKeygen, generateKey, outcome, recipientOf)
+import HimitsuBako.Shell.Age (Age, Decrypt (..), decryptRecord, encryptPayload, outcome, recipientOf)
 import HimitsuBako.Shell.Cleaner (runCleaner, scheduleClear)
 import HimitsuBako.Shell.Clipboard (readClipboard, resolveTool, writeClipboard)
+import HimitsuBako.Shell.Command (App (..), Ctx (..), catchApp, discover, failWith, guard, io, needAge, needKeygen, orFail, say)
 import HimitsuBako.Shell.Files
-  ( Guard
-  , Published (..)
-  , commitCiphertext
+  ( commitCiphertext
   , ensureStoreDirs
-  , identityPresence
   , listRecords
   , newRecordPath
-  , publishIdentity
-  , readWhole
   , removeFile
   , removeTemp
   , statSecretsDir
@@ -50,57 +46,10 @@ import HimitsuBako.Shell.Files
 import HimitsuBako.Shell.Fzf (runFzf)
 import HimitsuBako.Shell.Platform (currentPlatform)
 import HimitsuBako.Shell.Probe (lookPath, runtimeDir)
-import HimitsuBako.Shell.Process (Spawner, newSpawner)
+import HimitsuBako.Shell.Process (newSpawner)
 import HimitsuBako.Shell.Prompt (prompt)
-import HimitsuBako.Shell.Signals (Lifecycle, emit, finish, guardTemp, installHandlers, interrupted, newLifecycle, releaseTemp)
-
--- ---------------------------------------------------------------- plumbing
-
--- | IO that can fail with an AppError.
-newtype App a = App {runApp :: IO (Either AppError a)}
-
-instance Functor App where
-  fmap f (App m) = App (fmap (fmap f) m)
-
-instance Applicative App where
-  pure = App . pure . Right
-  App f <*> App x = App $ do
-    a <- f
-    case a of
-      Left e -> pure (Left e)
-      Right g -> fmap g <$> x
-
-instance Monad App where
-  App m >>= k = App $ do
-    a <- m
-    case a of
-      Left e -> pure (Left e)
-      Right x -> runApp (k x)
-
-io :: IO a -> App a
-io = App . fmap Right
-
-failWith :: AppError -> App a
-failWith = App . pure . Left
-
-orFail :: IO (Either e a) -> (e -> AppError) -> App a
-orFail m f = App (either (Left . f) Right <$> m)
-
-data Ctx = Ctx
-  { cSpawner :: Spawner
-  , cLife :: Lifecycle
-  , cEnv :: ByteString -> Maybe ByteString
-  }
-
-say :: Ctx -> ByteString -> App ()
-say ctx t = io (emit (cLife ctx) stderr t)
-
-guard :: Ctx -> Guard
-guard ctx = (guardTemp (cLife ctx), releaseTemp (cLife ctx))
-
--- | Discovery runs at most this many age processes at once (A6).
-discoveryBound :: Int
-discoveryBound = 8
+import HimitsuBako.Shell.Signals (emit, finish, installHandlers, interrupted, newLifecycle)
+import HimitsuBako.Shell.Store (forSave, forUse, identityCommand, identityKey, recipientRule, stillThere, withoutRecords)
 
 data Ending = Done | ShowHelp
 
@@ -136,14 +85,14 @@ main = do
     (,) prog <$> runApp (request ctx currentPlatform args)
   case r of
     Right (_, Right Done) -> finish life (pure ()) ExitSuccess
-    Right (prog, Right ShowHelp) -> finish life (B.hPut stderr (usage prog)) ExitSuccess
-    Right (prog, Left e) -> finish life (B.hPut stderr (renderError prog e)) (ExitFailure 1)
+    Right (prog, Right ShowHelp) -> finish life (B.hPut stderr (usage currentPlatform prog)) ExitSuccess
+    Right (prog, Left e) -> finish life (B.hPut stderr (renderError currentPlatform prog e)) (ExitFailure 1)
     Left (ex :: SomeException)
       | Just UserInterrupt <- fromException ex -> interrupted life
-      | otherwise -> finish life (B.hPut stderr (renderError (BC.pack "himitsu-bako") Internal)) (ExitFailure 1)
+      | otherwise -> finish life (B.hPut stderr (renderError currentPlatform (BC.pack "himitsu-bako") Internal)) (ExitFailure 1)
 
 request :: Ctx -> Platform -> [ByteString] -> App Ending
-request ctx platform args = case interpret args of
+request ctx platform args = case interpret platform args of
   Left e -> failWith (ArgErr e)
   Right Help -> pure ShowHelp
   Right Version -> io (emit (cLife ctx) stdout versionLine) >> pure Done
@@ -156,45 +105,26 @@ request ctx platform args = case interpret args of
       CmdRename -> rename ctx st
       CmdRevealFzf t -> revealFzf ctx st t
       CmdRevealName n t -> revealName ctx st n t
+      CmdIdentity c -> identityCommand ctx st c
     pure Done
 
 -- ---------------------------------------------------------------- shared steps
 
--- | D9: a command fails with D9's message only for
--- a tool it runs; each is looked up where the command first needs it.
-needAge :: Ctx -> App Age
-needAge ctx = io (findAge (cEnv ctx)) >>= maybe (failWith AgeMissing) pure
-
-needKeygen :: Ctx -> App AgeKeygen
-needKeygen ctx = io (findKeygen (cEnv ctx)) >>= maybe (failWith AgeMissing) pure
-
-loadIdentity :: StoreLayout -> App KeyLine
-loadIdentity st = do
-  content <- readWhole (identityFile st) `orFail` IdentityRead
-  case readIdentity content of
-    Right k -> pure k
-    Left NoIdentity -> failWith (IdentityEmpty (identityFile st))
-    Left (InvalidIdentity c) -> failWith (IdentityInvalid (identityFile st) c)
-
 -- | The baseline's ensureStoreForRead: secrets/ present and non-empty, then
--- the identity.
-openForRead :: StoreLayout -> App ([ByteString], KeyLine)
-openForRead st = do
+-- the identity, which a command gets here or in `save`, once.
+openForRead :: Ctx -> StoreLayout -> App ([ByteString], KeyLine)
+openForRead ctx st = do
   s <- io (statSecretsDir (secretsDir st))
   case s of
-    Left e | osKind e == NotFound -> failWith NoSecretsYet
+    Left e | osKind e == NotFound -> noneYet
     Left e -> failWith (SecretsDirUnreadable e)
     Right () -> pure ()
   paths <- io (listRecords (secretsDir st))
-  when (null paths) (failWith NoSecretsYet)
-  key <- loadIdentity st
+  when (null paths) noneYet
+  key <- identityKey <$> forUse ctx st
   pure (paths, key)
-
--- | Every record decrypted (A5, A6); a tool failure ends the command.
-discover :: Ctx -> Age -> KeyLine -> [ByteString] -> App Discovery
-discover ctx age key paths = do
-  outs <- io (decryptAll discoveryBound (cSpawner ctx) age key paths)
-  either (failWith . AgeFailed) pure (discovery outs)
+  where
+    noneYet = withoutRecords st >> failWith NoSecretsYet
 
 warnUnreadable :: Ctx -> Discovery -> App ()
 warnUnreadable ctx d = forM_ (unreadable d) $ \p ->
@@ -204,7 +134,7 @@ warnUnreadable ctx d = forM_ (unreadable d) $ \p ->
 -- checked before fzf starts (D9).
 choose :: Ctx -> StoreLayout -> ByteString -> Bool -> App (Age, KeyLine, Record)
 choose ctx st promptText alsoKeygen = do
-  (paths, key) <- openForRead st
+  (paths, key) <- openForRead ctx st
   fzf <- io (lookPath (cEnv ctx) (BC.pack "fzf")) >>= maybe (failWith FzfMissing) pure
   age <- needAge ctx
   when alsoKeygen (() <$ needKeygen ctx)
@@ -252,7 +182,7 @@ copyToClipboard ctx secret timeout = do
 
 revealName :: Ctx -> StoreLayout -> ByteString -> Integer -> App ()
 revealName ctx st raw timeout = do
-  (paths, key) <- openForRead st
+  (paths, key) <- openForRead ctx st
   name <- either (failWith . BadName) pure (validateEntered raw)
   age <- needAge ctx
   d <- discover ctx age key paths
@@ -295,30 +225,30 @@ rename ctx st = do
       unless (null (matchesFor new d)) (failWith (AlreadyExists (storedBytes new)))
       secret <- secretOf ctx age key r
       recipient <- recipientOf (cSpawner ctx) keygen key `orFail` AgeFailed
-      writeRecord ctx age key (secretsDir st) (recordPath r) new secret recipient
+      writeRecord ctx age key (secretsDir st) (recordPath r) new secret recipient (pure (Right ()))
         `catchApp` \e -> case e of
           AgeFailed c -> failWith (RenameFailed (storedBytes old) (BC.pack "age failed: " <> c))
           RawFailure c -> failWith (RenameFailed (storedBytes old) c)
           other -> failWith other
       say ctx (BC.pack "Renamed " <> goQuote (storedBytes old) <> BC.pack " to " <> goQuote (storedBytes new) <> BC.pack ".\n")
 
-catchApp :: App a -> (AppError -> App a) -> App a
-catchApp (App m) h = App $ m >>= either (runApp . h) (pure . Right)
-
 -- | Encrypt, then W1's commit with P1's verification: the new file must
--- decrypt, with the store identity, to exactly the intended payload.
-writeRecord :: Ctx -> Age -> KeyLine -> ByteString -> ByteString -> StoredName -> Secret -> ByteString -> App ()
-writeRecord ctx age key dir target name secret recipient = do
+-- decrypt, with the store identity, to exactly the intended payload. `ready`
+-- is the last look before the commit.
+writeRecord :: Ctx -> Age -> KeyLine -> ByteString -> ByteString -> StoredName -> Secret -> ByteString -> IO (Either ByteString ()) -> App ()
+writeRecord ctx age key dir target name secret recipient ready = do
   let payload = encodePayload name secret
   ct <- encryptPayload (cSpawner ctx) age recipient payload `orFail` AgeFailed
   let verify tmp = do
         back <- decryptRecord (cSpawner ctx) age key tmp
-        pure $ case back of
-          DecryptOk p | samePayload p payload -> Right ()
-          DecryptOk _ -> Left (BC.pack "the new ciphertext does not decrypt to the intended payload")
-          DecryptUnreadable c -> Left (BC.pack "the new ciphertext does not decrypt: " <> c)
-          DecryptFailure c -> Left (BC.pack "age failed: " <> c)
+        case back of
+          DecryptOk p | samePayload p payload -> ready
+          DecryptOk _ -> no (BC.pack "the new ciphertext does not decrypt to the intended payload")
+          DecryptUnreadable c -> no (BC.pack "the new ciphertext does not decrypt: " <> c)
+          DecryptFailure c -> no (BC.pack "age failed: " <> c)
   commitCiphertext (guard ctx) dir target ct verify `orFail` RawFailure
+  where
+    no = pure . Left
 
 -- ---------------------------------------------------------------- save
 
@@ -329,9 +259,10 @@ save ctx st = do
   -- directory step and before anything is created or prompted.
   age <- needAge ctx
   keygen <- needKeygen ctx
-  key <- storeIdentity ctx st keygen
+  identity <- forSave ctx st age keygen
+  let key = identityKey identity
   recipient <- recipientOf (cSpawner ctx) keygen key `orFail` AgeFailed
-  w <- io (writeRecipient st recipient)
+  w <- io (writeRecipient (recipientRule identity) st recipient)
   case w of
     Left (Left p) -> failWith (RecipientIsIdentity p)
     Left (Right c) -> failWith (RecipientWrite c)
@@ -347,36 +278,10 @@ save ctx st = do
   target <- case matches of
     (r : _) -> pure (recordPath r)
     [] -> newRecordPath (secretsDir st) `orFail` RawFailure
-  writeRecord ctx age key (secretsDir st) target name secret recipient
+  writeRecord ctx age key (secretsDir st) target name secret recipient (stillThere st identity)
   -- D16: each further duplicate is looked at again and removed only if it
   -- still decrypts to the saved name; otherwise it stays.
   forM_ (drop 1 matches) $ \dup -> do
     again <- io (decryptRecord (cSpawner ctx) age key (recordPath dup))
     when (removeDuplicate name (outcome again)) $ io (removeFile (recordPath dup)) >> pure ()
   say ctx (BC.pack "Saved " <> goQuote (storedBytes name) <> BC.pack ".\n")
-
--- | The identity for a save: the existing one, or a new one (W2), after
--- D4's and D6's refusals (the decision is the core's identityAction).
-storeIdentity :: Ctx -> StoreLayout -> AgeKeygen -> App KeyLine
-storeIdentity ctx st keygen = do
-  first <- io (identityPresence (identityFile st))
-  if first == IdPresent
-    then loadIdentity st
-    else do
-      paths <- io (listRecords (secretsDir st))
-      -- Looked up again after the listing: a concurrent first save is no lost identity.
-      second <- if null paths then pure first else io (identityPresence (identityFile st))
-      case identityAction first (not (null paths)) second of
-        UseExisting -> loadIdentity st
-        CreateNew -> createIdentity ctx st keygen
-        RefuseMissing -> failWith (IdentityMissingWithSecrets (identityFile st))
-        RefuseDangling -> failWith (IdentityDanglingLink (identityFile st))
-
-createIdentity :: Ctx -> StoreLayout -> AgeKeygen -> App KeyLine
-createIdentity ctx st keygen = do
-  say ctx (BC.pack "Creating local age identity at " <> identityFile st <> BC.pack "\n")
-  key <- generateKey (cSpawner ctx) keygen `orFail` AgeFailed
-  published <- publishIdentity (guard ctx) st key `orFail` IdentityWrite
-  case published of
-    PublishedOurs -> pure key
-    FoundTheirs -> loadIdentity st

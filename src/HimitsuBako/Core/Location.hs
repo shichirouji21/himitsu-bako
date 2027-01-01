@@ -22,6 +22,7 @@ data StoreLayout = StoreLayout
   { storeDir :: ByteString  -- ^ as given (Go keeps SECRET_STORE_DIR uncleaned)
   , secretsDir :: ByteString
   , identityFile :: ByteString
+  , protectedFile :: ByteString  -- ^ of meaning on macOS only
   , recipientFile :: ByteString
   }
   deriving (Eq, Show)
@@ -55,6 +56,7 @@ layout dir =
     { storeDir = dir
     , secretsDir = joinPath dir (BC.pack "secrets")
     , identityFile = joinPath dir (BC.pack "identity.txt")
+    , protectedFile = joinPath dir (BC.pack "identity.enclave")
     , recipientFile = joinPath dir (BC.pack "recipient.txt")
     }
 

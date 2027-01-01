@@ -18,7 +18,8 @@
  "secret_types": [
   "Secret",
   "KeyLine",
-  "Payload"
+  "Payload",
+  "Sealed"
  ],
  "modules": [
   {
@@ -44,6 +45,18 @@
   {
    "pattern": "HimitsuBako.Shell.Enclave",
    "class": "enclave"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Command",
+   "class": "store"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Plain",
+   "class": "store"
+  },
+  {
+   "pattern": "HimitsuBako.Shell.Store",
+   "class": "store"
   },
   {
    "pattern": "HimitsuBako.Shell.Platform",
@@ -540,6 +553,62 @@
    "product": [
     "HimitsuBako.Core.Enclave"
    ]
+  },
+  "store": {
+   "external": {
+    "Data.Bits": "*",
+    "Data.Char": "*",
+    "Data.List": "*",
+    "Data.List.NonEmpty": "*",
+    "Data.Maybe": "*",
+    "Data.Either": "*",
+    "Data.Word": "*",
+    "Data.Int": "*",
+    "Data.Function": "*",
+    "Data.Ord": "*",
+    "Data.Foldable": "*",
+    "Numeric": "*",
+    "Text.Read": "*",
+    "Data.Map.Strict": "*",
+    "Data.Set": "*",
+    "Control.Monad": "*",
+    "Data.Semigroup": "*",
+    "Data.Monoid": "*",
+    "Data.Functor": "*",
+    "Data.Bifunctor": "*",
+    "Prelude": [
+     "std-io"
+    ],
+    "System.IO": [
+     "std-io"
+    ],
+    "Data.ByteString": [
+     "std-io"
+    ],
+    "Data.ByteString.Char8": [
+     "std-io"
+    ],
+    "Control.Concurrent": "*",
+    "Control.Concurrent.MVar": "*",
+    "Control.Concurrent.QSem": "*",
+    "Control.Exception": "*",
+    "System.Exit": "*",
+    "Data.IORef": "*",
+    "System.IO.Error": "*",
+    "System.Posix.Types": "*",
+    "System.Posix.Terminal": "*"
+   },
+   "product": [
+    "HimitsuBako.Core.*",
+    "HimitsuBako.Shell.Age",
+    "HimitsuBako.Shell.Command",
+    "HimitsuBako.Shell.Enclave",
+    "HimitsuBako.Shell.Files",
+    "HimitsuBako.Shell.Plain",
+    "HimitsuBako.Shell.Process",
+    "HimitsuBako.Shell.Prompt",
+    "HimitsuBako.Shell.Signals"
+   ]
   }
  },
  "foreign_exceptions": [
@@ -607,9 +676,10 @@
  "cabal_conditional": [
   "if os(darwin)",
   "hs-source-dirs: platform/macos",
-  "c-sources:      cbits/enclave.m",
-  "cc-options:     -fobjc-arc -Wall -Wextra",
-  "frameworks:     Foundation LocalAuthentication Security",
+  "exposed-modules: HimitsuBako.Shell.Enclave",
+  "c-sources: cbits/enclave.m",
+  "cc-options: -fobjc-arc -Wall -Wextra",
+  "frameworks: Foundation LocalAuthentication Security",
   "else",
   "hs-source-dirs: platform/linux"
  ],
@@ -621,9 +691,12 @@
    "Security/Security.h",
    "errno.h",
    "fcntl.h",
+   "stdlib.h",
    "string.h"
   ],
   "strings": [
+   "\"__CF_USER_TEXT_ENCODING\"",
+   "\"__CF_USER_TEXT_ENCODING=\"",
    "\"toid\""
   ],
   "system": [
@@ -651,9 +724,11 @@
    "SecKeyCreateRandomKey",
    "SecKeyCreateWithData",
    "SecKeyRef",
+   "__attribute__",
    "__bridge",
    "autoreleasepool",
    "class",
+   "constructor",
    "dataWithBytes",
    "dataWithBytesNoCopy",
    "errno",
@@ -684,7 +759,9 @@
    "memset_s",
    "new",
    "rsize_t",
-   "stringWithUTF8String"
+   "stringWithUTF8String",
+   "strncmp",
+   "unsetenv"
   ],
   "own": [
    "EXPORT_KEY",
@@ -696,10 +773,12 @@
    "UNSEAL_LINE",
    "access",
    "algorithm",
+   "arguments",
    "attributes",
    "bytes",
    "code",
    "context",
+   "count",
    "data",
    "descriptor",
    "domain",
@@ -711,11 +790,13 @@
    "hb_enclave_unwrap",
    "hb_enclave_wrap",
    "hb_full_sync",
+   "hb_given_environment",
    "interaction",
    "key",
    "keyBytes",
    "key_size",
    "n",
+   "name",
    "out",
    "plain",
    "plain_size",
@@ -729,6 +810,43 @@
    "step",
    "to",
    "wanted"
+  ],
+  "once": [
+   "constructor",
+   "unsetenv"
   ]
+ },
+ "only_in": {
+  "publishIdentity": {
+   "paths": [
+    "src/HimitsuBako/Shell/Files.hs",
+    "platform/linux/HimitsuBako/Shell/Store.hs"
+   ],
+   "why": "the one writer of a plaintext identity, which a macOS build must not reach"
+  },
+  "unseal": {
+   "paths": [
+    "platform/macos/HimitsuBako/Shell/Enclave.hs",
+    "platform/macos/HimitsuBako/Shell/Store.hs"
+   ],
+   "why": "the one call that asks the user"
+  },
+  "retirePlain": {
+   "paths": [
+    "src/HimitsuBako/Shell/Files.hs",
+    "platform/macos/HimitsuBako/Shell/Store.hs"
+   ],
+   "why": "the one removal of a plaintext identity"
+  },
+  "identityFile": {
+   "paths": [
+    "src/HimitsuBako/Core/*.hs",
+    "src/HimitsuBako/Shell/Files.hs",
+    "src/HimitsuBako/Shell/Plain.hs",
+    "platform/*/HimitsuBako/Shell/Store.hs",
+    "tests/Unit.hs"
+   ],
+   "why": "a command gets its identity from Shell.Store"
+  }
  }
 }

@@ -14,20 +14,24 @@ import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
 
-import HimitsuBako.Core.Args
+import HimitsuBako.Core.Args hiding (interpret)
+import qualified HimitsuBako.Core.Args as Args (interpret)
 import HimitsuBako.Core.Clear
+import HimitsuBako.Core.Enclave
 import HimitsuBako.Core.Error
 import HimitsuBako.Core.FsString
 import HimitsuBako.Core.Identity
 import HimitsuBako.Core.Location
 import HimitsuBako.Core.Name
+import HimitsuBako.Core.ProtectedFile
 import HimitsuBako.Core.Quote
 import HimitsuBako.Core.Records
 import HimitsuBako.Core.Secret
+import HimitsuBako.Core.StoreState
 import HimitsuBako.Core.Tools
 
 main :: IO ()
-main = defaultMain (testGroup "core" [args, ints, quote, names, payload, location, identity, tools, records, fsString, errors, clear])
+main = defaultMain (testGroup "core" [args, macArgs, ints, quote, names, payload, location, identity, tools, records, fsString, errors, clear, storeStates, enclaveFile, failures, migration])
 
 b :: String -> B.ByteString
 b = BC.pack
@@ -37,6 +41,54 @@ instance Arbitrary B.ByteString where
   shrink = map B.pack . shrink . B.unpack
 
 -- ------------------------------------------------------------------ C1
+
+-- | The grammar on Linux, which is the baseline's.
+interpret :: [B.ByteString] -> Either ArgError Request
+interpret = Args.interpret Linux
+
+-- | Three more flags on macOS, and nothing else changes there.
+macArgs :: TestTree
+macArgs =
+  testGroup
+    "the identity's flags (macOS)"
+    [ testCase "each form" $ do
+        mac ["--migrate"] @?= act (ModeIdentity MigrateIdentity) []
+        mac ["-migrate"] @?= act (ModeIdentity MigrateIdentity) []
+        mac ["--migrate=true"] @?= act (ModeIdentity MigrateIdentity) []
+        mac ["--backup", "a b"] @?= act (ModeIdentity (BackupIdentity (b "a b"))) []
+        mac ["-backup=x=y"] @?= act (ModeIdentity (BackupIdentity (b "x=y"))) []
+        mac ["--restore", "-s"] @?= act (ModeIdentity (RestoreIdentity (b "-s"))) []
+        mac ["--restore="] @?= act (ModeIdentity (RestoreIdentity B.empty)) []
+    , testCase "a flag switched off is no action" $ mac ["--migrate=false", "x"] @?= act ModeReveal ["x"]
+    , testCase "a missing or malformed value" $ do
+        mac ["--backup"] @?= Left (FlagError (b "flag needs an argument: -backup"))
+        mac ["--migrate=7"] @?= Left (FlagError (b "invalid boolean value \"7\" for -migrate: parse error"))
+    , testCase "one action" $
+        mapM_ (\a -> mac a @?= Left ChooseOneAction)
+          [["--migrate", "-s"], ["--backup=x", "--restore=x"], ["-d", "--restore", "x"], ["--migrate", "--backup", "x"]]
+    , testCase "no name" $ do
+        command (ModeIdentity MigrateIdentity) 30 [b "x"] @?= Left (IdentityActionWithName (b "migrate"))
+        command (ModeIdentity (BackupIdentity (b "f"))) 30 [b "x"] @?= Left (IdentityActionWithName (b "backup"))
+        command (ModeIdentity (RestoreIdentity (b "f"))) 30 [] @?= Right (CmdIdentity (RestoreIdentity (b "f")))
+    , testCase "after a name or -- they are names" $ do
+        mac ["x", "--migrate"] @?= act ModeReveal ["x", "--migrate"]
+        mac ["--", "--migrate"] @?= act ModeReveal ["--migrate"]
+    , testCase "help and version come first" $ do
+        mac ["--migrate", "-h"] @?= Right Help
+        mac ["--backup=x", "-v"] @?= Right Version
+    , testCase "undefined flags on Linux, as before" $
+        mapM_ (\(a, n) -> interpret (map b a) @?= Left (FlagError (b ("flag provided but not defined: -" ++ n))))
+          [(["--migrate"], "migrate"), (["--backup", "x"], "backup"), (["-restore=x"], "restore")]
+    , testProperty "without the three flags macOS reads every argument list as Linux does" $
+        forAll (listOf (elements (map b ["-s", "-d", "-r", "--save=false", "--timeout", "--timeout=0", "7", "-", "--", "x", "", "-h", "-v", "--x", "-=", "---s"]))) $ \as ->
+          Args.interpret MacOS as === Args.interpret Linux as
+    , testCase "the usage names them on macOS only" $ do
+        let has x t = any ((b x `B.isPrefixOf`) . (`B.drop` t)) [0 .. B.length t]
+        map (\f -> (has f (usage MacOS (b "hb")), has f (usage Linux (b "hb")))) ["--migrate", "--backup FILE", "--restore FILE"] @?= replicate 3 (True, False)
+    ]
+  where
+    mac = Args.interpret MacOS . map b
+    act m rest = Right (Act m 30 (map b rest))
 
 args :: TestTree
 args =
@@ -401,19 +453,19 @@ errors =
   testGroup
     "messages"
     [ testCase "flag error: line, usage, Error line" $
-        renderError (b "himitsu-bako") (ArgErr (FlagError (b "flag provided but not defined: -x")))
-          @?= b "flag provided but not defined: -x\n" <> usage (b "himitsu-bako") <> b "Error: flag provided but not defined: -x\n"
+        renderError Linux (b "himitsu-bako") (ArgErr (FlagError (b "flag provided but not defined: -x")))
+          @?= b "flag provided but not defined: -x\n" <> usage Linux (b "himitsu-bako") <> b "Error: flag provided but not defined: -x\n"
     , testCase "D11 synopsis" $
-        B.takeWhile (/= 10) (usage (b "himitsu-bako")) @?= b "Usage: himitsu-bako [--timeout=N] [-s|-d|-r|name]"
+        B.takeWhile (/= 10) (usage Linux (b "himitsu-bako")) @?= b "Usage: himitsu-bako [--timeout=N] [-s|-d|-r|name]"
     , testCase "D2 and D9 texts" $ do
-        renderError B.empty NoReader @?= b "Error: no clipboard reader found. Install pbpaste, wl-paste, xclip, or xsel\n"
-        renderError B.empty AgeMissing
+        renderError Linux B.empty NoReader @?= b "Error: no clipboard reader found. Install pbpaste, wl-paste, xclip, or xsel\n"
+        renderError Linux B.empty AgeMissing
           @?= b "Error: age is not installed. Install age, for example: brew install age, apt install age, or dnf install age\n"
     , testCase "an OS error as Go writes it" $
-        renderError B.empty (IdentityRead (OsError (b "open") (b "/s/identity.txt") (b "no such file or directory") NotFound))
+        renderError Linux B.empty (IdentityRead (OsError (b "open") (b "/s/identity.txt") (b "no such file or directory") NotFound))
           @?= b "Error: open /s/identity.txt: no such file or directory\n"
     , testCase "D4 wording" $
-        renderError B.empty (IdentityMissingWithSecrets (b "/s/identity.txt"))
+        renderError Linux B.empty (IdentityMissingWithSecrets (b "/s/identity.txt"))
           @?= b "Error: identity file \"/s/identity.txt\" is missing but the store contains secrets; restore the identity file, or move the old secret files away to start a new store\n"
     , testCase "version" $ versionLine @?= b "himitsu-bako 2.0.3\n"
     , testCase "A5's allow-list of unreadable records" $ do
@@ -488,3 +540,134 @@ clear =
         either (\(FlagError l) -> l) (const B.empty) (interpret [cleanerArgument])
           @?= b "flag provided but not defined: -internal-clipboard-cleaner"
     ]
+
+-- ------------------------------------------------------------------ the store's states on macOS
+
+storeStates :: TestTree
+storeStates =
+  testGroup
+    "states of a store (macOS)"
+    [ testCase "the first look decides when it finds an identity" $ do
+        storeState (There, Missing) Nothing @?= Legacy
+        storeState (Missing, There) Nothing @?= Protected
+        storeState (There, There) Nothing @?= Both
+    , testCase "without an identity the records decide" $ do
+        storeState none (Just (NoRecords, none)) @?= Empty
+        storeState none (Just (Records, none)) @?= Lost
+    , testCase "an identity that came during the listing is found by the second look" $ do
+        storeState none (Just (Records, (There, Missing))) @?= Legacy
+        storeState none (Just (Records, (Missing, There))) @?= Protected
+        storeState none (Just (NoRecords, (There, There))) @?= Both
+    , testCase "a look or a listing that fails is never an absence" $ do
+        storeState (NoLook e1, There) Nothing @?= Unclear e1
+        storeState (There, NoLook e1) Nothing @?= Unclear e1
+        storeState (Missing, NoLook e1) Nothing @?= Unclear e1
+        storeState none (Just (NoListing e2, none)) @?= Unclear e2
+        storeState none (Just (NoRecords, (NoLook e1, Missing))) @?= Unclear e1
+        storeState none (Just (Records, (Missing, NoLook e1))) @?= Unclear e1
+    , testCase "a listing that fails does not matter beside an identity" $
+        storeState none (Just (NoListing e2, (There, Missing))) @?= Legacy
+    , testCase "a store that was not looked at completely is unclear, not empty" $
+        (case storeState none Nothing of Unclear _ -> True; _ -> False) @?= True
+    , testProperty "never empty or lost when a look failed or an identity is there" $
+        forAll ((,,) <$> looks <*> elements [NoRecords, Records, NoListing e2] <*> looks) $ \(a, l, z) ->
+          let s = storeState a (Just (l, z))
+           in (s `elem` [Empty, Lost]) === (a == none && z == none && l `elem` [NoRecords, Records])
+    , testCase "what each command does in each state" $
+        -- The rows are the states, the columns the commands: use, save, migrate, backup, restore.
+        [[action o s | o <- [Use, Save, Migrate, Backup, Restore]] | s <- [Empty, Legacy, Protected, Both, Lost, Unclear e1]]
+          @?= [ [AsBefore, Provision, RefuseNothing, RefuseNothing, RestoreNew]
+              , [AsBefore, AsBefore, MigrateNow, AsBefore, RefuseIdentity]
+              , [Unprotect, Unprotect, AlreadyProtected, Unprotect, RefuseIdentity]
+              , [RefuseBoth, RefuseBoth, FinishMigration, RefuseBoth, RefuseBoth]
+              , [RefuseLost, RefuseLost, RefuseLost, RefuseLost, RestoreLost]
+              , replicate 5 (RefuseUnclear e1)
+              ]
+    ]
+  where
+    none = (Missing, Missing)
+    e1 = OsError (b "lstat") (b "/s/identity.txt") (b "permission denied") Denied
+    e2 = OsError (b "open") (b "/s/secrets") (b "permission denied") Denied
+    looks = (,) <$> look <*> look
+    look = elements [Missing, There, NoLook e1]
+
+-- ------------------------------------------------------------------ the protected identity's file
+
+enclaveFile :: TestTree
+enclaveFile =
+  testGroup
+    "identity.enclave"
+    [ testProperty "what is written is read" $ \(NonEmptyBytes k) (NonEmptyBytes d) ->
+        decoded (encodeProtected (Sealed k d)) === Right (k, d)
+    , testCase "the layout, by hand" $
+        encodeProtected (Sealed (b "KEY") (b "DATA!")) @?= b "himitsu-bako protected identity 1\n" <> B.pack [0, 3, 0, 5] <> b "KEYDATA!"
+    , testProperty "every shorter and every longer file is refused" $ \(NonEmptyBytes k) (NonEmptyBytes d) (Positive n) ->
+        let f = encodeProtected (Sealed k d)
+         in isLeft' (decoded (B.take (n `mod` B.length f) f)) .&&. isLeft' (decoded (f <> b "\n"))
+    , testCase "another version is told apart from damage" $ do
+        decoded (b "himitsu-bako protected identity 2\n" <> B.pack [0, 1, 0, 1] <> b "ab") @?= Left OtherVersion
+        decoded (b "himitsu-bako protected identity 17\nwhatever") @?= Left OtherVersion
+        decoded B.empty @?= Left Malformed
+        decoded (b "AGE-SECRET-KEY-1") @?= Left Malformed
+        decoded (b "himitsu-bako protected identity \n") @?= Left Malformed
+        decoded (b "himitsu-bako protected identity x\n") @?= Left Malformed
+    , testCase "empty parts are refused" $ do
+        decoded (encodeProtected (Sealed B.empty (b "x"))) @?= Left Malformed
+        decoded (encodeProtected (Sealed (b "x") B.empty)) @?= Left Malformed
+    , testProperty "any bytes are read or refused" $ \x -> decoded x `seq` True
+    ]
+  where
+    decoded = fmap (\s -> (enclaveKey s, sealedBytes s)) . decodeProtected
+    isLeft' = either (const True) (const False)
+
+newtype NonEmptyBytes = NonEmptyBytes B.ByteString
+  deriving (Show)
+
+instance Arbitrary NonEmptyBytes where
+  arbitrary = NonEmptyBytes . B.pack <$> resize 600 (listOf1 arbitrary)
+
+-- ------------------------------------------------------------------ why macOS refused
+
+failures :: TestTree
+failures =
+  testGroup
+    "why an identity was not opened"
+    [ testCase "the codes that were seen on a Mac" $ do
+        failure (r UnsealLine la (-2)) @?= Cancelled
+        failure (r UnsealLine la (-1004)) @?= NoQuestion
+        failure (r UnsealLine la (-1)) @?= NotAuthorized
+        failure (r OpenKey tk (-3)) @?= KeyUnusable
+        failure (r OpenKey tk (-8)) @?= KeyUnusable
+        failure (r UnsealLine tk (-3)) @?= KeyUnusable
+        failure (r UnsealLine os (-50)) @?= NotDecrypted
+    , testCase "the same code of another domain or step says nothing" $ do
+        failure (r UnsealLine os (-2)) @?= Unexplained
+        failure (r UnsealLine os (-3)) @?= Unexplained
+        failure (r OpenKey os (-50)) @?= Unexplained
+        failure (r OpenKey (b "") 0) @?= Unexplained
+        failure (r UnsealLine (b "com.example") (-50)) @?= Unexplained
+    , testCase "a token that did not answer is no unusable key" $
+        map (failure . r UnsealLine tk) [-1, -2, -7] @?= replicate 3 Unexplained
+    , testCase "no Enclave, and a key that could not be made" $ do
+        failure (r MakeKey os (-25293)) @?= NoKeyMade
+        failure (r ExportKey (b "") 0) @?= NoKeyMade
+    ]
+  where
+    r = Refusal
+    la = b "com.apple.LocalAuthentication"
+    tk = b "CryptoTokenKit"
+    os = b "NSOSStatusErrorDomain"
+
+-- ------------------------------------------------------------------ what a migration asks of identity.txt
+
+migration :: TestTree
+migration =
+  testGroup
+    "identity.txt before a migration"
+    [ testCase "a key with comments and empty lines is whole" $
+        map furtherLine [key, key <> b "\n", b "# created\n# public key: age1\n" <> key <> b "\n\n  \n# end\n", b "\n" <> key <> b "\r\n"] @?= replicate 4 False
+    , testCase "a further line would be lost" $
+        map furtherLine [key <> b "\n" <> key <> b "\n", key <> b "\nx", b "#c\n" <> key <> b "\n\n  note"] @?= replicate 3 True
+    ]
+  where
+    key = b "AGE-SECRET-KEY-1QQQ"

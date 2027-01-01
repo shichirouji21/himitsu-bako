@@ -31,30 +31,36 @@ library
     HimitsuBako.Core.Identity
     HimitsuBako.Core.Location
     HimitsuBako.Core.Name
+    HimitsuBako.Core.ProtectedFile
+    HimitsuBako.Core.Protection
     HimitsuBako.Core.Quote
     HimitsuBako.Core.Records
     HimitsuBako.Core.Secret
+    HimitsuBako.Core.StoreState
     HimitsuBako.Core.Tools
     HimitsuBako.Shell.Age
     HimitsuBako.Shell.Cleaner
     HimitsuBako.Shell.Clipboard
-    HimitsuBako.Shell.Enclave
+    HimitsuBako.Shell.Command
     HimitsuBako.Shell.Files
     HimitsuBako.Shell.Fzf
+    HimitsuBako.Shell.Plain
     HimitsuBako.Shell.Platform
     HimitsuBako.Shell.Probe
     HimitsuBako.Shell.Process
     HimitsuBako.Shell.Prompt
     HimitsuBako.Shell.Signals
+    HimitsuBako.Shell.Store
   build-depends:    directory, process, unix
-  -- The one platform-dependent module. Only the macOS form has native code.
+  -- HimitsuBako.Shell.Store has two forms. Only the one for macOS has native code.
   if os(darwin)
-    hs-source-dirs: platform/macos
-    c-sources:      cbits/enclave.m
-    cc-options:     -fobjc-arc -Wall -Wextra
-    frameworks:     Foundation LocalAuthentication Security
+    hs-source-dirs:  platform/macos
+    exposed-modules: HimitsuBako.Shell.Enclave
+    c-sources:       cbits/enclave.m
+    cc-options:      -fobjc-arc -Wall -Wextra
+    frameworks:      Foundation LocalAuthentication Security
   else
-    hs-source-dirs: platform/linux
+    hs-source-dirs:  platform/linux
 
 executable himitsu-bako
   import:           shared
