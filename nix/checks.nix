@@ -38,7 +38,8 @@ in
       if shipped "hb_enclave" || shipped "LocalAuthentication"; then exit 1; fi
     ''}
     status=0
-    run --substitute ${substitute}/bin/himitsu-bako --only ^pi- --report $out/report.json > $out/log.txt 2>&1 || status=$?
+    # Those with "older" are for programs without protected identities: blackbox and the isolated runs have them.
+    run --substitute ${substitute}/bin/himitsu-bako --only ^pi- --skip ^pi-older- --report $out/report.json > $out/log.txt 2>&1 || status=$?
     cat $out/log.txt >&2
     exit $status
   '';
