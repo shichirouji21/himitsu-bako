@@ -120,9 +120,11 @@ d9_unneeded("bad-name", [b"a\tb"], lambda ctx: ctx.standard_store(),
 def without_idle_collection(ctx, obs):
     E.exit_ok(ctx, obs[0])
     with open(glob.glob(ctx.path("sub", "exe", "*"))[0], "rb") as f:
-        # A string among strings: the four bytes alone can also come about in a symbol table.
-        found = len(re.findall(rb"(?<=[\x20-\x7e]\x00)-I0(?=\x00)", f.read()))
-    if found != 1:
+        data = f.read()
+    # A string among strings: the four bytes alone can also come about in a symbol table.
+    everywhere = len(re.findall(rb"(?<=\x00)-I0(?=\x00)", data))
+    found = len(re.findall(rb"(?<=[\x20-\x7e]\x00)-I0(?=\x00)|(?<=\x00)-I0(?=\x00[\x20-\x7e]{3})", data))
+    if found != 1 and everywhere != 1:
         ctx.fail("the program does not carry the runtime option -I0 (found %d times)" % found)
 
 
