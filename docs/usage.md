@@ -92,7 +92,7 @@ If the migration is interrupted, run it again. Until then the store may hold bot
 
 | The command says | What to do |
 | --- | --- |
-| `the identity was not opened: the request was cancelled` | Run the command again. This can also follow several wrong fingers; choose the password then. |
+| `the identity was not opened: the request was cancelled` | Run the command again. If your finger is not recognised, choose the password. |
 | `the identity was not opened: macOS cannot ask for Touch ID or the password in this session` | Run it in a terminal on the Mac itself, as the user who is logged in there. |
 | `the identity was not opened: macOS did not authorize it (…)` | Run it again and use the password. |
 | `this Mac cannot open "…/identity.enclave"` | The file is from another Mac, or this Mac was erased or repaired since, or the file is damaged. Move the file aside and restore the backup. |

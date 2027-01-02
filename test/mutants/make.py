@@ -272,6 +272,23 @@ M = {
         """      threadDelay 5000""")],
     # The runtime collects garbage while the command waits, as it does by default.
     "c2-collection-while-waiting": [(Cb, """ -with-rtsopts=-I0""", "")],
+    # The same, and the option's bytes stand by chance inside another constant.
+    "c2-collection-and-a-chance-match": [(Cb, """ -with-rtsopts=-I0""", ""),
+        ("app/Main.hs", """module Main (main) where
+
+""", """{-# LANGUAGE MagicHash #-}
+module Main (main) where
+
+import GHC.Ptr (Ptr (..), nullPtr)
+
+"""),
+        ("app/Main.hs", """main = App.main
+""", """main = if chance == nullPtr then pure () else App.main
+
+chance :: Ptr ()
+chance = Ptr "\\7\\0-I0\\0\\9"#
+{-# NOINLINE chance #-}
+""")],
     # SIGCHLD inherited as ignored is left so (children reaped by the kernel).
     "a7-sigchld-not-restored": [(Sg, """  _ <- installHandler sigCHLD Default Nothing\n""", "")],
     # D9: every command that chooses with fzf demands age-keygen.

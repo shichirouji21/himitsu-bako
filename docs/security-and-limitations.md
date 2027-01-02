@@ -50,7 +50,7 @@ Without the question there is no access. Where macOS cannot show it, in a remote
 The protection was tried by hand on one Mac with Apple silicon and macOS 26.5.1, with the Nix package and with an archive as the releases have it:
 
 - A first save, a reveal, a migration, a backup and a restore opened with Touch ID, and a reveal with the password. macOS asked once for each command, also in a store with six secrets.
-- Cancel, Ctrl-C while macOS asks, and wrong fingers until the dialog gave up: each time the command ended without access and changed nothing.
+- Cancel, Ctrl-C while macOS asks, and wrong fingers: each time the command ended without access and changed nothing. After the wrong fingers it said that the request was cancelled; its text for a denial was not seen.
 - The Nix package, an older build of it and the archive opened the same store.
 - Touch ID worked in a terminal window and inside tmux.
 

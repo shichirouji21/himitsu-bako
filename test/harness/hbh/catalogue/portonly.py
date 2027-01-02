@@ -15,6 +15,7 @@ import signal
 
 from . import scenario
 from ..core import Call, run_aside, sha
+from ..exestring import referred
 from ..runner import Step
 from .. import expect as E
 
@@ -114,18 +115,16 @@ d9_unneeded("bad-name", [b"a\tb"], lambda ctx: ctx.standard_store(),
 # After the collection that GHC's runtime does by default when the program has been idle for 0.3 s, a signal can be
 # without effect on macOS (docs/maintainer.md, the runtime's options). It happens in one of about 1,000 signals, so
 # no single run shows it; what can be shown is that the program under test was built with the option that turns that
-# collection off. The linker puts the options into the executable as a string of their own.
+# collection off. The options are a string of their own in the executable, and the program's start code refers to it.
+# The same bytes can also come about by chance, in a symbol table for example; no code refers to those.
 
 
 def without_idle_collection(ctx, obs):
     E.exit_ok(ctx, obs[0])
     with open(glob.glob(ctx.path("sub", "exe", "*"))[0], "rb") as f:
-        data = f.read()
-    # A string among strings: the four bytes alone can also come about in a symbol table.
-    everywhere = len(re.findall(rb"(?<=\x00)-I0(?=\x00)", data))
-    found = len(re.findall(rb"(?<=[\x20-\x7e]\x00)-I0(?=\x00)|(?<=\x00)-I0(?=\x00[\x20-\x7e]{3})", data))
-    if found != 1 and everywhere != 1:
-        ctx.fail("the program does not carry the runtime option -I0 (found %d times)" % found)
+        found = len(referred(f.read(), b"-I0"))
+    if found != 1:
+        ctx.fail("the program does not carry the runtime option -I0 (its code refers to %d such strings)" % found)
 
 
 scenario("c2-no-collection-while-waiting", setup=lambda ctx: None, calls=[Call([b"--version"])], expect=without_idle_collection,

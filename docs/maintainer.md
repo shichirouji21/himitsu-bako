@@ -49,8 +49,8 @@ How himitsu-bako is put together, what was traded for what, and how to check a c
   did not show it in 119,222 signals on macOS. What the collection leaves behind in the runtime is not known, so
   this avoids the fault and does not explain it. Should it come back, a second signal still ends the command. The
   price is that the memory of a waiting command is not tidied: in the cleaner, copies of the secret stay in memory
-  until its delay ends (they are never wiped in any case). The scenario `c2-no-collection-while-waiting` reads the
-  option in the built program and fails without it. It cannot show that the option still prevents the fault with
+  until its delay ends (they are never wiped in any case). The scenario `c2-no-collection-while-waiting` finds the
+  option in the built program, as the string that its start code refers to, and fails without it. It cannot show that the option still prevents the fault with
   another GHC. `test/harness/idle.py` measures that, by hand, when the pinned GHC changes. While Intel Macs were
   supported it was run there, for half an hour or more: with one case in 1,000 signals, 20,000 signals without a case
   meant something. No platform is left on which "none" means as much. On Apple silicon the fault is too rare for that:
