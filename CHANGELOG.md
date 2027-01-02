@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+* New on macOS: the identity of a new store, the key to all its secrets, is protected by the Mac's Secure Enclave. It lies in `identity.enclave` in place of `identity.txt`, only this Mac can open it, and macOS asks for Touch ID or the password once for each command that needs it. No Apple signature, Keychain item or setup is needed, with Nix, mise or the archive.
+* New on macOS: `--backup FILE` writes a backup of the identity, encrypted with a passphrase, which `age` alone can open on any machine; `--restore FILE` puts it into a store without an identity, on a new Mac for example; `--migrate` protects the identity of an existing store and then removes `identity.txt`. **Make a backup: if the Mac is lost, erased or repaired, a protected identity without a backup is lost, and all secrets with it.**
+* Changed on macOS: the first save into a new store asks in the terminal whether to make a backup. A script can therefore no longer create a store there; saves into an existing store take the name from a pipe as before.
+* Changed on macOS: in a store that has secrets and no identity, every command gives the same explanation. Reveal, rename and delete said `open <path>: no such file or directory` before.
+* Upgrading: an existing store on macOS works as before, without a question, until you run `--migrate`. Do not migrate a store directory that several machines share. Copies of `identity.txt` in backups and snapshots still hold the key after a migration.
+* Rolling back: a store with `identity.txt` works with both versions. A protected store does not open in 2.0.3 or earlier; `docs/storage-and-encryption.md` has the commands that turn a backup into an `identity.txt` again. Do not use 1.1.0 on a protected store: it creates a second identity there. A command of this version then refuses, and `--migrate` says how many secrets each of the two opens.
+* Unchanged: Linux, in every respect; on macOS the secrets' files, the other commands and their messages.
+
 ## 2.0.3
 
 * Fixed: licence notices in the release archives. In 2.0.2 the notices of 16 of GHC's libraries (`bytestring`, `containers`, `time` and others) held the text of the compiler's licence instead of the library's own, and `time` was named BSD-3-Clause where it is BSD-2-Clause.

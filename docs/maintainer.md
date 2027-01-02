@@ -1,6 +1,6 @@
 # Maintainer notes
 
-How himitsu-bako 2.0.0 is put together, what was traded for what, and how to check a change.
+How himitsu-bako is put together, what was traded for what, and how to check a change.
 
 ## Layout and boundaries
 
@@ -14,10 +14,16 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
   renames or removes files (R1; the one other write-open is the null device `Process.spawn` gives the cleaner as
   its stdout and stderr); `Process.spawn` is the only process start, without a shell (R2); `Process.endChildren` and
   `Signals.dieBy` are the only places that send signals, always to one process id (R3); `Platform` is the only
-  platform-conditional module. `test/e2/check.py` checks these rules mechanically (`nix flake check` runs it),
-  with a planted violation per rule under `test/e2/plants`. The product has one foreign declaration, the C
-  library's `signal` in `Signals` (below); the check admits exactly that text in that module, used in `finish`
-  only, and refuses any other foreign declaration, `Foreign` import, C source or entry point.
+  module that asks at run time which system it is on. `test/e2/check.py` checks these rules mechanically
+  (`nix flake check` runs it), with a planted violation per rule under `test/e2/plants`.
+- Two forms of one module. `HimitsuBako.Shell.Store` decides where a command gets the store's identity. The one
+  condition in the Cabal file takes it from `platform/linux`, which has 2.0.3's behaviour, or from `platform/macos`,
+  which has the protected identity. Both have the same interface, and no source file has a preprocessor condition.
+- Foreign code. The product has one foreign declaration on both systems, the C library's `signal` in `Signals`
+  (below), used in `finish` only. macOS has three more, all in `HimitsuBako.Shell.Enclave`, for the functions of
+  `cbits/enclave.m` (R5). The structural check admits exactly these declarations, and of the native file exactly the
+  words, strings, headers and frameworks that `test/e2/product-profile.json` lists. It refuses any other foreign
+  declaration, `Foreign` import, C source or entry point, and a second condition in the Cabal file.
 - `Signals` owns the command's lifetime: one state under one lock decides that the command ends, either by the
   first caught SIGINT, SIGTERM or SIGHUP (close the spawner, stop every child, remove temporary files, end by
   that signal, print nothing more) or by the command's own end.
@@ -93,14 +99,68 @@ How himitsu-bako 2.0.0 is put together, what was traded for what, and how to che
   environment is rebuilt from its variables, so an entry without `=` (which no variable lookup sees) does not
   reach that `wl-copy`.
 
+- **The protected identity (W4–W6, P2).** macOS's Secure Enclave has no key of the kind `age` uses, so it cannot hold
+  the identity itself. The identity stays an ordinary X25519 one and is encrypted to an Enclave key with user
+  presence. The records, the `age` calls and the other platform do not change, and a backup works everywhere. The
+  price is that the identity is in the program's memory while a command runs. The next section has the details.
+
+## The protected identity on macOS
+
+- Why it is not in the Keychain. The data-protection Keychain and permanent Enclave keys need an entitlement, and so a
+  signing identity of Apple's: on macOS 26.5.1 they refuse an ad-hoc signed program with -34018, and a program that
+  claims the entitlement is killed. An item of the older Keychain opens without a question, or asks in a dialog whose
+  "Always Allow" ends the protection for that build. An Enclave key that is not permanent needs none of this. It lives
+  in `identity.enclave`, in a form that only this Enclave can use, and no upgrade of the program touches it.
+- The native file uses an undocumented name. `SecKeyCopyAttributes` gives the bytes of such a key under `toid`, and
+  the key is made from them again the same way. CryptoKit's documented `dataRepresentation` has the same bytes: a key
+  and a text that the native file had encrypted were opened once through CryptoKit's public interface alone. CryptoKit
+  was not used for the program because its ready-made public-key encryption begins with macOS 14, and the archives are
+  built for macOS 12.
+- Encryption: `kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM` to a P-256 key with
+  `kSecAccessControlPrivateKeyUsage`, `kSecAccessControlUserPresence` and
+  `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`.
+- The file: the line `himitsu-bako protected identity 1`, the lengths of two parts in two bytes each, the higher byte
+  first, then the Enclave's key and the encrypted key line. A change of the format takes another number in that line;
+  the program then says that the file is another version's.
+- Errors are told apart by their domain first. `com.apple.LocalAuthentication`: -2 is cancelled, -1004 is no question
+  possible, anything else is not authorized. `CryptoTokenKit`: -3, -6 and -8 say that this Enclave cannot use the key.
+  `NSOSStatusErrorDomain` -50 after an answered question: the content does not decrypt. The program draws no
+  conclusion from any other error and gives no advice, because moving a good file aside would be the wrong one.
+- Durable files. On macOS `fsync` does not ask the disk to write its cache, so the protected file, the backup and
+  their directories are flushed with `F_FULLFSYNC`. On a file system that does not have it a backup is flushed with
+  `fsync`, and a protected identity is not created.
+- The environment (D22). CoreFoundation sets `__CF_USER_TEXT_ENCODING` before `main`, and a process started by the
+  program would inherit it. A constructor in the native file removes it when it was not given. The harness checks this
+  on every child.
+- The overlay builds with its user's nixpkgs. Besides the pinned one (SDK 14.4), three revisions were tried on ARM64,
+  and the native part built and passed its unattended checks with each: nixos-unstable `0a961f2b`,
+  nixpkgs-25.11-darwin `0921fdb3` and nixpkgs-26.05-darwin `2709090f`.
+
+How it is tested. No test can answer macOS, so there are three kinds of evidence, and one never stands for another:
+
+- `nix flake check` runs the check `protected`: the macOS form of the program with `test/substitute/Enclave.hs` in
+  place of the native part (E15). The stand-in answers as the scenario says, stops at a chosen step and counts the
+  questions. It runs on Linux too. It protects nothing; the harness, the release checks and the archive's checks
+  refuse a program that has its marker. `legacyPackages.<system>.hbtest.protectedRed` runs the scenarios that have to
+  fail on deliberately wrong builds of this form.
+- `test/native` tries the native file on a real Mac without a question (E16). The release workflow does this on its
+  macOS machine.
+- A person at a Mac (E17). When the native file, the sequence of W4 or the linking changes, or a new macOS comes out,
+  run the section "The protected identity (macOS)" of [the smoke checklist](smoke-checklist.md).
+
+When you start a build by hand, give it an empty environment with `HOME` and `SECRET_STORE_DIR` in a new directory.
+The program takes a word that it does not know for the name of a secret: with your own environment it then opens your
+own store to look for it.
+
 ## Concurrency
 
-Two updates of one record (two saves of a name, a save and a rename) are not locked: each commit is an atomic
-rename of a complete, verified file, so the later one wins and the file is never damaged. Two first saves end
-with one `identity.txt` (created by an exclusive temporary file and a hard link, never replaced) that decrypts
-both secrets. A save removes an older record of the same name only after decrypting it again and finding the
-same name. Two new records could collide only if both picked the same random 8-character name. A 1.1.0 binary
-run at the same moment can still truncate `identity.txt` (its create-or-truncate).
+Two updates of one record (two saves of a name, a save and a rename) are not locked: each commit is an atomic rename
+of a complete, verified file, so the later one wins and the file is never damaged. Two first saves end with one
+`identity.txt` (created by an exclusive temporary file and a hard link, never replaced) that decrypts both secrets. On
+macOS the same holds for `identity.enclave`; the loser of two first saves is asked a second time, because the identity
+it uses then is the other one. A save removes an older record of the same name only after decrypting it again and
+finding the same name. Two new records could collide only if both picked the same random 8-character name. A 1.1.0
+binary run at the same moment can still truncate `identity.txt` (its create-or-truncate).
 
 ## Known limitations
 
@@ -136,8 +196,9 @@ run at the same moment can still truncate `identity.txt` (its create-or-truncate
   cause is that the program catches the signals: a small program that does the same always ended by the
   higher-numbered signal, and one that left them at their default action always by the first (60 runs each). Letting
   another thread take the signals while the main thread waits could close the long case, but it is untried.
-- After SIGKILL, `.hb-new-*` or `.hb-identity-*` files may remain in the store; they are never listed or used
-  and may be deleted.
+- After SIGKILL, `.hb-new-*` or `.hb-identity-*` files may remain in the store; they are never listed or used and may
+  be deleted. On Linux, and after a save of an older version on macOS, `.hb-identity-*` can hold an identity as plain
+  text. Where it is a second name of `identity.txt`, `--migrate` refuses until it is gone.
 - The installed package's `wl-copy` (nixpkgs) runs `cat` and `xdg-mime` from the session's PATH, as for 1.1.0.
 - A headless sway was seen to name its socket `wayland-1` (with no `wayland-0`); the X11 rule of D3 checks only
   `wayland-0`, so in such a session with `WAYLAND_DISPLAY` unset and `DISPLAY` set the X11 tool is used.
@@ -172,11 +233,12 @@ text of the C library it is told about (`test/harness/main.py --libc`), and only
 ## Checks
 
 - `nix flake check`: the unit tests (built with the package), the structural check of the sources with its
-  plants and a check that the mutant patches are current, and the black-box suite (the test harness against the
-  port, environments built from nothing, substitutes for the clipboard tools).
+  plants and a check that the mutant patches are current, and the black-box suite twice (the test harness against the
+  port and against the build with the stand-in, environments built from nothing, substitutes for the clipboard tools).
 - `nix develop -c cabal --offline build all` and `nix develop -c cabal --offline test all`.
 - The test harness (`test/harness/main.py`) runs scenarios against one binary (`--port`, `--baseline`) or
-  compares both (`--compare`, with the allowed differences as data in `test/harness/allowances.json`); every run
+  compares both (`--compare`, with the allowed differences as data in `test/harness/allowances.json`), or runs the
+  scenarios of the protected identity against the build with the stand-in (`--substitute`); every run
   starts from an environment built from nothing and refuses to start a binary that could reach a real store or
   clipboard. `redcontrols.py` builds the mutants of `test/mutants` (`legacyPackages.<system>.hbtest.mutants`)
   and requires each listed scenario to fail on them. `ledger.py` writes the difference ledger from a comparison
@@ -188,12 +250,13 @@ text of the C library it is told about (`test/harness/main.py --libc`), and only
 
 ## The comparison with 1.1.0
 
-`legacyPackages.<system>.hbtest.compare` builds 1.1.0 from commit `46ffcb663fe17e85b259850c56b34d0529a7c406`
-(fetched from GitHub by commit and hash, with its Go modules by hash) and runs the comparison inside the build
-sandbox. It needs network access to GitHub and the Go module proxy and a nixpkgs whose Go toolchain still builds
-1.1.0. It executes the 1.1.0 binary, which writes synthetic secrets to its temporary directory in plain text (the
-reason 2.0.0 exists); on macOS that build is not sandboxed. A plain `nix flake check` neither fetches 1.1.0 nor
-builds the comparison. To remove it, delete `nix/baseline.nix` and `nix/compare.nix`, the `baseline` and `compare`
-attributes of `legacyPackages.hbtest` in `flake.nix`, and in `nix/class-i.nix` what takes `baseline`
-(`harness-baseline`, `x11-only-baseline` and the baseline controls of `traces`); `flake.lock`, the package and
-`nix flake check` do not depend on them.
+`legacyPackages.<system>.hbtest.compare` builds 1.1.0 from commit `46ffcb663fe17e85b259850c56b34d0529a7c406` (fetched
+from GitHub by commit and hash, with its Go modules by hash) and runs the comparison inside the build sandbox. Run it
+on Linux: on macOS a first save differs on purpose (D19), and the allowed differences do not cover that. It needs
+network access to GitHub and the Go module proxy and a nixpkgs whose Go toolchain still builds 1.1.0. It executes the
+1.1.0 binary, which writes synthetic secrets to its temporary directory in plain text (the reason 2.0.0 exists); on
+macOS that build is not sandboxed. A plain `nix flake check` neither fetches 1.1.0 nor builds the comparison. To
+remove it, delete `nix/baseline.nix` and `nix/compare.nix`, the `baseline` and `compare` attributes of
+`legacyPackages.hbtest` in `flake.nix`, and in `nix/class-i.nix` what takes `baseline` (`harness-baseline`,
+`x11-only-baseline` and the baseline controls of `traces`); `flake.lock`, the package and `nix flake check` do not
+depend on them.

@@ -17,6 +17,7 @@ A small Haskell CLI for macOS and Linux that stores clipboard text encrypted wit
 - **Clipboard-first workflow:** save or reveal a secret without opening an editor.
 - **Quick retrieval:** search interactively with `fzf` or reveal a secret by name.
 - **Automatic cleanup:** a revealed secret is cleared after a configurable delay if the clipboard is unchanged.
+- **Touch ID on macOS:** a new store opens only on your Mac, after Touch ID or your password.
 
 ## ⚙️ Tech Stack
 
@@ -85,14 +86,22 @@ himitsu-bako -r            # rename a secret
 himitsu-bako -d            # delete a secret
 ```
 
-**Important:** Back up `identity.txt` or stored secrets may become unrecoverable. Clipboard auto-clear is best-effort: it cannot erase clipboard-manager history. See [security and limitations](docs/security-and-limitations.md).
+On macOS only:
+
+```bash
+himitsu-bako --backup FILE   # back up the identity, encrypted with a passphrase
+himitsu-bako --restore FILE  # restore it, on a new Mac for example
+himitsu-bako --migrate       # protect the identity of a store made by 2.0.3 or earlier
+```
+
+**Important:** Back up the identity, the key to your store, or stored secrets may become unrecoverable. A protected identity is lost with the Mac, also when the Mac is erased or repaired: make a backup with `--backup`, and keep its passphrase. On Linux, and in a macOS store that was not migrated, copy `identity.txt`. Clipboard auto-clear is best-effort: it cannot erase clipboard-manager history. See [security and limitations](docs/security-and-limitations.md).
 
 ## 📚 Documentation
 
 - [Installation and dependencies](docs/installation.md): release archives, Nix options, development commands, runtime requirements.
 - [Command reference](docs/usage.md): complete workflows, flags, and version information.
-- [Storage and encryption](docs/storage-and-encryption.md): store location, identity, encrypted files.
-- [Security and limitations](docs/security-and-limitations.md): backups, clipboard cleanup, and caveats.
+- [Storage and encryption](docs/storage-and-encryption.md): store location, identity, backup and restore, migration.
+- [Security and limitations](docs/security-and-limitations.md): what the protection covers, clipboard cleanup, and caveats.
 - [Compatibility contract](docs/contract.md): preserved behavior and intentional differences from 1.1.0.
 - [Maintainer notes](docs/maintainer.md): architecture, trade-offs, and automated checks.
 - [Manual smoke checklist](docs/smoke-checklist.md): real-desktop verification procedure.

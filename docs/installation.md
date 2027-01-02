@@ -61,6 +61,13 @@ The archives bring the program, `age`, `age-keygen` and `fzf`, and on Linux also
 - The macOS executables are not notarized. Downloads with `curl` and with mise, as above, are tested on every release. A browser marks its downloads as quarantined, and macOS may then refuse to run them; that route is not tested.
 - On Linux the program in the archive is linked against musl, which words some system errors differently: `symbolic link loop`, for example, where the Nix package says `too many levels of symbolic links`. The program's own text before that is the same.
 - On Linux you need a running X11 or Wayland session, and `wl-copy` runs the system's `cat`.
+- On macOS nobody can answer the system's question for Touch ID or the password on the machines that test a release. The release tests therefore use a store with an `identity.txt`, and check that a first save without a person is refused. [Security and limitations](security-and-limitations.md#what-was-tried) says what was tried by hand.
+
+### Upgrading and the protected identity (macOS)
+
+Upgrading changes nothing in an existing store. New stores get a [protected identity](usage.md#the-protected-identity-macos), and an existing one gets it when you run `himitsu-bako --migrate`. This needs no Apple developer signature, no entry in the Keychain and no other setup, in the Nix package and in the release archives alike. A protected store belongs to your Mac, not to one installation: after an upgrade or a rebuild, or with the archive in place of the Nix package, the same store opens.
+
+Version 2.0.3 and older ones cannot use a protected store. [Going back](storage-and-encryption.md#going-back-to-an-unprotected-identity) needs the backup and a few commands. Do not use an old version on a protected store: 2.0.x refuses to save where there are secrets, but 1.1.0 creates a second identity and saves under it.
 
 ### Intel Macs
 

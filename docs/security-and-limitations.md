@@ -19,18 +19,42 @@ What auto-clear cannot do:
 
 ## Security and backups
 
-Keep `identity.txt` private. Anyone with `identity.txt` and your encrypted `secrets/*.age` files can decrypt your secrets.
+The identity is the key to all secrets of a store. If you lose it, your saved secrets cannot be decrypted or recovered, so back it up.
 
-Back up `identity.txt`. If you lose it, your saved secrets cannot be decrypted or recovered.
+On Linux, and in a macOS store that was not migrated, the identity is the file `identity.txt`. Keep it private: anyone with `identity.txt` and your encrypted `secrets/*.age` files can decrypt your secrets. Copy it to a safe place.
 
-`recipient.txt` is not needed for decryption. `himitsu-bako` rewrites it from `identity.txt` when it saves.
+On macOS the identity of a new or migrated store is protected by your Mac. If that Mac is lost, erased or repaired and there is no backup, the secrets are lost. Make one with `himitsu-bako --backup FILE`; [the command reference](usage.md#backup) shows how. Whoever has the backup, its passphrase and the encrypted secrets can read them, on any machine.
+
+`recipient.txt` is not needed for decryption. `himitsu-bako` rewrites it from the identity when it saves.
 
 A save or rename writes the new file next to the old one, checks that it decrypts to the intended value, and only then moves it into place, so an interrupted or failed save leaves the old secret intact.
+
+## What the protection on macOS covers
+
+It keeps a copied store closed. Someone who gets the store directory, from a backup disk or a synchronised folder for example, cannot open `identity.enclave` on another machine, and on your Mac a program can use it only after macOS has asked you.
+
+It does not cover the following:
+
+- A program you authorize. Any program that runs as you can present `identity.enclave` and cause the question; macOS does not tie the file to `himitsu-bako`. Approve it only when you have just started a command yourself.
+- A system or a `himitsu-bako` that somebody has changed. While a command runs, the identity and the secrets are in its memory, and `age` gets the identity through a pipe.
+- Files that are replaced. Who can write to the store directory can exchange `identity.enclave`, as `identity.txt` before. The question of macOS shows that you agreed, not which file is opened.
+- Older plaintext copies. `--migrate` removes `identity.txt` from the store, but copies in Time Machine, in snapshots of the file system or on other disks still hold the key, and so may the freed blocks of the disk: nothing is overwritten. If you must assume that somebody has such a copy, start a new store and save your secrets there again.
+- The clipboard. What you reveal goes there as before; see [auto-clear](#auto-clear).
+
+Without the question there is no access. Where macOS cannot show it, in a remote session for example, a protected store cannot be used, and there is no fallback. Scripts can use such a store only while you are there to answer.
+
+`himitsu-bako` saves the Enclave's key through an attribute that Apple does not document. Should a future macOS drop it, the protected file could no longer be opened by this program. The backup does not depend on it: `age` alone opens it.
+
+### What was tried
+
+The protection was tried by hand on Apple silicon with macOS 26.5.1: Touch ID, the password, cancelling, Ctrl-C while macOS asks, in a terminal window and inside tmux. On macOS 15 only what needs no person was tried: a key is made, and macOS refuses to use it without asking.
+
+Not tried: a session over SSH, where macOS probably cannot ask; macOS 12 to 14; a denial after several wrong fingers or passwords; the file of another Mac or of one that was erased; access after the password of the account was reset; and a power cut. For the last one `himitsu-bako` asks macOS to write each file to the disk itself before it goes on, and this request was checked, not its effect.
 
 ## Limitations
 
 `himitsu-bako` is text-only. It reads and writes clipboard text, not images or other binary clipboard content.
 
-It is designed for local personal use. It does not sync secrets between machines or manage remote backups.
+It is designed for local personal use. It does not sync secrets between machines or manage remote backups. On macOS, do not migrate a store directory that several machines share: only one of them could open it afterwards.
 
 A Ctrl-C pressed in the first few milliseconds after the command starts, before it has done anything, ends it with status 252 and the line `himitsu-bako: interrupted` instead of silently; a later signal ends it silently, as in 1.1.0, with the rare exceptions that C2 in `docs/contract.md` names.

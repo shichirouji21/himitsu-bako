@@ -16,6 +16,10 @@ The pull request that brought the commit had a green run of the release workflow
 archives without a tag. Its hand-over has `tested.tsv`: the checksum of the program in every archive that was tested, and
 the versions of Alpine's packages in the accepted ones. (`release.py identities` prints such lines for a set of archives.)
 
+No hosted machine can answer macOS's question for Touch ID or the password. When the protected identity has changed since
+the last release, its section of [the smoke checklist](smoke-checklist.md) is done by hand on a Mac first, with the
+program of the commit.
+
 The steps below run in a fresh clone of the repository, on `master`, with `gh` signed in as someone who may write to it. All
 of them use these values. `KEEP` is a directory that nothing clears: what the release is compared with later stays there. In a
 new terminal, start with this block again; `RUN` is then the run of step 3.

@@ -2,13 +2,16 @@
 
 Version 2.0.0 is a Haskell reimplementation of version 1.1.0, the Go program at commit `46ffcb6`, which the
 comparison tests build as the baseline (`nix/baseline.nix`). This document states what 2.0.0 keeps from 1.1.0
-(C1–C14), where it differs on purpose (D1–D18), the rules its design follows (A1–A9, W1–W3, P1, CL1–CL8, R1–R4),
-the invariants that hold across them (INV-01–INV-08), and the verification items (E1–E14) and safety rules
-(SAFE-1–SAFE-10) its tests are organised by.
+(C1–C14), where it differs on purpose (D1–D22), the rules its design follows (A1–A10, W1–W6, P1–P2, CL1–CL8,
+R1–R5), the invariants that hold across them (INV-01–INV-08), and the verification items (E1–E17) and safety rules
+(SAFE-1–SAFE-11) its tests are organised by.
+
+What the versions after 2.0.3 add is the protected identity of macOS: D19–D22, W4–W6, P2, A10 and R5. It touches
+some of the older rules on macOS only, and each of those says so. Linux keeps the behaviour and the texts of 2.0.3.
 
 Source comments and tests cite these labels. Every label cited anywhere in the repository is defined here:
 `test/contract/check.py` fails on a label that is cited and not defined, a label inside a cited range such as
-`D1–D18` included. Anything observable that differs from 1.1.0 is a regression unless it is listed under D1–D18
+`D1–D22` included. Anything observable that differs from 1.1.0 is a regression unless it is listed under D1–D22
 or stated as a limitation in `docs/maintainer.md`: what remains at the command's own end (its account of
 `Signals`), and its list of known limitations (descriptors 0–2 closed at start, a line being written when a signal
 lands, files left after SIGKILL, and the others there).
@@ -19,10 +22,11 @@ lands, files left after SIGKILL, and the others there).
   same meaning and every argv it rejects is rejected, apart from the baseline's hidden `--clear-after` entry (D1)
   and the port's own hidden cleaner entry; no argument list that the baseline accepts selects that entry. This
   includes single- or double-dash spelling of every flag, `--timeout=N` and `--timeout N`, boolean `=true/false`
-  forms, base-prefixed and underscore integers (`010` is 8), `--` as terminator, `-` as a name, flags ending at
-  the first positional, positionals joined by one space into the name, and the precedence help, version, "choose
-  only one action", negative timeout, store-location resolution, action-with-name, store existence and identity
-  checks, name validation. `+RTS`, `-RTS`, `--RTS` and the `GHCRTS` variable have no special meaning.
+  forms, base-prefixed and underscore integers (`010` is 8), `--` as terminator, `-` as a name, flags ending at the
+  first positional, positionals joined by one space into the name, and the precedence help, version, "choose only
+  one action", negative timeout, store-location resolution, action-with-name, store existence and identity checks,
+  name validation. `+RTS`, `-RTS`, `--RTS` and the `GHCRTS` variable have no special meaning. macOS has three flags
+  more (D20), which the baseline rejects as undefined.
 - **C2** Exit status 0 or 1 as the baseline. Stdout carries only the `--version` line and whatever a clipboard
   writer prints. Prompts, usage, notices, warnings and errors go to stderr. `-h` prints usage on stderr with
   status 0. SIGINT, SIGTERM or SIGHUP ends the command by that same signal with no further output. The exceptions:
@@ -38,13 +42,14 @@ lands, files left after SIGKILL, and the others there).
   signal (a matter of timing: 1.1.0 too can print its text and then end by a signal). While the command is starting
   a child it handles no signal; one that arrives then is carried out when the child's program has begun
   (`docs/maintainer.md`, known limitations).
-- **C3** Messages are reproduced byte for byte: every text authored in the baseline's own source, prompts
-  without a newline included; the Go `flag` package's error lines followed by the usage and the `Error:` line;
-  `exit status N` for a failed clipboard tool; `open <path>: no such file or directory` or `permission denied`
-  for the identity file; and the three causes after `could not resolve user config directory:`. Names are
-  rendered as Go's `%q` renders them: letters, marks, numbers, punctuation, symbols and the ASCII space stay as
-  they are, the double quote and the backslash are escaped, and everything else, other spaces and invalid UTF-8
-  included, uses Go's escapes. Limits in D8.
+- **C3** Messages are reproduced byte for byte: every text authored in the baseline's own source, prompts without a
+  newline included; the Go `flag` package's error lines followed by the usage and the `Error:` line; `exit status
+  N` for a failed clipboard tool; `open <path>: no such file or directory` or `permission denied` for the identity
+  file; and the three causes after `could not resolve user config directory:`. Names are rendered as Go's `%q`
+  renders them: letters, marks, numbers, punctuation, symbols and the ASCII space stay as they are, the double
+  quote and the backslash are escaped, and everything else, other spaces and invalid UTF-8 included, uses Go's
+  escapes. Limits in D8. On macOS a store with `identity.txt` keeps these texts; those of a protected identity and
+  of a store without an identity are D19's to D21's.
 - **C4** Names are byte strings. A name entered by the user is non-empty and has no TAB, CR or LF; a typed line
   loses only trailing CR/LF; spaces, Unicode and invalid UTF-8 are kept. A name already stored is any non-empty
   first line of a payload, whatever it contains. Comparison and ordering are bytewise.
@@ -60,16 +65,19 @@ lands, files left after SIGKILL, and the others there).
   lines show. Path bytes are preserved, whatever the locale.
 - **C7** Layout and modes: `identity.txt`, `recipient.txt`, `secrets/secret.<8 alphanumerics>.age`; on every save
   the store and `secrets/` directories are set to 0700 and written files are 0600, whatever the umask. A new
-  `identity.txt` holds exactly the key line and a newline. Overwrite and rename rewrite the same file path;
-  nothing else in the store changes. Save acts in the baseline's order: directories, identity, `recipient.txt`
-  (rewritten in place on every save; a failure to write it ends the save), the name prompt, then the clipboard
-  read, the lookup and the write.
+  `identity.txt` holds exactly the key line and a newline. Overwrite and rename rewrite the same file path; nothing
+  else in the store changes. Save acts in the baseline's order: directories, identity, `recipient.txt` (rewritten
+  in place on every save; a failure to write it ends the save), the name prompt, then the clipboard read, the
+  lookup and the write. On macOS the identity that a save creates is `identity.enclave` (W4), at the same place in
+  this order, and D19's questions belong to that step.
 - **C8** Discovery: every entry of `secrets/` whose name ends in `.age`, dot-prefixed ones included, in bytewise
   path order. A file the baseline cannot read is unreadable, ASCII-armored age files included. Unreadable entries
   give one warning each in fzf flows and are skipped silently in exact-name, save and rename lookups. With
   duplicate names the lowest path is revealed, and a save rewrites it and removes the others. `no secrets saved
   yet`, `no readable secrets found` and `secret "x" was not found` arise under the baseline's conditions; a
-  `secrets/` that cannot be listed counts as empty, as in the baseline.
+  `secrets/` that cannot be listed counts as empty, as in the baseline. On macOS the decision on the store's state
+  (D21) is the exception: there a failed listing is an error. Once an identity was found the rule here holds again,
+  so a protected store whose `secrets/` cannot be listed says that it has no secrets, as every other store does.
 - **C9** fzf: the same argv and the same stdin bytes (`name TAB path LF`, sorted bytewise by name), prompts
   `secret> `, `delete secret> `, `rename secret> `; fzf runs in the command's own session and foreground process
   group with its stdin a pipe, its stdout captured and its stderr inherited; any fzf failure is `no secret
@@ -78,11 +86,13 @@ lands, files left after SIGKILL, and the others there).
   the reader's stdin is the null device and its stderr is inherited; the writer's stdout and stderr are
   inherited; clearing is the writer with empty input; a failing tool ends the command with status 1 as the
   baseline does; no cleaner follows a failed write.
-- **C11** Identity: the first non-empty, non-`#` line of `identity.txt`, trimmed as Go's `strings.TrimSpace`
-  trims, is the identity, and it must be an X25519 secret key; later lines are ignored. Missing, empty, invalid,
+- **C11** Identity: the first non-empty, non-`#` line of `identity.txt`, trimmed as Go's `strings.TrimSpace` trims,
+  is the identity, and it must be an X25519 secret key; later lines are ignored. Missing, empty, invalid,
   unreadable and wrong identities give the baseline's outcomes on reveal, delete and rename. On save, an empty,
   invalid or unreadable identity gives the same error and the file is left untouched. The first save into a store
-  without secret files creates the identity with the baseline notice.
+  without secret files creates the identity with the baseline notice. On macOS all this describes a store with
+  `identity.txt`; the same reading rule applies to the key line inside a protected identity and inside a backup,
+  and a first save creates a protected identity (D19).
 - **C12** Auto-clear: default 30 s; `--timeout=0` disables it; notices `Clipboard will be cleared in Ns.` and
   `Warning: could not schedule clipboard clear: …`; a reveal still exits 0 when scheduling fails; a changed
   clipboard is left alone; an empty secret is never "cleared" (its cleaner, started with the notice as the
@@ -113,15 +123,16 @@ lands, files left after SIGKILL, and the others there).
 - **D4** After the directory step of C7, save refuses and writes no file when `identity.txt` cannot be found (a
   dangling link counts) and `secrets/` has at least one `*.age` entry: `identity file "<path>" is missing but the
   store contains secrets; restore the identity file, or move the old secret files away to start a new store`. The
-  identity is looked up again after the listing, so a concurrent first save does not trigger it.
+  identity is looked up again after the listing, so a concurrent first save does not trigger it. On macOS every
+  command refuses in that state, with one text (D21).
 - **D5** In an fzf result the path after the first TAB must be the path of an offered record, and that record's
   own name is used; anything else is `invalid secret selection`. The baseline acted on whatever path fzf printed
   and deleted a never-offered file.
-- **D6** `identity.txt` appears complete or not at all and is never replaced (W2); first saves by several
-  processes of 2.0.0 end with one identity that decrypts every secret they wrote. Where the store's filesystem
-  does not support the publishing operation W2 uses, the save fails and creates no identity. In a store without
-  secrets, a dangling symbolic link at `identity.txt` makes the save refuse and leave the link alone; the baseline
-  writes through it.
+- **D6** `identity.txt` appears complete or not at all and is never replaced (W2); first saves by several processes
+  of 2.0.0 end with one identity that decrypts every secret they wrote. Where the store's filesystem does not
+  support the publishing operation W2 uses, the save fails and creates no identity. In a store without secrets, a
+  dangling symbolic link at `identity.txt` makes the save refuse and leave the link alone; the baseline writes
+  through it. On macOS the same holds for `identity.enclave` (W4): two first saves end with one identity.
 - **D7** The store path is not treated as a pattern. The baseline interprets `*`, `?`, `[` and backslash in it and
   then reads another directory.
 - **D8** Text that may differ: the cause after a baseline-authored prefix when C3 does not name it (operation,
@@ -142,9 +153,9 @@ lands, files left after SIGKILL, and the others there).
   trigger.
 - **D10** Version `2.0.3` in `--version`, the Cabal file, the flake and the changelog.
 - **D11** The usage synopsis puts `[--timeout=N]` before the action or name, `Usage: himitsu-bako [--timeout=N]
-  [-s|-d|-r|name]`, because the baseline's synopsis describes an order that fails. It shows the program's base
-  name where the baseline shows argv[0]: GHC's standard call gives the base name, and the invoked path would need
-  a foreign call. The rest of the help text is unchanged.
+  [-s|-d|-r|name]`, because the baseline's synopsis describes an order that fails. It shows the program's base name
+  where the baseline shows argv[0]: GHC's standard call gives the base name, and the invoked path would need a
+  foreign call. The rest of the help text is unchanged on Linux; on macOS it has three lines more, for D20's flags.
 - **D12** Process-level: writing to a closed stdout or stderr ends 2.0.0 with a non-zero status and no trace,
   where the Go runtime dies of SIGPIPE; temporary files of an interrupted write are never listed as records (W1),
   where the baseline's `.secret.*.age` leftovers are; a save refuses when `recipient.txt` and `identity.txt` are
@@ -180,6 +191,42 @@ lands, files left after SIGKILL, and the others there).
   runtime takes was measured: `docs/maintainer.md`, known limitations). In that window nothing has been read,
   written or started: no child, no file, store and clipboard untouched.
 
+The four that follow concern macOS only.
+
+- **D19** Protected identity. The first save into a store that has neither an identity nor secrets creates
+  `identity.enclave` (W4), which only this Mac can open and only after macOS has asked its user (P2), where the
+  baseline creates `identity.txt`. Before anything is made, that save warns that the secrets are lost with the Mac
+  when there is no backup, and asks for `backup` or `skip`. Only a person answers: the answer is read from standard
+  input when that is a terminal, a pipe never answers, and any other text or the end of input ends the command. So
+  a script cannot create a new store on macOS. Later saves take the name from a pipe as before. A store with
+  `identity.txt` is used exactly as by 2.0.3 until its user migrates it.
+- **D20** Three flags more: `--migrate`, `--backup FILE` and `--restore FILE`, in every spelling that C1 gives the
+  other flags. They exclude the other actions and each other, and take no name. Without them no argument list
+  changes its meaning: the baseline rejects each as an undefined flag, and after the first positional or after `--`
+  they are names as before. On Linux they stay undefined flags.
+- **D21** Store states. Each command first decides which identity the store has. Any directory entry of the name
+  counts, a dangling link included. `identity.txt` is looked at before `identity.enclave`; when neither is there,
+  `secrets/` is listed and both are looked at again. A look or a listing that fails for another reason than absence
+  ends the command (`could not tell whether the store has an identity: …`).
+
+  | `identity.txt` | `identity.enclave` | Reveal, rename, delete, save | `--migrate` | `--backup` | `--restore` |
+  |---|---|---|---|---|---|
+  | no | no, and no secrets | as before; a save provisions (D19) | refuses | refuses | provisions from the backup |
+  | yes | no | as 2.0.3 | migrates | makes one | refuses |
+  | no | yes | asks once, then as before | says so, status 0 | asks once, makes one | refuses |
+  | yes | yes | refuses and names `--migrate` | finishes, or explains | refuses | refuses |
+  | no | no, but secrets | refuses and names `--restore` | refuses | refuses | if the backup opens a record |
+
+  The last row has one text for every command, where 2.0.3 says `open <path>: no such file or directory` on reveal,
+  rename and delete, and D4's text on save. With both files present, `--migrate` compares the two keys. Equal keys:
+  an unfinished migration, which it finishes (W5), saying that this command checked no backup. Different keys: it
+  changes nothing and says how many records each one opens. A restore that opens only some of the records says how many
+  it does not open.
+- **D22** Environment. The frameworks that the native part (R5) needs add `__CF_USER_TEXT_ENCODING` to a program's
+  environment before it starts. The program takes it away again when it was not given it, so its children get what
+  it was given (R2). A given value that the frameworks accept stays as it is. One that they do not accept, an empty
+  one for example, is replaced by theirs for the command and its children.
+
 Baseline behaviour kept although questionable, because changing it is user-visible: help on stderr; flags ignored
 after the first positional; leftover `.secret.*.age` files of the baseline counting as records; an earlier cleaner
 clearing a second reveal of the same secret at its own deadline; no lock around concurrent updates of one secret
@@ -192,9 +239,9 @@ version in the pinned nixpkgs that the package uses; no other version is claimed
 
 - **A1** Secrets, payloads and private keys never appear in the argv or environment of any child, and never in a
   file made for a child to read. They travel on pipes.
-- **A2** The program applies C11 itself and gives `age` nothing but that one X25519 key line. Identity-file
-  content never causes a plugin to run or a prompt to appear.
-- **A3** The recipient of every encryption is derived from `identity.txt` within the same command.
+- **A2** The program applies C11 itself and gives `age` nothing but that one X25519 key line, also where `age`
+  makes a backup of it. Identity-file content never causes a plugin to run or a prompt to appear.
+- **A3** The recipient of every encryption is derived from the store's identity within the same command.
   `recipient.txt` is output only and is never read as input.
 - **A4** New ciphertext is binary age for that single recipient, and the baseline reads it.
 - **A5** Each record has three outcomes. Decrypted: the file begins with the binary age header, `age` exited 0,
@@ -219,6 +266,11 @@ version in the pinned nixpkgs that the package uses; no other version is claimed
   writer's background process may still hold.
 - **A9** A path given to a tool as an argument is passed so that it can never be read as an option, whatever the
   store path begins with.
+- **A10** Passphrases (macOS). A backup is made by `age -p`, which gets the key line on its standard input, and
+  read by `age -d` from the file. `age` asks for the passphrase on the terminal itself; the program never sees it.
+  When the user leaves it empty, `age` makes one and shows it on the terminal, which the program says beforehand.
+  Without a terminal the command refuses before it starts `age`. Whatever ends `age` or the command, the terminal's
+  settings are those from before: after a Ctrl-C `age` leaves the echo off.
 
 ## Store writes and identity
 
@@ -231,17 +283,52 @@ version in the pinned nixpkgs that the package uses; no other version is claimed
   the intended payload, so a faulty or mismatched `age` cannot replace a good secret with unreadable or altered
   data. This shows decryption through the same `age`; that the baseline reads the file is E4's concern. Nothing
   is claimed about power loss beyond the synchronisation of W1.
-- **W2** Identity creation. A new identity is written completely, as the key line and a newline with mode 0600,
-  to a uniquely named temporary file in the store directory that is created exclusively and never reopened. It is
-  published under the name `identity.txt` by a hard link or a no-replace rename, never by an operation that can
-  replace an existing file. The temporary file is removed afterwards, and on every other path the process
-  survives, including when another process published first. So `identity.txt` is complete from the moment it
-  exists. A process that finds it already there uses it. Neither the program nor a tool it runs ever opens an
-  existing `identity.txt` for writing, renames onto it or removes it. That temporary file is the one exception to
-  INV-04.
+- **P2** Presence (macOS). A protected identity is opened only by the Secure Enclave, after macOS itself has asked
+  for Touch ID or the user's password. The program asks for this once per command, whatever the number of records,
+  and keeps no authorization for the next command. Cancelled, denied, impossible in this session, damaged or from
+  another Mac: the command ends with a text of its own and status 1, changes nothing and tries no other way. An
+  error that explains nothing is named by its domain and code, and no advice follows from it.
+- **W2** Identity creation (on macOS: W4). A new identity is written completely, as the key line and a newline with
+  mode 0600, to a uniquely named temporary file in the store directory that is created exclusively and never
+  reopened. It is published under the name `identity.txt` by a hard link or a no-replace rename, never by an
+  operation that can replace an existing file. The temporary file is removed afterwards, and on every other path
+  the process survives, including when another process published first. So `identity.txt` is complete from the
+  moment it exists. A process that finds it already there uses it. Neither the program nor a tool it runs ever
+  opens an existing `identity.txt` for writing, renames onto it or removes it. That temporary file is the one
+  exception to INV-04.
 - **W3** Recipient file. `recipient.txt` is written in place, as the baseline writes it. Before writing, the save
   compares the two files' identity and refuses if `recipient.txt` and `identity.txt` are the same file, or if the
-  comparison itself fails.
+  comparison itself fails. On macOS this covers `identity.enclave` too, and a `recipient.txt` that is a link to the
+  place of either file while nothing is there: no save writes through it into an identity. A save in a protected
+  store refuses every `recipient.txt` that links to a missing file.
+- **W4** Protected identity (macOS). `identity.enclave` holds a line with the format and its version, the Enclave's
+  key in the form that this Enclave alone can use, and the key line encrypted to it; 0600, and read with strict
+  bounds. A new, an imported and a restored key take the same steps, in this order: encrypt it; decrypt it again,
+  which is the command's one question (P2), and compare; make the backup if one was asked for (W6); look at the
+  store once more; publish. The file is written completely to a temporary one in the store directory, flushed, and
+  published by a hard link, which cannot replace anything; then the directory is flushed. So a cancelled question
+  leaves nothing, and nobody is waited for between a good backup and the publication. When the name was taken or
+  the store changed meanwhile, what this command made is given up and the state is decided again, which can mean a
+  second question. Where the file system has no hard links, or cannot confirm a write on the disk itself, the
+  command fails before the publication. **Once `identity.enclave` exists, the program never replaces, changes or
+  removes it.** Directly before a save in a protected store commits its record, it looks at both names again and
+  refuses if `identity.txt` is there or `identity.enclave` is another file.
+- **W5** Removal of `identity.txt` (macOS). `--migrate` removes it, and nothing else does. It does so only when the
+  regular file that stands at `identity.enclave` at that moment has the bytes that this command opened and found to
+  hold the same key, and when `identity.txt` is still the file and the key that it imported. Beforehand it refuses,
+  and changes nothing, when `identity.txt` is not a regular file, has a second hard link or is the same file as
+  `recipient.txt`, or when something would be lost with it: a further line that is no comment, or a comment with a
+  secret key of `age` or the identity of a plugin. Other comments go with the file. What remains is the instant
+  between the last look and the removal.
+- **W6** Backup (macOS). The file is created exclusively under the name that the user gave, 0600 where the file
+  system has modes; an existing entry is never replaced. It is then decrypted from the file, compared with the key
+  and flushed (with `fsync` where the file system has nothing stronger). Names that begin with `~`, the store
+  directory and its `secrets/` are refused, the latter two by the identity of the directory and not by spelling; a
+  further directory inside the store is not recognised as such. As long as the identity is not published, every
+  failure and every signal that the process survives removes the backup, and what is removed is the file that was
+  made, not whatever stands at the name by then. After the publication nothing removes it. The program calls a
+  backup checked only after a last look that finds the same file with the same bytes. It is not held open while a
+  person is waited for, `age`'s own prompts aside.
 
 Concurrency. W2 removes the baseline's identity-creation hazard (create-or-truncate without exclusion) among
 processes of 2.0.0; a baseline binary run at the same moment can still truncate. Updates of secrets stay lock-free,
@@ -251,6 +338,12 @@ removes the others (C8); D16 narrows the baseline's window, in which a record an
 could be deleted, to the moment between the second look and the removal. Two simultaneous saves of a new name may
 leave two complete files, which C8 resolves. There is no store lock: the baseline has none, and a new lock would not
 bind a baseline binary used alongside.
+
+Older versions beside a protected store (macOS). They do not know `identity.enclave`. 2.0.x refuses to save while
+the store has secrets (D4), and in a store without any it creates an `identity.txt`. 1.1.0 creates one in both
+cases and saves under it. The next command of this version then finds two identities (D21); both keys are still
+there, and each opens its own records. In a store with `identity.txt`, a save that waits at a prompt uses the key
+it has read, as in 2.0.3, also when the identity is changed meanwhile.
 
 ## The clipboard cleaner
 
@@ -307,9 +400,10 @@ Types that hold secret bytes cannot be rendered by `show` or carried in exceptio
 for the product code, and E2 checks them mechanically:
 
 - **R1** Files. Operations that create, write, rename or remove a file or directory, or change a mode, exist only
-  in the module that implements C7's directory step, W1–W3, delete and the removals of C8 and D16. The one other
-  write-open is the null device for the cleaner's output, inside R2's function. No other product code can create
-  or write a file.
+  in the module that implements C7's directory step, W1–W6, delete and the removals of C8 and D16. The one other
+  write-open is the null device for the cleaner's output, inside R2's function. No other product code can create or
+  write a file. On macOS the function that publishes an `identity.txt` is out of reach: only the Linux form of the
+  module that provides the identity uses it.
 - **R2** Processes. Every child is started by one function that takes a C13-resolved absolute path or, for the
   cleaner, the path the operating system reports for the running executable, and passes the command's own
   environment unchanged; D15's override is made there and nowhere else. There is no shell and no start by a bare
@@ -319,6 +413,11 @@ for the product code, and E2 checks them mechanically:
   caught (C2).
 - **R4** Locations. The home directory comes from `HOME` alone; no fixed or system-chosen temporary location is
   used; the product contains no absolute path of a tool.
+- **R5** Native code. One file, `cbits/enclave.m`, in the macOS build only, behind one module. It encrypts and
+  decrypts with the Secure Enclave, flushes a descriptor to the disk, and restores the environment (D22). It opens
+  no file, logs nothing, starts nothing and decides nothing: it returns bytes, or the step that failed with the
+  system's error. It overwrites its buffer with the decrypted key after the copy. A Linux build has no native code
+  and no library more. The product has no switch that replaces or skips the question.
 
 ## Invariants
 
@@ -329,13 +428,15 @@ for the product code, and E2 checks them mechanically:
   duplicate rule of C8 and D16, and a save interrupted during that removal may have removed some duplicates and
   not others.
 - **INV-02** Once `identity.txt` exists, neither the program nor a tool it runs writes, truncates, renames over or
-  deletes it.
+  deletes it. The one exception is the removal by `--migrate` (W5). The same holds for `identity.enclave`, without
+  an exception.
 - **INV-03** Store directories are 0700 and the files the program writes are 0600, whatever the umask.
 - **INV-04** The program and the `age` tools it runs keep plaintext secrets and private keys only in process
   memory, pipes, the ciphertext files and `identity.txt`, and pass them to another process only on a pipe: to the
   `age` tools, to the cleaner and to the clipboard writer. Never another file, an argv, an environment, stdout,
   stderr or a log. The only exception is the temporary file W2 requires. What a clipboard tool does with its input
-  is outside this invariant (CL8, D15).
+  is outside this invariant (CL8, D15). The key of a protected identity is in no file in plain text at any time,
+  temporary ones included: `identity.enclave` and a backup hold it encrypted.
 - **INV-05** The cleaner writes to the clipboard only under CL3.
 - **INV-06** Behaviour is the same under `LC_ALL=C` and under a UTF-8 locale: bytes in, bytes out, for names,
   payloads, paths and messages.
@@ -353,9 +454,9 @@ for the product code, and E2 checks them mechanically:
 ## Verification items
 
 - **E1** Pure rules: unit and property tests of the core (`tests/Unit.hs`, run by the package build).
-- **E2** Structure: a mechanical check that the core is pure, that secrets cannot be shown, and that R1–R4 hold
+- **E2** Structure: a mechanical check that the core is pure, that secrets cannot be shown, and that R1–R5 hold
   (`test/e2/check.py`, with one planted violation per rule in `test/e2/test_plants.py`).
-- **E3** Same behaviour as the baseline (C1–C14, D1–D18): the comparison harness runs both binaries on the same
+- **E3** Same behaviour as the baseline (C1–C14, D1–D18): on Linux, the comparison harness runs both binaries on the same
   scenarios and compares every observation, allowing only what `test/harness/allowances.json` lists under a D row
   (`legacyPackages.<system>.hbtest.compare`).
 - **E4** Interoperability (A4): records written by either version are read, rewritten, renamed and deleted by
@@ -382,6 +483,18 @@ for the product code, and E2 checks them mechanically:
   the whole suite, every child accounted for, with its descriptors, session, group, signal dispositions and
   environment; modes under both umasks; the same results under both locales; no exception text on stderr.
 - **E14** Real fzf works with the binary (C9), driven on a pseudo-terminal (`test/harness/hbh/catalogue/realfzf.py`).
+- **E15** The protected identity (D19–D21, W4–W6, P2, A10): `test/harness/hbh/catalogue/protected.py`, on a test
+  build of the macOS form with a stand-in for the Secure Enclave (`test/substitute/Enclave.hs`,
+  `nix/substitute.nix`). It stops the program at the steps of W4, W5 and W6, by failures, signals and kills, and
+  looks at the store and at the command that recovers it. The stand-in asks nobody and protects nothing: these
+  results say nothing about macOS.
+- **E16** The native part (R5) on a real Mac without a person: `test/native` shows that macOS refuses to decrypt
+  when it may not ask, and how damaged keys are told apart from that.
+- **E17** The question itself (P2): only a person at a Mac can show it, in an attended run (below).
+
+Some things are shown on Linux only, because a first save on macOS ends at a question that no test can answer
+there: a complete first save at each spelling of the store's location (C6), and the signals and races of W2 for a
+plaintext identity, which macOS no longer makes. For the protected identity E15 has the corresponding scenarios.
 
 Every check that claims to catch a defect is shown red on a control. The controls are of three kinds: a mutant,
 the product built with that defect (`test/mutants`, `test/harness/redcontrols.json`); a planted violation (E2's
@@ -391,7 +504,7 @@ mutant.
 
 ## Test safety
 
-Every run of a binary under test is one of three classes:
+Every run of a binary under test is one of four classes:
 
 - Class S, substitute run (any machine). The environment is built from nothing. PATH names directories the
   harness created, plus the pinned `age`, and, in the pseudo-terminal tests only, the pinned `fzf`. `HOME`,
@@ -406,6 +519,11 @@ Every run of a binary under test is one of three classes:
   thrown away afterwards, with made-up secrets and a throwaway store, against that machine's own clipboard or a
   display server the test starts. There it may also do what the rules here keep to class I. On any other machine
   the test refuses a real clipboard (`.github/scripts/release/e2e.py`; `selftest.py` beside it shows the refusal).
+- Attended run (macOS only, with the Mac's user). The user starts a script that runs an executable as it is shipped
+  and answers macOS's question. Identities, secrets and stores are made up and lie in a new directory; `HOME` and
+  `SECRET_STORE_DIR` are new for every start, and the clipboard tools are substitutes that come first on PATH. This
+  works with a wrapped binary, because its wrapper brings no clipboard tool on macOS. The script checks both before
+  the first question and stops otherwise.
 
 - **SAFE-1** The default store locations, and any path named by an inherited `SECRET_STORE_DIR`, are never read,
   listed, copied or written.
@@ -418,8 +536,9 @@ Every run of a binary under test is one of three classes:
   the pinned package, and that `age` resolves to the pinned package, to a substitute or to nothing. It refuses
   otherwise, and a test shows the refusal.
 - **SAFE-5** An installed, wrapped binary runs in class S only for `--help`, `--version` and wrapper inspection:
-  its wrapper puts real tools ahead of any substitute. `apps.default` is checked by evaluating its program path
-  and running that path; `nix run` is not used. Comparison tests use the unwrapped executables of both versions.
+  its wrapper puts real tools ahead of any substitute (on macOS an attended run may do more, as said above).
+  `apps.default` is checked by evaluating its program path and running that path; `nix run` is not used. Comparison
+  tests use the unwrapped executables of both versions.
 - **SAFE-6** Synthetic identities and secrets only, with a unique canary value per test. Generated argument lists
   never contain the baseline's `--clear-after`, which deletes the file it is given. A substitute that reads a
   secret or a key on its stdin records a digest and a verdict, never the bytes; only the substitute clipboard
@@ -434,5 +553,8 @@ Every run of a binary under test is one of three classes:
   session sockets and the host's tool directories are not reachable. It refuses to continue otherwise, and a test
   shows the refusal.
 - **SAFE-10** Linux first. Code that starts processes, new or changed, passes its class-I and class-S runs on Linux
-  before it runs on macOS. The jobs of one release run start together on machines that are thrown away; among
-  them the order does not matter.
+  before it runs on macOS. The jobs of one release run start together on machines that are thrown away; among them
+  the order does not matter. The native part cannot run on Linux; what surrounds it does, with the stand-in.
+- **SAFE-11** Only an attended run may cause a question of macOS. Every other run of an executable with the native
+  part forbids the question, ends before it, or uses the stand-in, which the harness refuses wherever the product
+  belongs.
