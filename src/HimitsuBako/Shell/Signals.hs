@@ -19,6 +19,7 @@ module HimitsuBako.Shell.Signals
   , guardTemp
   , guardOwn
   , releaseTemp
+  , releaseWith
   , keeping
   , restoringTerminal
   , finish
@@ -148,6 +149,13 @@ guardOwn lc path removal create = do
 -- | The temporary file was renamed, linked and removed, or removed.
 releaseTemp :: Lifecycle -> ByteString -> IO ()
 releaseTemp lc path = modifyMVar_ (lcState lc) $ \st -> pure st {temps = Map.delete path (temps st)}
+
+-- | The end of a registration together with the end of what its removal needs,
+-- a descriptor for example. Once the command is ending, the removal may be
+-- running: then both are left to the end of the process.
+releaseWith :: Lifecycle -> ByteString -> IO () -> IO ()
+releaseWith lc path end = modifyMVar_ (lcState lc) $ \st ->
+  if phase st == Running then end >> pure st {temps = Map.delete path (temps st)} else pure st
 
 -- | A step that succeeds together with the end of these files' registration:
 -- both happen under the lifecycle's lock, so a signal finds the step not taken

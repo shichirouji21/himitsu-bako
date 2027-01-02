@@ -23,7 +23,7 @@ RECORD = rb"store/secrets/secret\.[A-Za-z0-9]{8}\.age"
 WARN_NEW = (b"This creates the identity of a new store, the key to all its secrets.\n"
             b"From then on only this Mac can open it, and macOS asks for Touch ID or your password each time.\n"
             b"If this Mac is lost, erased or repaired and there is no backup of the identity, all secrets are lost.\n")
-WARN_MIGRATE = (b"This protects the identity of the store, the key to all its secrets, and removes the unprotected file.\n"
+WARN_MIGRATE = (b"This protects the identity of the store, the key to all its secrets, and removes the unprotected file with its comments.\n"
                 b"From then on only this Mac can open it, and macOS asks for Touch ID or your password each time.\n"
                 b"If other machines use the same store directory, they can no longer open it.\n"
                 b"If this Mac is lost, erased or repaired and there is no backup of the identity, all secrets are lost.\n")
@@ -533,6 +533,9 @@ sc("migrate-without-a-backup", setup=lambda ctx: ctx.standard_store(), tags=("id
 sc("migrate-with-a-backup", setup=lambda ctx: ctx.standard_store(), tags=("identity_changes",),
    calls=lambda ctx: [call(ctx, [b"--migrate"], stops=("flush-3", "flush-4"), tty=True, steps=choose(b"backup", backup_path(ctx)) + passphrases()
                            + [s for w in ("flush-3", "flush-4") for s in (at(ctx, w), grab(ctx), go(ctx, w))]), call(ctx, ALPHA)], expect=migrated(True))
+sc("migrate-a-file-with-a-remark-on-keys", tags=("identity_changes",),
+   setup=lambda ctx: (ctx.standard_store(), ctx.write(ctx.path("store", "identity.txt"), b"# a line AGE-SECRET-KEY-... is secret\n" + ctx.ident.file_bytes)),
+   calls=lambda ctx: [call(ctx, [b"--migrate"], tty=True, steps=choose(b"skip")), call(ctx, ALPHA)], expect=migrated(False))
 sc("migrate-a-file-with-comments", tags=("identity_changes",),
    setup=lambda ctx: (ctx.standard_store(), ctx.write(ctx.path("store", "identity.txt"), b"# created: today\n\n" + ctx.ident.key_line + b"\n  \n# end\n")),
    calls=lambda ctx: [call(ctx, [b"--migrate"], tty=True, steps=choose(b"skip")), call(ctx, ALPHA)], expect=migrated(False))
@@ -609,6 +612,9 @@ precondition("a-further-key", lambda ctx, p: ctx.write(p, ctx.ident.file_bytes +
              lambda ctx: plain(ctx) + b" holds a further line besides the key, which would be lost; move it elsewhere first. Nothing was changed")
 precondition("another-key-in-a-comment", lambda ctx, p: ctx.write(p, b"# still needed elsewhere:\n# " + ctx.other_ident.key_line.lower() + b"\n" + ctx.ident.file_bytes),
              lambda ctx: plain(ctx) + b" holds another secret key in a comment, which would be lost; move it elsewhere first. Nothing was changed")
+for label, line in (("a-post-quantum-key", b"# AGE-SECRET-KEY-PQ-1QQQ"), ("a-plugin-s-key", b"  # old: AGE-PLUGIN-YUBIKEY-1QQQ")):
+    precondition("%s-in-a-comment" % label, lambda ctx, p, line=line: ctx.write(p, ctx.ident.file_bytes + line + b"\n"),
+                 lambda ctx: plain(ctx) + b" holds another secret key in a comment, which would be lost; move it elsewhere first. Nothing was changed")
 precondition("recipient-is-a-link-to-it", lambda ctx, p: (os.remove(ctx.path("store", "recipient.txt")), os.symlink("identity.txt", ctx.path("store", "recipient.txt"))),
              lambda ctx: plain(ctx) + b" and " + E.goq(ctx.root.pb("store", "recipient.txt")) + b" are the same file; nothing was changed")
 precondition("empty", lambda ctx, p: ctx.write(p, b""), lambda ctx: b"identity file " + plain(ctx) + b" does not contain an age identity")
@@ -1128,7 +1134,10 @@ for cmd in ("reveal", "save", "backup"):
 
 # ---------------------------------------------------------------- recipient.txt
 
-def recipient(label, change, good, setup=protected_store):
+IS_IDENTITY = lambda ctx: b"recipient file " + E.goq(ctx.root.pb("store", "recipient.txt")) + b" is the identity file; remove it and save again"  # noqa: E731
+
+
+def recipient(label, change, good, setup=protected_store, text=IS_IDENTITY):
     """recipient.txt leads to an identity file, or to where one was: a save must not write through it."""
     def prepared(ctx):
         setup(ctx)
@@ -1144,7 +1153,7 @@ def recipient(label, change, good, setup=protected_store):
             E.records(ctx, o, {b"alpha": ctx.value(b"alpha"), b"bravo": ctx.value(b"bravo"), b"x": ctx.canary})
             return
         E.exit_fail(ctx, o)
-        E.stderr(ctx, o, E.err(b"recipient file " + E.goq(ctx.root.pb("store", "recipient.txt")) + b" is the identity file; remove it and save again"))
+        E.stderr(ctx, o, E.err(text(ctx)))
         same_store(ctx, o)
     sc("recipient-%s" % label, setup=prepared, calls=lambda ctx: [each_command(ctx, "save")], expect=expect)
 
@@ -1153,8 +1162,10 @@ recipient("missing", lambda ctx, p: None, True)
 recipient("an-ordinary-link", lambda ctx, p: (ctx.write(ctx.path("home", "r.txt"), b"old"), os.symlink(ctx.path("home", "r.txt"), p)), True)
 recipient("linked-to-the-protected-file", lambda ctx, p: os.symlink("identity.enclave", p), False)
 recipient("same-file-as-the-protected-one", lambda ctx, p: os.link(ctx.path("store", "identity.enclave"), p), False)
-recipient("linked-to-the-removed-plain-file", lambda ctx, p: os.symlink("identity.txt", p), False)
-recipient("linked-to-it-through-another-link", lambda ctx, p: (os.symlink(ctx.path("store", "identity.txt"), ctx.path("home", "hop")), os.symlink(ctx.path("home", "hop"), p)), False)
+MISSING_TARGET = lambda ctx: (b"failed to write age recipient: " + ctx.root.pb("store", "recipient.txt")  # noqa: E731
+                              + b" is a symbolic link to a missing file; remove it and save again")
+recipient("linked-to-the-removed-plain-file", lambda ctx, p: os.symlink("identity.txt", p), False, text=MISSING_TARGET)
+recipient("linked-to-it-through-another-link", lambda ctx, p: (os.symlink(ctx.path("store", "identity.txt"), ctx.path("home", "hop")), os.symlink(ctx.path("home", "hop"), p)), False, text=MISSING_TARGET)
 recipient("linked-to-a-protected-file-to-be-legacy", lambda ctx, p: os.symlink("identity.enclave", p), False, setup=lambda ctx: ctx.standard_store())
 recipient("linked-to-the-plain-file-legacy", lambda ctx, p: os.symlink("identity.txt", p), False, setup=lambda ctx: ctx.standard_store())
 
@@ -1402,10 +1413,14 @@ for label, act, text, there in (
        calls=lambda ctx, act=act: [each_command(ctx, "backup", steps=AT_THIRD + [Step("call", lambda: act(ctx)), typed(b"wrong")])])
 
 
+NO_BACKUP = lambda ctx: B(ctx) + b" is no longer the backup that was checked, so there is no backup"  # noqa: E731
+PUBLISHED_NONE = b". This command published no identity"
+ELSE_CHANGED = b", and something else changed the store meanwhile"
+
+
 def no_last_word(ctx, obs):
     E.exit_fail(ctx, obs[0])
-    E.stderr(ctx, obs[0], NOTICE + E.err(B(ctx) + b" is no longer the backup that was checked, so it does not count as one; the identity was left as it is; the backup "
-                                         + B(ctx) + b" is no longer there"))
+    E.stderr(ctx, obs[0], NOTICE + E.err(NO_BACKUP(ctx)))
     same_store(ctx, obs[0])
 
 
@@ -1417,15 +1432,13 @@ def nothing_without_the_backup(now):
     def expect(ctx, obs):
         o = obs[0]
         E.exit_fail(ctx, o)
-        E.stderr(ctx, o, WARN_MIGRATE + ASK + ASK_FILE + NOTICE + E.err(B(ctx) + b" is no longer the backup that was checked, so it does not count as one; "
-                                                                         b"the identity was left as it is" + now(ctx)))
+        E.stderr(ctx, o, WARN_MIGRATE + ASK + ASK_FILE + NOTICE + E.err(NO_BACKUP(ctx) + PUBLISHED_NONE + now(ctx)))
         if b"store/identity.enclave" in o["tree"] or b"store/identity.txt" not in o["tree"]:
             ctx.fail("the store was changed")
     return expect
 
 
-AWAY = lambda ctx: b"; the backup " + B(ctx) + b" is no longer there"  # noqa: E731
-for label, act, now in (("away", lambda ctx: os.remove(backup_path(ctx)), AWAY), ("replaced", lambda ctx: (os.remove(backup_path(ctx)), existing(ctx)), OTHER_FILE)):
+for label, act, now in (("away", lambda ctx: os.remove(backup_path(ctx)), lambda ctx: b""), ("replaced", lambda ctx: (os.remove(backup_path(ctx)), existing(ctx)), OTHER_FILE)):
     sc("migrate-backup-%s-before-the-publication" % label, setup=lambda ctx: ctx.standard_store(), expect=nothing_without_the_backup(now),
        calls=lambda ctx, act=act: [operation(ctx, MIGRATE, passphrases() + while_at(ctx, "flush-3", lambda: act(ctx)), stops=("flush-3",))])
 
@@ -1567,3 +1580,99 @@ sc("restore-while-the-records-arrive", expect=looked_at_again,
    setup=with_backup(lambda ctx: (copied_records(ctx), os.rename(ctx.secrets, ctx.path("home", "records")), os.rmdir(ctx.store))),
    calls=lambda ctx: [restoring(ctx, stops=("flush-1",), steps=while_at(ctx, "flush-1", lambda: records_arrive(ctx)) + [
        Step("wait_tty", rb"(?s)Enter passphrase.*Enter passphrase", timeout=20), Step("echo_off"), typed(PASS)])])
+
+
+# ---------------------------------------------------------------- how long a backup is held open
+
+def held(ctx, expected):
+    """Whether the program has the backup open; its disk cannot be ejected then."""
+    def look(pid):
+        files = [path for _, _, path in procs.info(pid).fds]
+        if (backup_path(ctx) in files) != expected:
+            ctx.fail("the backup is %s open" % ("not" if expected else "still"))
+    return Step("call_pid", look)
+
+
+sc("new-store-backup-not-held-at-the-name", setup=lambda ctx: ctx.clipboard(ctx.canary), expect=lambda ctx, obs: provisioned(ctx, obs, True),
+   calls=lambda ctx: [call(ctx, [b"-s"], tty=True, stops=("flush-3",), steps=choose(b"backup", backup_path(ctx)) + passphrases()
+                           + [at(ctx, "flush-3"), held(ctx, True), go(ctx, "flush-3"), Step("wait_stderr", rb"Secret name: $", timeout=20), held(ctx, False), typed(b"fresh")])])
+
+
+def asked_again(ctx, obs):
+    E.exit_ok(ctx, obs[0])
+    E.stderr(ctx, obs[0], WARN_MIGRATE + ASK + ASK_FILE + NOTICE + overtaken(backup_path(ctx)) + WARN_MIGRATE + ASK + moved(ctx))
+    no_backup(ctx)
+    questions(ctx, 2)
+
+
+sc("migrate-overtaken-backup-not-held-at-the-question", setup=lambda ctx: ctx.standard_store(), expect=asked_again, tags=("identity_changes",),
+   calls=lambda ctx: [operation(ctx, MIGRATE, passphrases() + while_at(ctx, "flush-3", lambda: ctx.write(ctx.path("store", "identity.txt"), b"# edited\n" + ctx.ident.file_bytes))
+                                + [Step("wait_stderr", rb"(?s)looked at again.*" + re.escape(ASK) + b"$", timeout=20), held(ctx, False), typed(b"skip")], stops=("flush-3",))])
+
+
+def no_backup_and_another_store(ctx, obs):
+    """The backup is gone, and another command has finished a migration: both are said, and nothing more is done."""
+    aside_ended(ctx)
+    E.exit_fail(ctx, obs[0])
+    E.stderr(ctx, obs[0], WARN_MIGRATE + ASK + ASK_FILE + NOTICE + E.err(NO_BACKUP(ctx) + PUBLISHED_NONE + ELSE_CHANGED))
+    sealed_is(ctx, ctx.ident.key_line)
+    questions(ctx, 1)
+
+
+sc("migrate-backup-away-and-another-migration-done", setup=lambda ctx: ctx.standard_store(), expect=no_backup_and_another_store, tags=("identity_changes",),
+   calls=lambda ctx: [operation(ctx, MIGRATE, passphrases() + while_at(ctx, "flush-3", lambda: (os.remove(backup_path(ctx)), aside(ctx, [b"--migrate"], [b"skip"]))),
+                                stops=("flush-3",))])
+sc("new-backup-away-before-the-publication", setup=setup_new,
+   calls=lambda ctx: [operation(ctx, NEW, passphrases() + while_at(ctx, "flush-3", lambda: os.remove(backup_path(ctx))), stops=("flush-3",))],
+   expect=lambda ctx, obs: (E.exit_fail(ctx, obs[0]), E.stderr(ctx, obs[0], WARN_NEW + ASK + ASK_FILE + NOTICE + E.err(NO_BACKUP(ctx) + PUBLISHED_NONE)),
+                            E.tree_changes(ctx, obs[0], added=[rb"store", rb"store/secrets"])))
+
+
+# ---------------------------------------------------------------- a link that changes all the time
+
+class Turning:
+    """recipient.txt leads now to a new file, now to identity.enclave, which are both not there, as fast as it can be changed."""
+
+    def __init__(self, ctx):
+        self.ctx, self.stop, self.thread = ctx, threading.Event(), None
+
+    def turn(self):
+        link, new = self.ctx.path("store", "recipient.txt"), self.ctx.path("home", "turning")
+        while not self.stop.is_set():
+            for target in (self.ctx.path("home", "new.txt"), "identity.enclave"):
+                try:
+                    os.symlink(target, new)
+                    os.rename(new, link)
+                except OSError:
+                    pass
+
+    def start(self):
+        self.stop.clear()
+        self.thread = threading.Thread(target=self.turn, daemon=True)
+        self.thread.start()
+
+    def end(self):
+        self.stop.set()
+        self.thread.join(10)
+        for name in ("home/turning", "home/new.txt"):
+            if os.path.lexists(self.ctx.path(name)):
+                os.remove(self.ctx.path(name))
+
+
+def turning_calls(ctx):
+    t = Turning(ctx)
+    return [call(ctx, [b"-s"], stdin=b"x\n", tools={"age-keygen": {"steps": {"recipient": {"default": {"hold": "held"}}}}}, after_exit=t.end,
+                 steps=[Step("wait_hold", "held"), Step("call", t.start), Step("release", "held")]) for _ in range(40)]
+
+
+def never_made(ctx, obs):
+    made = [i for i, o in enumerate(obs) if b"store/identity.enclave" in o["tree"]]
+    if made:
+        ctx.fail("a save made an identity.enclave through recipient.txt, first in call %d" % made[0])
+    if not any(o["status"] == ["exit", 0] for o in obs) or not any(o["status"] == ["exit", 1] for o in obs):
+        ctx.fail("the link was never met in both of its states, so this shows nothing: %r" % [o["status"][1] for o in obs])
+
+
+sc("recipient-link-that-changes-all-the-time", setup=lambda ctx: (ctx.standard_store(), ctx.clipboard(ctx.canary), os.remove(ctx.path("store", "recipient.txt")),
+                                                                 os.symlink("identity.enclave", ctx.path("store", "recipient.txt"))),
+   calls=turning_calls, expect=never_made, tags=("serial",))

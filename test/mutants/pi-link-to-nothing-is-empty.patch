@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -225,8 +225,8 @@
+@@ -226,8 +226,8 @@
        | isDoesNotExistError e -> do
            broken <- filterM leadsNowhere [storeRoot st, secretsDir st]
            case broken of

@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -110,7 +110,7 @@
+@@ -111,7 +111,7 @@
    attempt (closeSpawner (lcSpawner lc))
    attempt (stopAll (lcSpawner lc))
    forM_ (Map.elems (temps was)) attempt
@@ -9,7 +9,7 @@
    where
      attempt :: IO () -> IO ()
      attempt m = void (try m :: IO (Either SomeException ()))
-@@ -168,7 +168,7 @@
+@@ -176,7 +176,7 @@
  restoringTerminal lc restore act = do
    modifyMVar_ (lcState lc) $ \st -> pure st {terminal = Just restore}
    x <- act

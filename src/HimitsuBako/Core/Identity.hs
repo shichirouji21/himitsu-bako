@@ -65,11 +65,12 @@ firstKeyLine content = case contentLines content of
 furtherLine :: ByteString -> Bool
 furtherLine = not . null . drop 1 . contentLines
 
--- | Whether a further line, a comment included, holds a secret key. Somebody
--- may need it for other files.
+-- | Whether a further line, a comment included, holds a key of any kind that
+-- age knows. Somebody may need it for other files.
 furtherKey :: ByteString -> Bool
-furtherKey content = length (filter (B.isInfixOf (BC.pack "AGE-SECRET-KEY-") . B.map upper) (B.split 10 content)) > 1
+furtherKey content = length (filter (holdsKey . B.map upper) (B.split 10 content)) > 1
   where
+    holdsKey l = any ((`B.isInfixOf` l) . BC.pack) ["AGE-SECRET-KEY-1", "AGE-SECRET-KEY-PQ-1", "AGE-PLUGIN-"]
     upper w = if w >= 97 && w <= 122 then w - 32 else w
 
 -- | The trimmed lines that are neither empty nor comments.

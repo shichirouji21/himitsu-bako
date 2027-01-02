@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -658,7 +658,7 @@
+@@ -668,7 +668,7 @@
                _ | linkCount x /= 1 -> Left (PlainNames (fromIntegral (linkCount x)))
                Left p -> Left (PlainNoKey p)
                Right _ | furtherLine bytes -> Left PlainFurtherLine

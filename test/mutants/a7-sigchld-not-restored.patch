@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Signals.hs
 +++ b/src/HimitsuBako/Shell/Signals.hs
-@@ -82,7 +82,6 @@
+@@ -83,7 +83,6 @@
  -- whatever it inherits, so its children start with the default).
  installHandlers :: Lifecycle -> IO ()
  installHandlers lc = do

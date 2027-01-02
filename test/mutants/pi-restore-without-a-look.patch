@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -435,5 +435,5 @@
+@@ -455,5 +455,5 @@
      opens (age, key) = do
        paths <- io (recordsOf st) >>= either (refuse st . StateUnclear) pure
        n <- length . readable <$> discover ctx age key paths

@@ -81,9 +81,9 @@ M = {
 """)],
     # The disk's word is not waited for.
     "pi-directory-not-confirmed": [(St,
-        """      (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) `keepingSaid` backup
+        """      keepingSaid ctx (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) backup
 """, """      _ <- io (flushPath syncFully (storeRoot st))
-      when (origin /= origin) (refuse st (NotConfirmed origin mempty) `keepingSaid` backup)
+      when (origin /= origin) (keepingSaid ctx (refuse st (NotConfirmed origin mempty)) backup)
 """)],
     # A save does not look again before it commits its record.
     "pi-no-last-look": [(A, """recipient (stillThere st identity)
@@ -119,8 +119,16 @@ M = {
 """)],
     # recipient.txt is written through a link to a removed identity.txt.
     "pi-recipient-through-a-link": [(St, """Opened _ _ -> RefuseLink)""", """Opened _ _ -> if False then RefuseLink else MakeTarget)"""),
-        (F, """          leads <- leadsToIdentity st path
-""", """          leads <- (False &&) <$> leadsToIdentity st path
+        (F, """          leads <- maybe (pure True) (isIdentityName st) end
+""", """          leads <- (False &&) <$> maybe (pure True) (isIdentityName st) end
+""")],
+    # The link is walked a second time when the file is made.
+    "pi-recipient-walked-twice": [(F, """          if leads then isIdentity else maybe isIdentity (make tries) end
+""", """          if leads then isIdentity else try' (openFd path WriteOnly flags {creat = Just 0o600}) >>= either (failed "open") write
+""")],
+    # The backup stays open until the command ends.
+    "pi-backup-held-open": [(F, """closeMade m = () <$ try' (closeFd (madeFd m))
+""", """closeMade m = if madeFd m < 0 then () <$ try' (closeFd (madeFd m)) else pure ()
 """)],
     # recipient.txt is not compared with the protected file.
     "pi-recipient-not-compared": [(F, """          | or [sameStatus x y | (_, Right y) <- others] -> isIdentity

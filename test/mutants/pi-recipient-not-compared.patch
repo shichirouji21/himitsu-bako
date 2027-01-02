@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -389,7 +389,7 @@
+@@ -393,7 +393,7 @@
        case mine of
          Left e -> failed "stat" e
          Right x

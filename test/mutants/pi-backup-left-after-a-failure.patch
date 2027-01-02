@@ -1,11 +1,11 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -286,7 +286,7 @@
+@@ -288,7 +288,7 @@
  -- | The one way to give a backup up: the file that was made goes, and nothing
  -- else; and what was seen then.
  giveUp :: Ctx -> BackupFile -> IO BackupNow
--giveUp ctx b = (given <$> removeMade (backupMade b)) <* releaseTemp (cLife ctx) (backupName b)
-+giveUp ctx b = (given <$> (if False then removeMade (backupMade b) else pure Removed)) <* releaseTemp (cLife ctx) (backupName b)
+-giveUp ctx b = (given <$> removeMade (backupMade b)) <* done ctx b
++giveUp ctx b = (given <$> (if False then removeMade (backupMade b) else pure Removed)) <* done ctx b
  
- given :: Fate -> BackupNow
- given fate = case fate of
+ -- | The last look at a backup that is kept, or that was published with.
+ lastLook :: Ctx -> BackupFile -> IO Bool

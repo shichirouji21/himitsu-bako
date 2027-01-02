@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -363,7 +363,7 @@
+@@ -364,7 +364,7 @@
      failed op e = pure (Left (Right (renderOs (osError (BC.pack op) path e))))
      isIdentity = pure (Left (Left path))
      existing tries = do

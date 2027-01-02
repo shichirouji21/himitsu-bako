@@ -69,6 +69,7 @@ module HimitsuBako.Shell.Files
   , standing
   , Fate (..)
   , removeMade
+  , closeMade
   , writeBackup
   , flushBackup
   , openTerminal
@@ -372,17 +373,20 @@ writeRecipientBeside newLink st recipient = existing (3 :: Int)
     absent tries = do
       entry <- lookAt path
       case (entry, newLink) of
-        (There, RefuseLink) -> isIdentity
+        (There, RefuseLink) -> pure (Left (Right (path <> BC.pack " is a symbolic link to a missing file; remove it and save again")))
         (There, MakeTarget) -> do
-          leads <- leadsToIdentity st path
-          if leads then isIdentity else try' (openFd path WriteOnly flags {creat = Just 0o600}) >>= either (failed "open") write
-        _ -> do
-          o <- try' (openFd path WriteOnly flags {creat = Just 0o600, exclusive = True})
-          case o of
-            Right fd -> write fd
-            Left e
-              | isAlreadyExistsError e && tries > 0 -> existing (tries - 1)
-              | otherwise -> failed "open" e
+          end <- endOfLinks path
+          leads <- maybe (pure True) (isIdentityName st) end
+          if leads then isIdentity else maybe isIdentity (make tries) end
+        _ -> make tries path
+    -- The path itself, in one step that follows no link.
+    make tries p = do
+      o <- try' (openFd p WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True})
+      case o of
+        Right fd -> write fd
+        Left e
+          | isAlreadyExistsError e && tries > 0 -> existing (tries - 1)
+          | otherwise -> failed "open" e
     write fd = (`finally` closeFd fd) $ do
       mine <- try' (getFdStatus fd)
       others <- mapM (\p -> fmap ((,) p) (try' (getFileStatus p))) identities
@@ -397,22 +401,28 @@ writeRecipientBeside newLink st recipient = existing (3 :: Int)
                 Left e -> failed "write" e
                 Right () -> Right () <$ try' (setFdMode fd 0o600)
 
--- | Whether a chain of links ends at one of the store's identity names, which
--- need not exist. macOS's file systems mostly do not tell letter cases apart.
-leadsToIdentity :: StoreLayout -> ByteString -> IO Bool
-leadsToIdentity st = go (40 :: Int)
+-- | Where a chain of links ends, whether anything is there or not. Nothing: it
+-- does not end.
+endOfLinks :: ByteString -> IO (Maybe ByteString)
+endOfLinks = go (40 :: Int)
   where
-    go 0 _ = pure True
+    go 0 _ = pure Nothing
     go n p = do
       link <- try' (readSymbolicLink p)
       case link of
         Right t -> go (n - 1) (if BC.pack "/" `B.isPrefixOf` t then t else directoryOf p <> t)
-        Left _ -> do
-          dir <- try' (getFileStatus (directoryOf p))
-          root <- try' (getFileStatus (storeRoot st))
-          pure $ case (dir, root) of
-            (Right a, Right b) -> sameStatus a b && lower (name p) `elem` map (lower . name) [identityFile st, protectedFile st]
-            _ -> False
+        Left _ -> pure (Just p)
+
+-- | Whether a path is one of the store's identity names, by the identity of
+-- its directory. macOS's file systems mostly do not tell letter cases apart.
+isIdentityName :: StoreLayout -> ByteString -> IO Bool
+isIdentityName st p = do
+  dir <- try' (getFileStatus (directoryOf p))
+  root <- try' (getFileStatus (storeRoot st))
+  pure $ case (dir, root) of
+    (Right a, Right b) -> sameStatus a b && lower (name p) `elem` map (lower . name) [identityFile st, protectedFile st]
+    _ -> False
+  where
     name = B.takeWhileEnd (/= 47)
     lower = B.map (\w -> if w >= 65 && w <= 90 then w + 32 else w)
 
@@ -716,10 +726,11 @@ directoryOf file = let d = B.take (B.length file - B.length (B.takeWhileEnd (/= 
 -- | The lifecycle's guard for a file under a name that others can use too.
 type GuardOwn = ByteString -> (Fd -> IO ()) -> IO (Either IOException Fd) -> IO (Either IOException Fd)
 
--- | A backup that this command made. The descriptor stays open until the
--- command ends, so that no other file can have the same number meanwhile on a
--- file system that numbers its files; where numbers can come again after a
--- deletion (FAT), the bytes decide, which no two backups share.
+-- | A backup that this command made. Its descriptor stays open from its
+-- creation to the last look at it or to its removal, so that no other file can
+-- have the same number meanwhile on a file system that numbers its files; where
+-- numbers can come again after a deletion (FAT), the bytes decide, which no two
+-- backups share. While it is open, its disk cannot be ejected.
 data Made = Made
   { madePath :: ByteString
   , madeFd :: Fd
@@ -777,12 +788,16 @@ removeMade m = do
     Unseen e -> pure (NotRemoved e)
     _ -> either (NotRemoved . osError (BC.pack "remove") (madePath m)) (const Removed) <$> try' (removeLink (madePath m))
 
+-- | After the last look: nothing of the file is held any more.
+closeMade :: Made -> IO ()
+closeMade m = () <$ try' (closeFd (madeFd m))
+
 -- | A new file, mode 0600 where the file system has modes, complete and
 -- flushed. It is registered with the lifecycle from the moment it exists, and
 -- stays so: the caller decides when it is to be kept. Nothing is ever replaced,
 -- and no hard link is needed. Left: the cause, and what became of a file that
 -- was begun.
-writeBackup :: Flush -> GuardOwn -> (ByteString -> IO ()) -> ByteString -> ByteString -> IO (Either (ByteString, Maybe Fate) Made)
+writeBackup :: Flush -> GuardOwn -> (ByteString -> IO () -> IO ()) -> ByteString -> ByteString -> IO (Either (ByteString, Maybe Fate) Made)
 writeBackup flush own release file bytes = do
   made <- own file (\fd -> () <$ removeMade (Made file fd bytes)) (try' (openFd file WriteOnly flags {creat = Just 0o600, exclusive = True, nofollow = True}))
   case made of
@@ -794,7 +809,7 @@ writeBackup flush own release file bytes = do
       case r of
         Left e -> do
           fate <- removeMade (Made file fd bytes)
-          release file
+          release file (closeMade (Made file fd bytes))
           pure (Left (renderOs e, Just fate))
         Right () -> pure (Right (Made file fd bytes))
 

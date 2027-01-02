@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -552,7 +552,7 @@
+@@ -562,7 +562,7 @@
  -- | The same for the file that stands at the name itself. Where the plaintext
  -- identity is to go, a link is no proof: the key would lie where it leads.
  readProtectedHere :: ByteString -> IO (Either OsError ByteString)

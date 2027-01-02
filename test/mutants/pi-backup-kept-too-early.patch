@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -180,6 +180,7 @@
+@@ -181,6 +181,7 @@
    line <- io (unseal MayAsk why again) >>= either (refuse st . newlySealed) pure
    unless (line == keyLineBytes key) (refuse st SealedOtherwise)
    backup <- traverse (makeBackup ctx st age key) wanted

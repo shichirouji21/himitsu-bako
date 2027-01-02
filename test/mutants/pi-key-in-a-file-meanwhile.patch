@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -174,6 +174,7 @@
+@@ -175,6 +175,7 @@
  -- when the backup that was asked for no longer stands.
  protect :: Ctx -> StoreLayout -> Age -> Origin -> ByteString -> Maybe ByteString -> IO Bool -> KeyLine -> App (Maybe (ByteString, Maybe BackupFile))
  protect ctx st age origin why wanted ready key = do

@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -133,7 +133,7 @@
+@@ -134,7 +134,7 @@
  
  -- | recipient.txt for the identity that a save uses (W3).
  saveRecipient :: StoreLayout -> Identity -> ByteString -> IO (Either (Either ByteString ByteString) ())
@@ -11,12 +11,12 @@
  -- still the store's only one. Left: why not.
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -374,7 +374,7 @@
-       case (entry, newLink) of
-         (There, RefuseLink) -> isIdentity
+@@ -376,7 +376,7 @@
+         (There, RefuseLink) -> pure (Left (Right (path <> BC.pack " is a symbolic link to a missing file; remove it and save again")))
          (There, MakeTarget) -> do
--          leads <- leadsToIdentity st path
-+          leads <- (False &&) <$> leadsToIdentity st path
-           if leads then isIdentity else try' (openFd path WriteOnly flags {creat = Just 0o600}) >>= either (failed "open") write
-         _ -> do
-           o <- try' (openFd path WriteOnly flags {creat = Just 0o600, exclusive = True})
+           end <- endOfLinks path
+-          leads <- maybe (pure True) (isIdentityName st) end
++          leads <- (False &&) <$> maybe (pure True) (isIdentityName st) end
+           if leads then isIdentity else maybe isIdentity (make tries) end
+         _ -> make tries path
+     -- The path itself, in one step that follows no link.

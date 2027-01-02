@@ -598,5 +598,21 @@
    "scenario": "pi-backup-failed-and-replaced-by-a-copy",
    "failure": "the file is gone|stderr"
   }
+ ],
+ "pi-recipient-walked-twice": [
+  {
+   "scenario": "pi-recipient-link-that-changes-all-the-time",
+   "failure": "a save made an identity.enclave"
+  }
+ ],
+ "pi-backup-held-open": [
+  {
+   "scenario": "pi-new-store-backup-not-held-at-the-name",
+   "failure": "the backup is still open"
+  },
+  {
+   "scenario": "pi-migrate-overtaken-backup-not-held-at-the-question",
+   "failure": "the backup is still open"
+  }
  ]
 }

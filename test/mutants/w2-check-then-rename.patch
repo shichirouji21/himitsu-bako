@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -91,7 +91,7 @@
+@@ -92,7 +92,7 @@
  import Data.List (sort)
  import Foreign.C.Error (Errno (..), eACCES, eINVAL, eLOOP, eNOENT, eNOTSUP, eNOTTY, ePERM, errnoToIOError)
  import GHC.IO.Exception (IOException (ioe_errno))
@@ -9,7 +9,7 @@
  import System.Posix.Directory.ByteString (closeDirStream, createDirectory, openDirStream, readDirStream)
  import System.Posix.Files.ByteString
    ( FileStatus
-@@ -477,7 +477,10 @@
+@@ -487,7 +487,10 @@
                case w of
                  Left e -> pure (Left (renderOs e))
                  Right () -> do

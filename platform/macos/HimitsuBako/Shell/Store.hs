@@ -49,6 +49,7 @@ import HimitsuBako.Shell.Files
   , Retired (..)
   , Standing (..)
   , backupPlace
+  , closeMade
   , ensureStoreDirs
   , examinePlain
   , flushBackup
@@ -68,7 +69,7 @@ import HimitsuBako.Shell.Files
   )
 import HimitsuBako.Shell.Plain (loadPlain, plainForSave)
 import HimitsuBako.Shell.Prompt (prompt)
-import HimitsuBako.Shell.Signals (emit, guardOwn, keeping, releaseTemp, restoringTerminal)
+import HimitsuBako.Shell.Signals (emit, guardOwn, keeping, releaseWith, restoringTerminal)
 
 data Identity
   = Plain KeyLine
@@ -187,13 +188,14 @@ protect ctx st age origin why wanted ready key = do
       `catchApp` \e -> maybe (failWith e) (\b -> discard ctx b e) backup
   case published of
     FoundTheirs -> do
+      changed <- not <$> io ready
       lost <- not <$> io stands
-      forM_ [b | lost, Just b <- [backup]] $ \b -> discard ctx b (RawFailure (problemText st (BackupNotStanding (backupName b))))
+      forM_ [b | lost, Just b <- [backup]] $ \b -> notStanding ctx st b (Just changed)
       fate <- io (traverse (\b -> (,) (backupName b) <$> giveUp ctx b) backup)
       say ctx (overtaken fate)
       pure Nothing
     PublishedOurs -> do
-      (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) `keepingSaid` backup
+      keepingSaid ctx (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) backup
       pure (Just (file, backup))
 
 -- | No advice about a file that does not exist yet.
@@ -267,7 +269,7 @@ makeBackup :: Ctx -> StoreLayout -> Age -> KeyLine -> ByteString -> App BackupFi
 makeBackup ctx st age key file = do
   say ctx passphraseNotice
   text <- atTerminal ctx (encryptWithPassphrase (cSpawner ctx) age key) `orFail` failedWith
-  written <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseTemp (cLife ctx)) file text)
+  written <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseWith (cLife ctx)) file text)
   case written of
     -- "No backup was made" says it all, unless something is left at the name.
     Left (why, Just fate) | fate /= Removed -> failWith (RawFailure (withBackup file (given fate) (errorText (failedWith why))))
@@ -286,7 +288,25 @@ makeBackup ctx st age key file = do
 -- | The one way to give a backup up: the file that was made goes, and nothing
 -- else; and what was seen then.
 giveUp :: Ctx -> BackupFile -> IO BackupNow
-giveUp ctx b = (given <$> removeMade (backupMade b)) <* releaseTemp (cLife ctx) (backupName b)
+giveUp ctx b = (given <$> removeMade (backupMade b)) <* done ctx b
+
+-- | The last look at a backup that is kept, or that was published with.
+lastLook :: Ctx -> BackupFile -> IO Bool
+lastLook ctx b = ((== Complete) <$> standing (backupMade b)) <* done ctx b
+
+-- | The end of its registration and of its descriptor. No person is waited for
+-- while that is open, except by age.
+done :: Ctx -> BackupFile -> IO ()
+done ctx b = releaseWith (cLife ctx) (backupName b) (closeMade (backupMade b))
+
+-- | The backup that was asked for is not there, so nothing is done in its name.
+notStanding :: Ctx -> StoreLayout -> BackupFile -> Maybe Bool -> App a
+notStanding ctx st b publication = do
+  now <- io (giveUp ctx b)
+  let why = problemText st (BackupNotStanding (backupName b) publication)
+  failWith . RawFailure $ case now of
+    BackupAway -> why
+    _ -> withBackup (backupName b) now why
 
 given :: Fate -> BackupNow
 given fate = case fate of
@@ -301,18 +321,18 @@ discard ctx b e = io (giveUp ctx b) >>= \now -> failWith (RawFailure (withBackup
 
 -- | A failure after the publication: the backup is kept, and the text says
 -- whether it still stands.
-keepingSaid :: App a -> Maybe BackupFile -> App a
-keepingSaid act backup = act `catchApp` \e -> case backup of
+keepingSaid :: Ctx -> App a -> Maybe BackupFile -> App a
+keepingSaid ctx act backup = act `catchApp` \e -> case backup of
   Nothing -> failWith e
   Just b -> do
-    now <- io (standing (backupMade b))
-    failWith (RawFailure (withBackup (backupName b) (if now == Complete then BackupStays else BackupChanged) (errorText e)))
+    there <- io (lastLook ctx b)
+    failWith (RawFailure (withBackup (backupName b) (if there then BackupStays else BackupChanged) (errorText e)))
 
 -- | At the end: what can be said of the backup by now.
 checkedBackup :: Ctx -> Maybe BackupFile -> App ()
 checkedBackup ctx backup = forM_ backup $ \b -> do
-  now <- io (standing (backupMade b))
-  say ctx ((if now == Complete then backupWritten else backupLost) (backupName b))
+  there <- io (lastLook ctx b)
+  say ctx ((if there then backupWritten else backupLost) (backupName b))
 
 -- ---------------------------------------------------------------- the commands on the identity
 
@@ -339,7 +359,7 @@ migrate ctx st = do
       case made of
         Nothing -> migrate ctx st
         Just (file, copy) -> do
-          retire st file plain `keepingSaid` copy
+          keepingSaid ctx (retire st file plain) copy
           say ctx (migrated st)
           checkedBackup ctx copy
     FinishMigration -> finish ctx st
@@ -410,8 +430,8 @@ backUp ctx st file = do
       key <- access
       backup <- makeBackup ctx st age key file
       now <- io (standing (backupMade backup))
-      unless (now == Complete) (discard ctx backup (RawFailure (problemText st (BackupNotStanding file))))
-      io (releaseTemp (cLife ctx) file)
+      unless (now == Complete) (notStanding ctx st backup Nothing)
+      io (done ctx backup)
       say ctx (backupWritten file)
 
 restore :: Ctx -> StoreLayout -> ByteString -> App ()

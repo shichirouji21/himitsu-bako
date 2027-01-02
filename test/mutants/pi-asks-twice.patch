@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -157,6 +157,7 @@
+@@ -158,6 +158,7 @@
  unprotect st why = do
    file <- io (readProtected (protectedFile st)) >>= either (refuse st . FileUnreadable) pure
    sealed <- either (refuse st . FileFormat) pure (decodeProtected file)

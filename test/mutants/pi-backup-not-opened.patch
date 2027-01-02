@@ -1,6 +1,6 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -274,7 +274,7 @@
+@@ -276,7 +276,7 @@
      Left (why, _) -> failWith (failedWith why)
      Right made -> do
        let backup = BackupFile file made

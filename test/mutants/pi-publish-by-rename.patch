@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -600,12 +600,12 @@
+@@ -610,12 +610,12 @@
          Right fd ->
            ( do
                w <- (fill tmp fd bytes >>= either (pure . Left) (const (flushed flush tmp fd))) `finally` closeFd fd

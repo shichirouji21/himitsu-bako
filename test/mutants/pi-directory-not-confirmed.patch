@@ -1,12 +1,12 @@
 --- a/platform/macos/HimitsuBako/Shell/Store.hs
 +++ b/platform/macos/HimitsuBako/Shell/Store.hs
-@@ -193,7 +193,8 @@
+@@ -195,7 +195,8 @@
        say ctx (overtaken fate)
        pure Nothing
      PublishedOurs -> do
--      (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) `keepingSaid` backup
+-      keepingSaid ctx (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) backup
 +      _ <- io (flushPath syncFully (storeRoot st))
-+      when (origin /= origin) (refuse st (NotConfirmed origin mempty) `keepingSaid` backup)
++      when (origin /= origin) (keepingSaid ctx (refuse st (NotConfirmed origin mempty)) backup)
        pure (Just (file, backup))
  
  -- | No advice about a file that does not exist yet.

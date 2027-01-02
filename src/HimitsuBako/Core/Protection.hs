@@ -68,7 +68,7 @@ data Problem
   | BackupUnplaced OsError
   | BackupFailed ByteString ByteString  -- ^ file, cause
   | BackupDiffers ByteString
-  | BackupNotStanding ByteString
+  | BackupNotStanding ByteString (Maybe Bool)  -- ^ for a publication: whether the store changed too
   | BackupUnopened ByteString ByteString  -- ^ file, cause
   | BackupNoKey ByteString
   | BackupOpensNothing ByteString Int
@@ -134,7 +134,11 @@ explain st aside p = case p of
   BackupUnplaced e -> s "the backup cannot be written there: " <> renderOsError e
   BackupFailed f c -> s "no backup was made at " <> goQuote f <> s ": " <> c
   BackupDiffers f -> s "the backup " <> goQuote f <> s " did not open to the same identity"
-  BackupNotStanding f -> goQuote f <> s " is no longer the backup that was checked, so it does not count as one; the identity was left as it is"
+  BackupNotStanding f publication ->
+    goQuote f <> s " is no longer the backup that was checked, so there is no backup" <> case publication of
+      Nothing -> mempty
+      Just False -> s ". This command published no identity"
+      Just True -> s ". This command published no identity, and something else changed the store meanwhile"
   BackupUnopened f c -> s "could not open the backup " <> goQuote f <> s ": " <> c
   BackupNoKey f -> s "the backup " <> goQuote f <> s " does not hold an age identity"
   BackupOpensNothing f n -> s "the identity in " <> goQuote f <> s (" opens none of the " ++ show n ++ " records of this store; nothing was changed")
@@ -179,7 +183,7 @@ warning asking =
   BC.pack $
     ( case asking of
         AskNew -> "This creates the identity of a new store, the key to all its secrets.\n"
-        AskMigrate -> "This protects the identity of the store, the key to all its secrets, and removes the unprotected file.\n"
+        AskMigrate -> "This protects the identity of the store, the key to all its secrets, and removes the unprotected file with its comments.\n"
     )
       ++ "From then on only this Mac can open it, and macOS asks for Touch ID or your password each time.\n"
       ++ ( case asking of
