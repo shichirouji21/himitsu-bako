@@ -1678,3 +1678,49 @@ def never_made(ctx, obs):
 sc("recipient-link-that-changes-all-the-time", setup=lambda ctx: (ctx.standard_store(), ctx.clipboard(ctx.canary), os.remove(ctx.path("store", "recipient.txt")),
                                                                  os.symlink("identity.enclave", ctx.path("store", "recipient.txt"))),
    calls=turning_calls, expect=never_made, tags=("serial",))
+
+
+# ---------------------------------------------------------------- an error of the system is no absence
+
+NOT_TOLD = b"could not tell whether the store has an identity: lstat "
+
+
+def told(*parts):
+    return lambda ctx: NOT_TOLD + ctx.root.pb(*parts) + b": permission denied"
+
+
+# A directory that cannot be searched: nothing in it can be looked at. (A save would make it searchable again first, as every version does.)
+for cmd, argv in (("migrate", [b"--migrate"]), ("backup", [b"--backup", b"copy.age"]), ("restore", [b"--restore", b"copy.age"])):
+    sc("store-not-searchable-%s" % cmd, setup=lambda ctx: (protected_store(ctx), os.chmod(ctx.store, 0o600)), expect=refused(told("store", "identity.txt"), 0),
+       calls=lambda ctx, argv=argv: [call(ctx, argv, tty=True)])
+
+
+def denied(ctx, path, **kw):
+    """macOS: an access rule by which the file is there and nobody is told anything about it."""
+    def rule(*how):
+        subprocess.run(["/bin/chmod"] + list(how) + [path], check=True, env={}, stdin=subprocess.DEVNULL)
+    return dict(kw, armed=lambda: rule("+a", "everyone deny readattr"), after_exit=lambda: rule("-N"))
+
+
+def no_second_identity(where):
+    """Above all, no new identity beside the one that could not be looked at."""
+    def expect(ctx, obs):
+        E.exit_fail(ctx, obs[0])
+        E.stderr(ctx, obs[0], E.err(told("store", where)(ctx)))
+        E.unchanged(ctx, obs[0])
+        questions(ctx, 0)
+    return expect
+
+
+if E.IS_DARWIN:
+    for where, full, bare_store in (("identity.txt", lambda ctx: ctx.standard_store(), lambda ctx: ctx.make_store(ctx.ident.file_bytes)),
+                                    ("identity.enclave", protected_store, lambda ctx: protected_store(ctx, names=()))):
+        label = where.replace(".", "-")
+        for cmd in ("reveal", "save", "backup"):
+            sc("%s-not-to-be-looked-at-%s" % (label, cmd), setup=lambda ctx, full=full: (full(ctx), ctx.clipboard(ctx.canary)), expect=no_second_identity(where),
+               calls=lambda ctx, cmd=cmd, where=where: [each_command(ctx, cmd, **denied(ctx, ctx.path("store", where)))])
+        sc("%s-not-to-be-looked-at-first-save" % label, setup=lambda ctx, bare_store=bare_store: (bare_store(ctx), ctx.clipboard(ctx.canary)), expect=no_second_identity(where),
+           calls=lambda ctx, where=where: [call(ctx, [b"-s"], tty=True, **denied(ctx, ctx.path("store", where)))])
+    sc("backup-place-when-the-store-cannot-be-looked-at", setup=protected_store,
+       expect=refused(lambda ctx: b"the backup cannot be written there: open " + ctx.root.pb("store") + b"/: permission denied", 0),
+       calls=lambda ctx: [call(ctx, [b"--backup", ctx.root.pb("store", "copy.age")], tty=True, **denied(ctx, ctx.store))])

@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -762,7 +762,7 @@
+@@ -774,7 +774,7 @@
        mine <- try' (getFdStatus (madeFd m))
        case (here, mine) of
          (Right x, Right y)

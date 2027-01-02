@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -668,7 +668,7 @@
+@@ -679,7 +679,7 @@
              (Unknown e, _) -> Left (PlainError e)
              (_, Left e) -> Left (PlainError e)
              (_, Right bytes) -> case readIdentity bytes of

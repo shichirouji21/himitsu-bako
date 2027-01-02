@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -695,7 +695,7 @@
+@@ -706,7 +706,7 @@
      _ | either (const True) (/= opened) there -> pure ProtectedChanged
      -- Another command finished the same migration.
      _ | gone -> pure Retired

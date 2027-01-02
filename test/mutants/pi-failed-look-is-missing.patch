@@ -1,0 +1,11 @@
+--- a/src/HimitsuBako/Shell/Files.hs
++++ b/src/HimitsuBako/Shell/Files.hs
+@@ -555,7 +555,7 @@
+     Right _ -> There
+     Left e
+       | isDoesNotExistError e -> Missing
+-      | otherwise -> NoLook (osError (BC.pack "lstat") p e)
++      | otherwise -> if p == mempty then NoLook (osError (BC.pack "lstat") p e) else Missing
+ 
+ -- | The flush of a descriptor to stable storage. Left: the error number.
+ type Flush = Fd -> IO (Either Int ())

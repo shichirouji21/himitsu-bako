@@ -11,7 +11,7 @@
  -- still the store's only one. Left: why not.
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -379,7 +379,7 @@
+@@ -387,7 +387,7 @@
          (There, RefuseLink) -> pure (Left (Right (path <> BC.pack " is a symbolic link to a missing file; remove it and save again")))
          (There, MakeTarget) -> do
            end <- endOfLinks path

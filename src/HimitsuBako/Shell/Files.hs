@@ -84,12 +84,13 @@ module HimitsuBako.Shell.Files
   ) where
 
 import Control.Exception (IOException, bracket, finally, onException, try)
-import Control.Monad (filterM, unless)
+import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as B (append, drop, empty, isPrefixOf, isSuffixOf, length, map, null, pack, take, takeWhileEnd, unpack)
 import qualified Data.ByteString.Char8 as BC (pack)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (sort)
+import Data.Maybe (catMaybes)
 import Foreign.C.Error (Errno (..), eACCES, eINVAL, eLOOP, eNOENT, eNOTSUP, eNOTTY, ePERM, errnoToIOError)
 import GHC.IO.Exception (IOException (ioe_errno))
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, isEOFError)
@@ -224,9 +225,9 @@ recordsOf st = do
     Right paths -> pure (Right paths)
     Left e
       | isDoesNotExistError e -> do
-          broken <- filterM leadsNowhere [storeRoot st, secretsDir st]
+          broken <- catMaybes <$> mapM notAbsent [storeRoot st, secretsDir st]
           case broken of
-            (p : _) -> pure (Left (OsError (BC.pack "open") p (BC.pack "a symbolic link to a missing directory") OtherOs))
+            (why : _) -> pure (Left why)
             [] -> do
               -- Made in the meantime by another command, perhaps.
               again <- recordsIn (secretsDir st)
@@ -237,10 +238,17 @@ recordsOf st = do
                   | otherwise -> Left (osError (BC.pack "open") (secretsDir st) e2)
       | otherwise -> pure (Left (osError (BC.pack "open") (secretsDir st) e))
   where
-    leadsNowhere p = do
+    -- Why a directory that could not be opened does not count as absent.
+    notAbsent p = do
       entry <- lookAt p
       there <- try' (getFileStatus p)
-      pure (entry == There && either isDoesNotExistError (const False) there)
+      pure $ case (entry, there) of
+        (Missing, _) -> Nothing
+        (NoLook e, _) -> Just e
+        (There, Right _) -> Nothing
+        (There, Left e)
+          | isDoesNotExistError e -> Just (OsError (BC.pack "open") p (BC.pack "a symbolic link to a missing directory") OtherOs)
+          | otherwise -> Just (osError (BC.pack "stat") p e)
 
 recordsIn :: ByteString -> IO (Either IOException [ByteString])
 recordsIn dir = do
@@ -417,15 +425,18 @@ endOfLinks = go (40 :: Int)
         Left _ -> pure (Just p)
 
 -- | Whether a path is one of the store's identity names, by the identity of
--- its directory. macOS's file systems mostly do not tell letter cases apart.
+-- its directory. Where that cannot be told, it is taken for one. macOS's file
+-- systems mostly do not tell letter cases apart.
 isIdentityName :: StoreLayout -> ByteString -> IO Bool
 isIdentityName st p = do
   dir <- try' (getFileStatus (directoryOf p))
   root <- try' (getFileStatus (storeRoot st))
   pure $ case (dir, root) of
-    (Right a, Right b) -> sameStatus a b && lower (name p) `elem` map (lower . name) [identityFile st, protectedFile st]
-    _ -> False
+    (Right a, Right b) -> sameStatus a b && named
+    (Left e, _) | isDoesNotExistError e -> False
+    _ -> named
   where
+    named = lower (name p) `elem` map (lower . name) [identityFile st, protectedFile st]
     name = B.takeWhileEnd (/= 47)
     lower = B.map (\w -> if w >= 65 && w <= 90 then w + 32 else w)
 
@@ -713,6 +724,7 @@ backupPlace st file = do
   entry <- lookAt file
   pure $ case d of
     Left e -> PlaceError (osError (BC.pack "open") dir e)
+    -- (A store that cannot be looked at cannot be looked at here either.)
     Right x
       | not (isDirectory x) -> PlaceError (OsError (BC.pack "open") dir (BC.pack "not a directory") OtherOs)
       | or [sameStatus x y | Right y <- store] -> PlaceInStore

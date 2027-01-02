@@ -142,6 +142,7 @@ class Call:
     trace: bool = False  # run under strace (class I); events in the observation's "_trace"
     trace_calls: tuple = ()  # further system calls to trace, with times (none that carries a secret)
     by: str | None = None  # interop scenarios (E4): "baseline" or "port" runs this call
+    armed: Callable | None = None  # harness action after the snapshot and directly before the start (after_exit undoes it)
     before: Callable | None = None  # harness action before the call's own snapshot (E7 (1) locks the world)
     dead_stdout: bool = False  # D12: stdout's reader gone before the start
     dead_stderr: bool = False
@@ -660,6 +661,8 @@ def run_scenario(sc: Scenario, side: str, binary: str, tools: Tools, work: str,
                                     ignore_signals=call.ignore_signals)
             if call.trace and os.path.exists(root.p("sub", "trace.txt")):
                 os.remove(root.p("sub", "trace.txt"))
+            if call.armed is not None:
+                call.armed()
             try:
                 result = runner.run(inv, root, tools, settle=call.settle, after_exit=call.after_exit,
                                     pending_grace=call.pending_grace)

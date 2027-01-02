@@ -614,5 +614,25 @@
    "scenario": "pi-migrate-overtaken-backup-not-held-at-the-question",
    "failure": "the backup is still open"
   }
+ ],
+ "pi-failed-look-is-missing": [
+  {
+   "scenario": "pi-store-not-searchable-migrate",
+   "failure": "stderr"
+  },
+  {
+   "scenario": "pi-identity-txt-not-to-be-looked-at-first-save",
+   "failure": "tree changed|status|stderr",
+   "machines": [
+    "darwin"
+   ]
+  },
+  {
+   "scenario": "pi-identity-enclave-not-to-be-looked-at-reveal",
+   "failure": "stderr",
+   "machines": [
+    "darwin"
+   ]
+  }
  ]
 }

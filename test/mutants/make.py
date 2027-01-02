@@ -169,9 +169,15 @@ M = {
 """, """    , storeRoot = dir
 """)],
     # A secrets/ that leads nowhere has no records.
-    "pi-link-to-nothing-is-empty": [(F, """            (p : _) -> pure (Left""", """            (p : _) | False -> pure (Left"""), (F, """            [] -> do
-              -- Made""", """            _ -> do
-              -- Made""")],
+    "pi-link-to-nothing-is-empty": [(F, """            (why : _) -> pure (Left why)
+            [] -> do
+""", """            (why : _) | False -> pure (Left why)
+            _ -> do
+""")],
+    # An error of the system, when a name is looked at, counts as "not there".
+    "pi-failed-look-is-missing": [(F, """      | otherwise -> NoLook (osError (BC.pack "lstat") p e)
+""", """      | otherwise -> if p == mempty then NoLook (osError (BC.pack "lstat") p e) else Missing
+""")],
     # Another key in a comment is lost without a word.
     "pi-removal-loses-a-commented-key": [(F, """              Right _ | furtherKey bytes -> Left PlainFurtherKey
 """, """              Right _ | furtherKey bytes && False -> Left PlainFurtherKey

@@ -1,12 +1,12 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -226,8 +226,8 @@
+@@ -227,8 +227,8 @@
        | isDoesNotExistError e -> do
-           broken <- filterM leadsNowhere [storeRoot st, secretsDir st]
+           broken <- catMaybes <$> mapM notAbsent [storeRoot st, secretsDir st]
            case broken of
--            (p : _) -> pure (Left (OsError (BC.pack "open") p (BC.pack "a symbolic link to a missing directory") OtherOs))
+-            (why : _) -> pure (Left why)
 -            [] -> do
-+            (p : _) | False -> pure (Left (OsError (BC.pack "open") p (BC.pack "a symbolic link to a missing directory") OtherOs))
++            (why : _) | False -> pure (Left why)
 +            _ -> do
                -- Made in the meantime by another command, perhaps.
                again <- recordsIn (secretsDir st)

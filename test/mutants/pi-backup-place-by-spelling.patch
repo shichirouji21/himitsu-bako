@@ -1,7 +1,7 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -715,7 +715,7 @@
-     Left e -> PlaceError (osError (BC.pack "open") dir e)
+@@ -727,7 +727,7 @@
+     -- (A store that cannot be looked at cannot be looked at here either.)
      Right x
        | not (isDirectory x) -> PlaceError (OsError (BC.pack "open") dir (BC.pack "not a directory") OtherOs)
 -      | or [sameStatus x y | Right y <- store] -> PlaceInStore
