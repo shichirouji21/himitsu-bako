@@ -610,6 +610,8 @@ precondition("a-second-name", lambda ctx, p: os.link(p, ctx.path("home", "key.tx
 precondition("a-leftover-of-a-killed-save", lambda ctx, p: os.link(p, ctx.path("store", ".hb-identity-abc")), NAMES, hit="store/.hb-identity-abc")
 precondition("a-further-key", lambda ctx, p: ctx.write(p, ctx.ident.file_bytes + ctx.other_ident.file_bytes),
              lambda ctx: plain(ctx) + b" holds a further line besides the key, which would be lost; move it elsewhere first. Nothing was changed")
+precondition("a-further-line-that-is-no-key", lambda ctx, p: ctx.write(p, ctx.ident.file_bytes + b"the one of the old laptop\n"),
+             lambda ctx: plain(ctx) + b" holds a further line besides the key, which would be lost; move it elsewhere first. Nothing was changed")
 precondition("another-key-in-a-comment", lambda ctx, p: ctx.write(p, b"# still needed elsewhere:\n# " + ctx.other_ident.key_line.lower() + b"\n" + ctx.ident.file_bytes),
              lambda ctx: plain(ctx) + b" holds another secret key in a comment, which would be lost; move it elsewhere first. Nothing was changed")
 for label, line in (("a-post-quantum-key", b"# AGE-SECRET-KEY-PQ-1QQQ"), ("a-plugin-s-key", b"  # old: AGE-PLUGIN-YUBIKEY-1QQQ")):

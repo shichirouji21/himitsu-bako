@@ -366,7 +366,7 @@
  ],
  "pi-removal-loses-a-line": [
   {
-   "scenario": "pi-migrate-finishing-a-further-key",
+   "scenario": "pi-migrate-finishing-a-further-line-that-is-no-key",
    "failure": "status|tree changed"
   }
  ],
