@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -784,7 +784,7 @@
+@@ -787,7 +787,7 @@
    s <- standing m
    case s of
      Gone -> pure NotThere

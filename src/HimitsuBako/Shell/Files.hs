@@ -369,7 +369,10 @@ writeRecipientBeside newLink st recipient = existing (3 :: Int)
         Right fd -> write fd
         Left e
           | isDoesNotExistError e -> absent tries
-          | otherwise -> failed "open" e
+          | otherwise -> do
+              -- Named as the baseline names it, which looks before it opens.
+              look <- try' (getFileStatus path)
+              either (failed "stat") (const (failed "open" e)) look
     absent tries = do
       entry <- lookAt path
       case (entry, newLink) of

@@ -9,7 +9,7 @@
  import System.Posix.Directory.ByteString (closeDirStream, createDirectory, openDirStream, readDirStream)
  import System.Posix.Files.ByteString
    ( FileStatus
-@@ -487,7 +487,10 @@
+@@ -490,7 +490,10 @@
                case w of
                  Left e -> pure (Left (renderOs e))
                  Right () -> do

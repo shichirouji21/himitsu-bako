@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -667,7 +667,6 @@
+@@ -670,7 +670,6 @@
              (_, Right bytes) -> case readIdentity bytes of
                _ | linkCount x /= 1 -> Left (PlainNames (fromIntegral (linkCount x)))
                Left p -> Left (PlainNoKey p)

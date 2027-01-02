@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -890,7 +890,7 @@
+@@ -893,7 +893,7 @@
              )
                `onException` discard
            case result of

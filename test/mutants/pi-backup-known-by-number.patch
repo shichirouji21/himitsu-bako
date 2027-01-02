@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -767,7 +767,7 @@
+@@ -770,7 +770,7 @@
      content bytes
        | bytes == madeBytes m = Complete
        | bytes `B.isPrefixOf` madeBytes m = Partial

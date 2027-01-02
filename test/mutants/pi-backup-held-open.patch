@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -790,7 +790,7 @@
+@@ -793,7 +793,7 @@
  
  -- | After the last look: nothing of the file is held any more.
  closeMade :: Made -> IO ()

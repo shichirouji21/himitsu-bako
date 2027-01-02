@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -377,7 +377,7 @@
+@@ -380,7 +380,7 @@
          (There, MakeTarget) -> do
            end <- endOfLinks path
            leads <- maybe (pure True) (isIdentityName st) end

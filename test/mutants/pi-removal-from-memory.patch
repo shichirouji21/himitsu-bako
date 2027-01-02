@@ -1,6 +1,6 @@
 --- a/src/HimitsuBako/Shell/Files.hs
 +++ b/src/HimitsuBako/Shell/Files.hs
-@@ -689,7 +689,7 @@
+@@ -692,7 +692,7 @@
    gone <- (== Missing) <$> lookAt (identityFile st)
    there <- readProtectedHere (protectedFile st)
    case (now, there) of
