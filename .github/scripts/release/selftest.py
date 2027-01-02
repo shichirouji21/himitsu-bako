@@ -698,9 +698,13 @@ for path in ("docs/usage.md", "src/HimitsuBako/Core/Args.hs", "a/new/file.txt", 
     got = N.faults(with_line(path, "himitsu-bako %s" % BEFORE))
     control("the version before in a place that nobody listed: " + path, len(got) == 1 and got[0].startswith(path + ":") and "still says" in got[0], "; ".join(got)[:160])
 control("a longer number that only contains it", N.faults(with_line("docs/usage.md", "1%s and %s1" % (BEFORE, BEFORE))) == [])
+# The declaration itself is changed: the same number can stand in the text before it.
+for path, around, _ in N.DECLARED[1:]:
+    text = TREE_NOW[path]
+    declared = re.search(around % N.V, text, re.M)
+    got = N.faults(dict(TREE_NOW, **{path: text[:declared.start(1)] + "9.9.9" + text[declared.end(1):]}))
+    control("another version declared in %s (%s)" % (path, around % "VERSION"), any(g.startswith(path + " declares 9.9.9") for g in got), "; ".join(got)[:140])
 for path in sorted({d[0] for d in N.DECLARED[1:]}):
-    got = N.faults(dict(TREE_NOW, **{path: TREE_NOW[path].replace(VERSION, "9.9.9", 1)}))
-    control("another version declared in " + path, any(g.startswith(path) for g in got), "; ".join(got)[:140])
     got = N.faults({p: t for p, t in TREE_NOW.items() if p != path})
     control("a declaration that is not found: " + path, any(g.startswith(path + ": 0 of ") for g in got), "; ".join(got)[:140])
 got = N.faults(dict(TREE_NOW, **{"README.md": TREE_NOW["README.md"].replace("```bash\nmise use", "```bash\necho planted\nmise use", 1)}))
