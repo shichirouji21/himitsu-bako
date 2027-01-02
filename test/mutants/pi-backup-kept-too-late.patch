@@ -13,7 +13,7 @@
        pure Nothing
      PublishedOurs -> do
        keepingSaid ctx (flushPath syncFully (storeRoot st) `orFail` (RawFailure . problemText st . NotConfirmed origin)) backup
-+      forM_ wanted (io . releaseTemp (cLife ctx))
++      forM_ wanted (\f -> io (releaseWith (cLife ctx) f (pure ())))
        pure (Just (file, backup))
  
  -- | No advice about a file that does not exist yet.

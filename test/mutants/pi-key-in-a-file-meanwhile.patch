@@ -4,7 +4,7 @@
  -- when the backup that was asked for no longer stands.
  protect :: Ctx -> StoreLayout -> Age -> Origin -> ByteString -> Maybe ByteString -> IO Bool -> KeyLine -> App (Maybe (ByteString, Maybe BackupFile))
  protect ctx st age origin why wanted ready key = do
-+  _ <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseTemp (cLife ctx)) (storeRoot st <> BC.pack "/.plain") (keyLineBytes key))
++  _ <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseWith (cLife ctx)) (storeRoot st <> BC.pack "/.plain") (keyLineBytes key))
    sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
    let file = encodeProtected sealed
    again <- either (const (refuse st SealedOtherwise)) pure (decodeProtected file)

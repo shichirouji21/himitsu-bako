@@ -4,7 +4,7 @@
    line <- io (unseal MayAsk why again) >>= either (refuse st . newlySealed) pure
    unless (line == keyLineBytes key) (refuse st SealedOtherwise)
    backup <- traverse (makeBackup ctx st age key) wanted
-+  forM_ wanted (io . releaseTemp (cLife ctx))
++  forM_ wanted (\f -> io (releaseWith (cLife ctx) f (pure ())))
    let stands = maybe (pure True) (fmap (== Complete) . standing . backupMade) backup
        allReady = (&&) <$> ready <*> stands
    published <-

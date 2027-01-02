@@ -32,21 +32,21 @@ M = {
     "pi-key-in-a-file-meanwhile": [(St,
         """  sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
 """,
-        """  _ <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseTemp (cLife ctx)) (storeRoot st <> BC.pack "/.plain") (keyLineBytes key))
+        """  _ <- io (writeBackup syncFully (guardOwn (cLife ctx)) (releaseWith (cLife ctx)) (storeRoot st <> BC.pack "/.plain") (keyLineBytes key))
   sealed <- io (seal (keyLineBytes key)) >>= either (refuse st . NotSealed) pure
 """)],
     # The backup's registration ends after the publication, in a step of its own.
     "pi-backup-kept-too-late": [(St,
         """(keeping (cLife ctx) (maybe [] pure wanted)) allReady""", """id allReady"""),
         (St, """      pure (Just (file, backup))
-""", """      forM_ wanted (io . releaseTemp (cLife ctx))
+""", """      forM_ wanted (\\f -> io (releaseWith (cLife ctx) f (pure ())))
       pure (Just (file, backup))
 """)],
     # ... or before it.
     "pi-backup-kept-too-early": [(St,
         """  backup <- traverse (makeBackup ctx st age key) wanted
 """, """  backup <- traverse (makeBackup ctx st age key) wanted
-  forM_ wanted (io . releaseTemp (cLife ctx))
+  forM_ wanted (\\f -> io (releaseWith (cLife ctx) f (pure ())))
 """)],
     # A failure after the backup leaves it.
     "pi-backup-left-after-a-failure": [(St,
