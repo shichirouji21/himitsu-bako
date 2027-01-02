@@ -47,9 +47,16 @@ Without the question there is no access. Where macOS cannot show it, in a remote
 
 ### What was tried
 
-The protection was tried by hand on Apple silicon with macOS 26.5.1: Touch ID, the password, cancelling, Ctrl-C while macOS asks, in a terminal window and inside tmux. On macOS 15 only what needs no person was tried: a key is made, and macOS refuses to use it without asking.
+The protection was tried by hand on one Mac with Apple silicon and macOS 26.5.1, with the Nix package and with an archive as the releases have it:
 
-Not tried: a session over SSH, where macOS probably cannot ask; macOS 12 to 14; a denial after several wrong fingers or passwords; the file of another Mac or of one that was erased; access after the password of the account was reset; and a power cut. For the last one `himitsu-bako` asks macOS to write each file to the disk itself before it goes on, and this request was checked, not its effect.
+- A first save, a reveal, a migration, a backup and a restore opened with Touch ID, and a reveal with the password. macOS asked once for each command, also in a store with six secrets.
+- Cancel, Ctrl-C while macOS asks, and wrong fingers until the dialog gave up: each time the command ended without access and changed nothing.
+- The Nix package, an older build of it and the archive opened the same store.
+- Touch ID worked in a terminal window and inside tmux.
+
+On macOS 15 only what needs no person was tried: a key is made, and macOS refuses to use it without asking.
+
+Not tried: a session over SSH, where macOS probably cannot ask; macOS 12 to 14; a wrong password; the file of another Mac or of one that was erased; access after the password of the account was reset; and a power cut. For the last one `himitsu-bako` asks macOS to write each file to the disk itself before it goes on, and this request was checked, not its effect.
 
 ## Limitations
 
